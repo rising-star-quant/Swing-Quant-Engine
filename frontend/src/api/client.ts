@@ -24,6 +24,7 @@ import {
   UserPreferencesUpdateRequest,
 } from '../types/sirix';
 import { buildApiUrl, RUNTIME_CONFIG } from '../config/runtimeConfig';
+import { formatNyTradingDate } from '../utils/marketTime';
 
 const CACHE_PREFIX = 'sirix_eod_cache_v2_';
 const EPOCH_ID_STORAGE_KEY = 'sirix_active_epoch_id';
@@ -1587,7 +1588,9 @@ export class SirixApiClient {
         query_ticker: String(raw.ticker),
         company_name: String(raw.company_name || `${clean} Corp.`),
         universe: (raw.universe as UniverseCode) || 'RUT',
-        as_of_date: String(raw.last_scan_eod || new Date().toISOString()).slice(0, 10),
+        as_of_date: formatNyTradingDate(
+          raw.last_scan_eod ? String(raw.last_scan_eod) : undefined
+        ),
         account_tier: this.accountTier,
         status,
         rejection_stage:

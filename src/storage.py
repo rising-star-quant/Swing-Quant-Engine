@@ -29,6 +29,7 @@ except ImportError:
 
 try:
     from src.config import SystemSettings, get_settings, load_index_registry
+    from src.market_time import resolve_t0_date
     from src.schemas import (
         IndexConfigSchema,
         JWTTokenPayload,
@@ -38,6 +39,7 @@ try:
     from src.security import MultiTenantSecurityService
 except ImportError:
     from config import SystemSettings, get_settings, load_index_registry  # type: ignore[no-redef]
+    from market_time import resolve_t0_date  # type: ignore[no-redef]
     from schemas import (  # type: ignore[no-redef]
         IndexConfigSchema,
         JWTTokenPayload,
@@ -1005,7 +1007,7 @@ class StatelessGCSStateReader:
                 portfolio_id=DEFAULT_ADMIN_PORTFOLIO_ID,
                 user_id=DEFAULT_ADMIN_USER_ID,
                 portfolio_name="Primary Swing Shadow Portfolio",
-                as_of_date=datetime.now(timezone.utc).date(),
+                as_of_date=resolve_t0_date(),
                 cash_balance=100_000.0,
                 total_equity=100_000.0,
                 max_portfolio_heat_pct=self.settings.default_max_portfolio_heat_pct,

@@ -66,6 +66,7 @@ try:
         SirixCloudExporter,
         load_user_guardrails,
     )
+    from src.market_time import resolve_t0_date
 except ImportError:
     from config import (  # type: ignore[no-redef]
         SystemSettings,
@@ -108,6 +109,7 @@ except ImportError:
         SirixCloudExporter,
         load_user_guardrails,
     )
+    from market_time import resolve_t0_date  # type: ignore[no-redef]
 
 
 # =============================================================================
@@ -274,8 +276,7 @@ def check_nyse_gate_status(
     Evaluates the current US Eastern (`America/New_York`) date against the NYSE
     calendar and `FORCE_RUN` / `--force-run` override policy.
     """
-    ny_tz = ZoneInfo("America/New_York")
-    eval_date = target_date or datetime.now(ny_tz).date()
+    eval_date = resolve_t0_date(target_date)
 
     env_force = os.getenv("FORCE_RUN", "false").strip().lower() == "true"
     effective_force = env_force if force_run is None else bool(force_run)
@@ -374,7 +375,7 @@ def dispatch_cli_failure_alert(
     logger = logging.getLogger("SwingQuantEngine.Orchestrator")
     notifier = TelegramNotifier(settings=settings)
     now_utc = datetime.now(timezone.utc)
-    eval_date = as_of_date or now_utc.date()
+    eval_date = resolve_t0_date(as_of_date, reference_dt=now_utc)
     stage_label = (
         failed_stage
         or os.getenv("FAILED_STAGE", "").strip()
@@ -892,7 +893,7 @@ class QuantPipelineOrchestrator:
         Stage 6: Mandatory Telegram EOD Telemetry & Daily Heartbeat Dispatch
         """
         start_time = time.monotonic()
-        target_date: date = as_of_date or datetime.now(timezone.utc).date()
+        target_date: date = resolve_t0_date(as_of_date)
         effective_dry_run = self._is_effective_dry_run()
         current_stage = "Stage 1: LOCK_ACQUISITION"
         lock_fh: Optional[IO[str]] = None
@@ -1190,7 +1191,7 @@ class QuantPipelineOrchestrator:
            `audit_log.json`, `scan_rejections.json`, `preferences.json`), and triggers
            the Cloud Run `/api/internal/trigger-eod` cache invalidation webhook.
         """
-        target_date: date = as_of_date or datetime.now(timezone.utc).date()
+        target_date: date = resolve_t0_date(as_of_date)
         effective_dry_run = self._is_effective_dry_run()
         lock_fh: Optional[IO[str]] = None
 
@@ -1505,7 +1506,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         harness = SandboxDryRunHarness()
         return 0 if harness.run() else 1
 
-    if target_date is None and not effective_dry_run:
+    resolved_target_date: Optional[date] = target_date
+    if resolved_target_date is None and not effective_dry_run:
         is_trading_day, eval_date, status_note = check_nyse_gate_status(
             target_date=None,
             force_run=cli_force_override,
@@ -1516,10 +1518,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                 f"(ny_date={eval_date.isoformat()}, reason={status_note}, is_trading_day=false)."
             )
             return 0
+        resolved_target_date = eval_date
 
     orchestrator = QuantPipelineOrchestrator(settings=settings)
     orchestrator.run_daily_cycle(
-        as_of_date=target_date,
+        as_of_date=resolved_target_date or resolve_t0_date(),
         retry_attempts=args.retry_attempts,
         retry_backoff_sec=args.retry_backoff_sec,
     )

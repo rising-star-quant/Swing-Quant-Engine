@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 try:
     from src.config import SystemSettings, get_settings
+    from src.market_time import compute_next_eod_run_utc
     from src.schemas import (
         ActivePositionDTO,
         AuditLedgerResponse,
@@ -56,6 +57,7 @@ try:
     )
 except ImportError:
     from config import SystemSettings, get_settings  # type: ignore[no-redef]
+    from market_time import compute_next_eod_run_utc  # type: ignore[no-redef]
     from schemas import (  # type: ignore[no-redef]
         ActivePositionDTO,
         AuditLedgerResponse,
@@ -176,18 +178,7 @@ def _map_eod_status(raw_status: Optional[str]) -> EODExecutionStatus:
 
 
 def _compute_next_scheduled_run_utc(reference_utc: Optional[datetime] = None) -> datetime:
-    now_utc = reference_utc or datetime.now(timezone.utc)
-    candidate_date = now_utc.date()
-    scheduled_time = dt_time(hour=EOD_SCHEDULE_HOUR_UTC, minute=EOD_SCHEDULE_MINUTE_UTC, tzinfo=timezone.utc)
-    candidate_dt = datetime.combine(candidate_date, scheduled_time)
-
-    if now_utc >= candidate_dt or candidate_date.weekday() >= 5:
-        candidate_date = candidate_date + timedelta(days=1)
-        while candidate_date.weekday() >= 5:
-            candidate_date = candidate_date + timedelta(days=1)
-        candidate_dt = datetime.combine(candidate_date, scheduled_time)
-
-    return candidate_dt
+    return compute_next_eod_run_utc(reference_dt=reference_utc)
 
 
 def _select_primary_ledger(state: MultiTenantStateStoreSchema) -> VirtualPortfolioLedgerSchema:

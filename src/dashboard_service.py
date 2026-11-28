@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 try:
     from src.config import SystemSettings, get_settings, load_index_registry
+    from src.market_time import resolve_t0_date
     from src.schemas import (
         ClosedTradeAuditSchema,
         ExitReason,
@@ -38,6 +39,7 @@ try:
     )
 except ImportError:
     from config import SystemSettings, get_settings, load_index_registry  # type: ignore[no-redef]
+    from market_time import resolve_t0_date  # type: ignore[no-redef]
     from schemas import (  # type: ignore[no-redef]
         ClosedTradeAuditSchema,
         ExitReason,
@@ -498,7 +500,7 @@ class DashboardDataService:
                 subscription_tier=subscription_tier,
             )
 
-        state = self.state_repo.load_or_initialize_state(as_of_date=date.today())
+        state = self.state_repo.load_or_initialize_state(as_of_date=resolve_t0_date())
         if portfolio_id not in state.tenant_portfolios:
             if state.tenant_portfolios:
                 ledger = next(iter(state.tenant_portfolios.values()))
@@ -989,7 +991,7 @@ class DashboardDataService:
         if not clean_indices:
             raise ValueError("At least one market index must remain subscribed.")
 
-        state = self.state_repo.load_or_initialize_state(as_of_date=date.today())
+        state = self.state_repo.load_or_initialize_state(as_of_date=resolve_t0_date())
         if portfolio_id not in state.tenant_portfolios:
             raise KeyError(f"Portfolio '{portfolio_id}' not found in state store.")
 

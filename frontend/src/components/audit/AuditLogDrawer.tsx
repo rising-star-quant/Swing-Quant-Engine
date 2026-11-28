@@ -4,6 +4,7 @@ import { AuditLogResponse, ClosedTradeRecord, ExitReasonCode } from '../../types
 import { sirixClient } from '../../api/client';
 import { usePreferences } from '../../context/PreferencesContext';
 import { useAuth } from '../../context/AuthContext';
+import { getCurrentNyTradingDate } from '../../utils/marketTime';
 import { TermTooltip } from '../common/TermTooltip';
 
 interface AuditLogDrawerProps {
@@ -119,7 +120,7 @@ export const AuditLogDrawer: React.FC<AuditLogDrawerProps> = ({ open, onClose })
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `sirix_closed_trades_audit_${new Date().toISOString().slice(0, 10)}.csv`);
+    link.setAttribute('download', `sirix_closed_trades_audit_${getCurrentNyTradingDate()}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);

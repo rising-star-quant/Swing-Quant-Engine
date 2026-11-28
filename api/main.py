@@ -24,6 +24,7 @@ try:
         UserPreferencesContract,
         compute_timeline_phase,
     )
+    from src.market_time import resolve_t0_iso
     from src.security import PasswordManager
 except ImportError:
     from api_exporter import (  # type: ignore[no-redef]
@@ -35,6 +36,7 @@ except ImportError:
         UserPreferencesContract,
         compute_timeline_phase,
     )
+    from market_time import resolve_t0_iso  # type: ignore[no-redef]
     from security import PasswordManager  # type: ignore[no-redef]
 
 logger = logging.getLogger("SIRIX.FastAPI")
@@ -1256,7 +1258,7 @@ async def get_portfolio_equity_history(
     if not normalized_points:
         normalized_points.append(
             EquityHistoryPointContract(
-                date=datetime.now(timezone.utc).date().isoformat(),
+                date=resolve_t0_iso(),
                 raw_portfolio_value=100000.0,
                 cumulative_algo_return_pct=0.0,
                 epoch_id=active_epoch_id,

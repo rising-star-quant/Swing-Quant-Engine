@@ -21,6 +21,7 @@ import {
 } from '../../types/sirix';
 import { usePreferences } from '../../context/PreferencesContext';
 import { useAuth } from '../../context/AuthContext';
+import { formatNyTradingDate } from '../../utils/marketTime';
 import { TermTooltip } from '../common/TermTooltip';
 import { ContinuousEquityChart } from './ContinuousEquityChart';
 
@@ -125,7 +126,7 @@ export const PortfolioHomeView: React.FC<PortfolioHomeViewProps> = ({
             <div className="flex flex-wrap items-center gap-2 text-xs uppercase tracking-wider text-[var(--text-secondary)] mb-1.5">
               <span>{t.portfolio.totalEquity}</span>
               <span className="text-[10px] px-2 py-0.5 rounded bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono-tabular text-[var(--text-muted)]">
-                EOD {overview.as_of_timestamp.slice(0, 10)}
+                EOD {formatNyTradingDate(overview.as_of_timestamp)}
               </span>
               <span
                 dir="ltr"

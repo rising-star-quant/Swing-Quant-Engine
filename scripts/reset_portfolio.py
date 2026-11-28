@@ -42,6 +42,7 @@ from src.api_exporter import (
     UserPreferencesContract,
 )
 from src.config import SystemSettings, get_settings
+from src.market_time import resolve_t0_date, utc_iso_z
 from src.notifier import NotificationHub
 from src.schemas import (
     ClosedTradeAuditSchema,
@@ -248,9 +249,9 @@ def execute_portfolio_epoch_reset(
     sanitized_alias = validate_reset_inputs(epoch_alias=epoch_alias, confirm_reset=confirm_reset)
     resolved_settings = settings or get_settings()
     now_utc = datetime.now(timezone.utc)
-    reset_iso_utc = now_utc.isoformat().replace("+00:00", "Z")
+    reset_iso_utc = utc_iso_z(now_utc)
     compact_ts = now_utc.strftime("%Y%m%dT%H%M%SZ")
-    as_of = target_date or now_utc.date()
+    as_of = resolve_t0_date(target_date, reference_dt=now_utc)
 
     bucket_name = (
         os.environ.get("SIRIX_GCS_BUCKET", "").strip()
@@ -702,6 +703,7 @@ def execute_portfolio_epoch_reset(
         "backup_prefix": backup_prefix,
         "telegram_dispatched": telegram_dispatched,
         "cache_invalidated": cache_invalidated,
+        "as_of_date": as_of.isoformat(),
         "reset_timestamp_utc": reset_iso_utc,
     }
     logger.info("E.1 Portfolio Epoch Reset Summary:\n%s", json.dumps(summary, indent=2))

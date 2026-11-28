@@ -207,7 +207,7 @@ jobs:
 
           COMMIT_DATE="${{ github.event.inputs.target_date }}"
           if [ -z "$COMMIT_DATE" ]; then
-            COMMIT_DATE="$(date -u +'%Y-%m-%d')"
+            COMMIT_DATE="$(TZ='America/New_York' date +'%Y-%m-%d')"
           fi
 
           for attempt in 1 2 3; do

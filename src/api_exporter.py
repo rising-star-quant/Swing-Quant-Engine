@@ -16,6 +16,7 @@ except ImportError:
     gcs_storage = None
 
 try:
+    from src.market_time import nyse_eod_close_iso_z, resolve_t0_date
     from src.schemas import (
         ClosedTradeAuditSchema,
         ExitReason,
@@ -25,6 +26,7 @@ try:
     )
     from src.storage import MarketDataRepository
 except ImportError:
+    from market_time import nyse_eod_close_iso_z, resolve_t0_date  # type: ignore[no-redef]
     from schemas import (  # type: ignore[no-redef]
         ClosedTradeAuditSchema,
         ExitReason,
@@ -510,8 +512,8 @@ class SirixCloudExporter:
         """
         Builds and persists all 4 canonical SIRIX telemetry contracts for `user_id`.
         """
-        target_date = as_of_date or ledger.as_of_date
-        eod_iso = f"{target_date.isoformat()}T21:00:00Z"
+        target_date = resolve_t0_date(as_of_date or ledger.as_of_date)
+        eod_iso = nyse_eod_close_iso_z(target_date)
 
         approved_map: Dict[str, MetaLabeledSignalSchema] = {
             sig.primary_signal.ticker: sig for sig in (approved_signals or [])
