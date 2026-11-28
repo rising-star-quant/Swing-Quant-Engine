@@ -187,6 +187,8 @@ class PrimaryScreeningEngine:
 
     def __init__(self, settings: Optional[SystemSettings] = None) -> None:
         self.settings: SystemSettings = settings or get_settings()
+        self.last_screen_evaluated_tickers: Set[str] = set()
+        self.last_screen_passed_tickers: Set[str] = set()
 
     @staticmethod
     def _passes_liquidity_gates(
@@ -410,6 +412,9 @@ class PrimaryScreeningEngine:
         Evaluates all constituent OHLCV DataFrames for an index strictly up to `as_of_date`,
         filtering through Liquidity Gates and Tailored Index Pipeline Rules, then scoring and ranking.
         """
+        self.last_screen_evaluated_tickers = set()
+        self.last_screen_passed_tickers = set()
+
         if benchmark_df is None or benchmark_df.empty:
             return []
 
@@ -421,12 +426,15 @@ class PrimaryScreeningEngine:
         if len(bench_truncated) < self.MIN_REQUIRED_BARS:
             return []
 
+        evaluated_tickers: Set[str] = set()
         passing_rows: Dict[str, pd.Series] = {}
 
         for raw_ticker, asset_df in ohlcv_map.items():
             ticker = raw_ticker.strip().upper()
             if ticker in excluded or asset_df is None or asset_df.empty:
                 continue
+
+            evaluated_tickers.add(ticker)
 
             truncated = asset_df.loc[asset_df.index <= as_of_ts]
             if len(truncated) < self.MIN_REQUIRED_BARS:
@@ -452,6 +460,9 @@ class PrimaryScreeningEngine:
                 continue
 
             passing_rows[ticker] = row
+
+        self.last_screen_evaluated_tickers = evaluated_tickers
+        self.last_screen_passed_tickers = set(passing_rows.keys())
 
         return self.score_and_rank_candidates(
             candidate_rows=passing_rows,

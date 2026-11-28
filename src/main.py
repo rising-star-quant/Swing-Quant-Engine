@@ -993,6 +993,8 @@ class QuantPipelineOrchestrator:
             primary_signals_by_index: Dict[str, List[DirectionalSignalSchema]] = {}
             approved_signals: List[MetaLabeledSignalSchema] = []
             vetoed_signals: List[MetaLabeledSignalSchema] = []
+            evaluated_tickers: Set[str] = set()
+            passed_tests_tickers: Set[str] = set()
 
             for idx_id, idx_cfg in active_indices.items():
                 bench_symbol = idx_cfg.benchmark_ticker.strip().upper()
@@ -1028,6 +1030,14 @@ class QuantPipelineOrchestrator:
                     excluded_tickers=universally_held_tickers,
                     top_n=self.settings.top_n_candidates_per_index,
                 )
+                evaluated_tickers.update(
+                    getattr(self.screening_engine, "last_screen_evaluated_tickers", None)
+                    or ohlcv_index_map.keys()
+                )
+                passed_tests_tickers.update(
+                    getattr(self.screening_engine, "last_screen_passed_tickers", None)
+                    or {sig.ticker for sig in shortlisted_primary}
+                )
                 primary_signals_by_index[idx_id] = shortlisted_primary
 
                 for prim_sig in shortlisted_primary:
@@ -1045,6 +1055,10 @@ class QuantPipelineOrchestrator:
                         approved_signals.append(meta_sig)
                     else:
                         vetoed_signals.append(meta_sig)
+
+            evaluated_count = len(evaluated_tickers)
+            passed_tests_count = len(passed_tests_tickers)
+            final_stage_count = len({sig.primary_signal.ticker for sig in approved_signals})
 
             tenant_reports: Dict[UUID, TenantDailyReportPayload] = {}
             total_opened_count = 0
@@ -1124,6 +1138,9 @@ class QuantPipelineOrchestrator:
                     approved_signals=approved_signals,
                     vetoed_signals=vetoed_signals,
                     dry_run=effective_dry_run,
+                    evaluated_count=evaluated_count,
+                    passed_tests_count=passed_tests_count,
+                    final_stage_count=final_stage_count,
                 )
                 tenant_reports[ledger.portfolio_id] = report_payload
                 self.notifier.dispatch_tenant_report(report_payload)
@@ -1131,8 +1148,9 @@ class QuantPipelineOrchestrator:
             heartbeat_badge = "[DRY-RUN] " if effective_dry_run else ""
             self.logger.info(
                 f"[Stage 6: TELEMETRY_AND_HEARTBEAT] {heartbeat_badge}EOD Heartbeat dispatched "
-                f"(date={target_date}, opened={total_opened_count}, closed={total_closed_count}, "
-                f"tenants={len(per_tenant_actions)})."
+                f"(date={target_date}, evaluated={evaluated_count}, passed_gates={passed_tests_count}, "
+                f"final_approved={final_stage_count}, opened={total_opened_count}, "
+                f"closed={total_closed_count}, tenants={len(per_tenant_actions)})."
             )
 
             # -----------------------------------------------------------------
@@ -1147,14 +1165,19 @@ class QuantPipelineOrchestrator:
             else:
                 self.logger.info(
                     f"Daily quant cycle completed in {elapsed_sec:.2f}s "
-                    f"(approved_signals={len(approved_signals)}, vetoed_signals={len(vetoed_signals)}, "
-                    f"opened={total_opened_count}, closed={total_closed_count})."
+                    f"(evaluated={evaluated_count}, passed_gates={passed_tests_count}, "
+                    f"final_approved={final_stage_count}, approved_signals={len(approved_signals)}, "
+                    f"vetoed_signals={len(vetoed_signals)}, opened={total_opened_count}, "
+                    f"closed={total_closed_count})."
                 )
 
             return {
                 "as_of_date": target_date,
                 "elapsed_sec": elapsed_sec,
                 "active_indices": list(active_indices.keys()),
+                "evaluated_count": evaluated_count,
+                "passed_tests_count": passed_tests_count,
+                "final_stage_count": final_stage_count,
                 "primary_signals_count": sum(len(v) for v in primary_signals_by_index.values()),
                 "approved_signals": approved_signals,
                 "vetoed_signals": vetoed_signals,

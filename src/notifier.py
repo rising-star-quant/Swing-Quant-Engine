@@ -53,6 +53,9 @@ class TenantDailyReportPayload:
     approved_signals: List[MetaLabeledSignalSchema] = field(default_factory=list)
     vetoed_signals: List[MetaLabeledSignalSchema] = field(default_factory=list)
     dry_run: bool = False
+    evaluated_count: int = 0
+    passed_tests_count: int = 0
+    final_stage_count: Optional[int] = None
 
 
 class TelegramHTMLFormatter:
@@ -87,6 +90,9 @@ class TelegramHTMLFormatter:
             approved_signals=payload.approved_signals,
             as_of_date=payload.as_of_date,
             dry_run=payload.dry_run,
+            evaluated_count=payload.evaluated_count,
+            passed_tests_count=payload.passed_tests_count,
+            final_stage_count=payload.final_stage_count,
         )
         return cls.chunk_html_message(full_html, max_length=cls.MAX_MESSAGE_LENGTH)
 
@@ -99,11 +105,21 @@ class TelegramHTMLFormatter:
         approved_signals: List[MetaLabeledSignalSchema],
         as_of_date: date,
         dry_run: bool = False,
+        evaluated_count: int = 0,
+        passed_tests_count: int = 0,
+        final_stage_count: Optional[int] = None,
     ) -> str:
         mode_badge = "🧪 SANDBOX DRY-RUN" if dry_run else "⚡ EOD PRODUCTION LEDGER"
         safe_name = html.escape(portfolio.portfolio_name)
         heat_pct = portfolio.current_portfolio_heat_pct * 100.0
         max_heat_pct = portfolio.max_portfolio_heat_pct * 100.0
+        safe_evaluated = max(0, int(evaluated_count))
+        safe_passed = max(0, int(passed_tests_count))
+        safe_final = (
+            max(0, int(final_stage_count))
+            if final_stage_count is not None
+            else len({s.primary_signal.ticker for s in approved_signals})
+        )
 
         lines: List[str] = [
             f"🏛️ <b>SWING QUANT ENGINE | {mode_badge}</b>",
@@ -116,6 +132,11 @@ class TelegramHTMLFormatter:
             f"• <b>Cash Balance:</b> <code>${portfolio.cash_balance:,.2f}</code>",
             f"• <b>Active Capacity:</b> <code>{len(portfolio.open_positions)} / {portfolio.max_concurrent_positions} Slots</code>",
             f"• <b>Portfolio Heat:</b> <code>{heat_pct:.2f}% / {max_heat_pct:.2f}% Max</code>",
+            "━━━━━━━━━━━━━━━━━━",
+            "🔍 <b>PIPELINE SCAN FUNNEL</b>",
+            f"• <b>Tickers Evaluated:</b> <code>{safe_evaluated:,}</code>",
+            f"• <b>Passed Screening Gates:</b> <code>{safe_passed:,}</code>",
+            f"• <b>Reached Final Stage (Approved):</b> <code>{safe_final:,}</code>",
             "━━━━━━━━━━━━━━━━━━",
         ]
 
@@ -320,6 +341,9 @@ class TelegramNotifier:
             as_of_date=payload.as_of_date,
             dry_run=payload.dry_run,
             tenant_chat_id_override=tenant_chat_id_override,
+            evaluated_count=payload.evaluated_count,
+            passed_tests_count=payload.passed_tests_count,
+            final_stage_count=payload.final_stage_count,
         )
 
     def dispatch_critical_alert(
@@ -346,6 +370,9 @@ class TelegramNotifier:
         as_of_date: date,
         dry_run: bool = False,
         tenant_chat_id_override: Optional[str] = None,
+        evaluated_count: int = 0,
+        passed_tests_count: int = 0,
+        final_stage_count: Optional[int] = None,
     ) -> bool:
         if not self.is_configured and not tenant_chat_id_override:
             logger.info(
@@ -366,6 +393,9 @@ class TelegramNotifier:
             approved_signals=approved_signals,
             as_of_date=as_of_date,
             dry_run=dry_run,
+            evaluated_count=evaluated_count,
+            passed_tests_count=passed_tests_count,
+            final_stage_count=final_stage_count,
         )
 
         chunks = TelegramHTMLFormatter.chunk_html_message(
