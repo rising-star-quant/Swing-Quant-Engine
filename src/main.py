@@ -258,8 +258,9 @@ def is_nyse_trading_day(check_date: date) -> Tuple[bool, str]:
         is_session = not schedule.empty
         return is_session, ("TRADING_DAY" if is_session else "NYSE_HOLIDAY")
     except Exception as exc:
-        logging.getLogger("SwingQuantEngine.Orchestrator").debug(
-            f"pandas_market_calendars unavailable, using built-in NYSE rules: {exc}"
+        logging.getLogger("SwingQuantEngine.Orchestrator").warning(
+            f"Official NYSE calendar packages (exchange_calendars/pandas_market_calendars) unavailable; "
+            f"using built-in deterministic NYSE holiday rules: {exc}"
         )
 
     holidays = get_nyse_holidays_for_year(check_date.year)
@@ -1463,7 +1464,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     configure_logging(settings.log_level)
     logger = logging.getLogger("SwingQuantEngine.Orchestrator")
 
-    target_date: Optional[date] = date.fromisoformat(args.date) if args.date else None
+    raw_date_arg = (args.date or "").strip()
+    target_date: Optional[date] = date.fromisoformat(raw_date_arg) if raw_date_arg else None
     cli_force_override: Optional[bool] = True if args.force_run else None
 
     if args.check_market_calendar:
@@ -1506,23 +1508,21 @@ def main(argv: Optional[List[str]] = None) -> int:
         harness = SandboxDryRunHarness()
         return 0 if harness.run() else 1
 
-    resolved_target_date: Optional[date] = target_date
-    if resolved_target_date is None and not effective_dry_run:
-        is_trading_day, eval_date, status_note = check_nyse_gate_status(
-            target_date=None,
-            force_run=cli_force_override,
+    is_trading_day, eval_date, status_note = check_nyse_gate_status(
+        target_date=target_date,
+        force_run=cli_force_override,
+    )
+    if not is_trading_day:
+        logger.info(
+            f"[Stage 2: PREFLIGHT_VERIFICATION] SKIPPED_MARKET_CLOSED "
+            f"(ny_date={eval_date.isoformat()}, reason={status_note}, "
+            f"dry_run={effective_dry_run}, is_trading_day=false)."
         )
-        if not is_trading_day:
-            logger.info(
-                f"[Stage 2: PREFLIGHT_VERIFICATION] SKIPPED_MARKET_CLOSED "
-                f"(ny_date={eval_date.isoformat()}, reason={status_note}, is_trading_day=false)."
-            )
-            return 0
-        resolved_target_date = eval_date
+        return 0
 
     orchestrator = QuantPipelineOrchestrator(settings=settings)
     orchestrator.run_daily_cycle(
-        as_of_date=resolved_target_date or resolve_t0_date(),
+        as_of_date=eval_date,
         retry_attempts=args.retry_attempts,
         retry_backoff_sec=args.retry_backoff_sec,
     )

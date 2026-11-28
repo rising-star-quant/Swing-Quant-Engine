@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-import csv
+from dataclasses import dataclass
 from datetime import date, timedelta
+from html.parser import HTMLParser
 from io import StringIO
+import json
 import logging
 import os
 from pathlib import Path
 import random
 import tempfile
 import time
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import httpx
 import numpy as np
@@ -68,6 +70,63 @@ class DataIngestionError(Exception):
     """Base exception for provider failures, rate-limiting exhaustion, or invalid market data feeds."""
 
 
+@dataclass(frozen=True)
+class ETFConstituentHolding:
+    """Normalized constituent holding parsed from a live ETF holdings table (e.g. StockAnalysis IWM)."""
+
+    symbol: str
+    name: str = ""
+    rank: Optional[int] = None
+    weight_pct: Optional[float] = None
+    shares: Optional[float] = None
+    price: Optional[float] = None
+    market_value: Optional[float] = None
+
+
+class _HTMLTableExtractor(HTMLParser):
+    """Lightweight stdlib HTML table parser used as a zero-dependency fallback when lxml is absent."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._in_table = False
+        self._in_row = False
+        self._in_cell = False
+        self._current_cell_parts: List[str] = []
+        self._current_row: List[str] = []
+        self._current_table: List[List[str]] = []
+        self.tables: List[List[List[str]]] = []
+
+    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+        tag_l = tag.lower()
+        if tag_l == "table":
+            self._in_table = True
+            self._current_table = []
+        elif self._in_table and tag_l == "tr":
+            self._in_row = True
+            self._current_row = []
+        elif self._in_row and tag_l in ("td", "th"):
+            self._in_cell = True
+            self._current_cell_parts = []
+
+    def handle_data(self, data: str) -> None:
+        if self._in_cell:
+            self._current_cell_parts.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        tag_l = tag.lower()
+        if tag_l in ("td", "th") and self._in_cell:
+            self._current_row.append("".join(self._current_cell_parts).strip())
+            self._in_cell = False
+        elif tag_l == "tr" and self._in_row:
+            if self._current_row:
+                self._current_table.append(self._current_row)
+            self._in_row = False
+        elif tag_l == "table" and self._in_table:
+            if self._current_table:
+                self.tables.append(self._current_table)
+            self._in_table = False
+
+
 # =============================================================================
 # 2. ABSTRACT MARKET DATA PROVIDER INTERFACE
 # =============================================================================
@@ -116,16 +175,14 @@ class YFinanceMarketDataProvider(MarketDataProvider):
       inter-batch jitter (`0.15s - 0.35s`).
     - Exponential backoff retry loops.
     - Point-in-Time (PiT) date boundary truncation and OHLCV bar sanity checks.
-    - Dynamic live web constituent resolution (iShares `IWM` ETF holdings CSV for `RUT_2000`,
-      Wikipedia HTML tables for `SP_400` and `SP_500`) with local CSV/TXT fallback on network failure.
+    - Dynamic live web constituent resolution (StockAnalysis live `IWM` ETF holdings table for
+      `RUT_2000` with zero local CSV fallback; Wikipedia HTML tables for `SP_400` and `SP_500`).
     """
 
     WIKIPEDIA_SP500_URL = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
     WIKIPEDIA_SP400_URL = "https://en.wikipedia.org/wiki/List_of_S%26P_400_companies"
-    ISHARES_IWM_CSV_URL = (
-        "https://www.ishares.com/us/products/239710/ishares-russell-2000-etf/"
-        "1467271812596.ajax?fileType=csv&fileName=IWM_holdings&dataType=fund"
-    )
+    STOCKANALYSIS_IWM_HOLDINGS_URL = "https://stockanalysis.com/etf/iwm/holdings/"
+    STOCKANALYSIS_IWM_DATA_URL = "https://stockanalysis.com/etf/iwm/holdings/__data.json"
     HTTP_USER_AGENT = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
@@ -146,23 +203,28 @@ class YFinanceMarketDataProvider(MarketDataProvider):
 
     def __init__(self, settings: Optional[SystemSettings] = None) -> None:
         self.settings: SystemSettings = settings or get_settings()
+        self._stockanalysis_iwm_cache: Optional[List[ETFConstituentHolding]] = None
 
     @staticmethod
     def _normalize_symbol(symbol: str) -> str:
-        """Normalizes equity symbol for Yahoo Finance compatibility (e.g., BRK.B -> BRK-B)."""
-        return symbol.strip().upper().replace(".", "-").replace("/", "-")
+        """
+        Normalizes an equity ticker symbol for Yahoo Finance and downstream SIRIX compatibility:
+        - Strips whitespace and leading `$` prefixes (as emitted by StockAnalysis JSON payloads).
+        - Converts share-class separators `.` and `/` to `-` (e.g., `$MOG.A` -> `MOG-A`, `BRK.B` -> `BRK-B`).
+        """
+        return symbol.strip().lstrip("$").upper().replace(".", "-").replace("/", "-")
 
     @classmethod
     def _is_valid_equity_symbol(cls, raw_symbol: str) -> bool:
         """
-        Validates that a raw ticker string represents a legitimate equity symbol:
-        - Non-empty, no internal spaces, not digits-only
-        - Not in FORBIDDEN_TICKER_TOKENS ('-', 'USD', 'MARGIN', etc.)
-        - Length <= 6 characters
-        - Alphanumeric (allowing hyphen for share classes)
+        Validates that a raw ticker string represents a legitimate US equity symbol:
+        - Non-empty, no internal spaces, no exchange colon prefixes (e.g., `OTCPK:`), not digits-only
+        - Not in FORBIDDEN_TICKER_TOKENS ('-', 'USD', 'MARGIN', 'N/A', etc.)
+        - Length <= 6 characters after stripping leading `$`
+        - Alphanumeric (allowing hyphen for share classes like `MOG-A` / `BRK-B`)
         """
-        s = raw_symbol.strip().upper()
-        if not s or " " in s or len(s) > 6:
+        s = raw_symbol.strip().lstrip("$").upper()
+        if not s or " " in s or ":" in s or len(s) > 6:
             return False
         if s in cls.FORBIDDEN_TICKER_TOKENS or s.isdigit():
             return False
@@ -404,27 +466,36 @@ class YFinanceMarketDataProvider(MarketDataProvider):
 
         return results
 
+    @staticmethod
+    def _is_iwm_small_cap_index(index_config: IndexConfigSchema) -> bool:
+        index_id = index_config.index_id.strip().upper()
+        return index_id in ("RUT_2000", "RUT", "IWM") or index_config.tier == IndexTier.SMALL_CAP
+
     def fetch_index_constituents(self, index_config: IndexConfigSchema) -> List[str]:
         """
         Resolves constituent tickers for `index_config.index_id`:
-        1. Primary Source (Always First): Dynamically fetches the full live constituent list from
-           the web (iShares `IWM` ETF holdings CSV for `RUT_2000`; Wikipedia S&P 400 / S&P 500
-           tables for `SP_400` / `SP_500`).
-        2. Secondary Fallback (Only if live HTTP fetch fails): Searches for a local CSV/TXT
-           fallback file under `config/constituents/` or `config/` regardless of row count.
-           If no local fallback file exists or is empty, logs an ERROR and raises `DataIngestionError`.
+        - `RUT_2000` / `IWM` (Small-Cap): Exclusively fetches live holdings from StockAnalysis
+          (`https://stockanalysis.com/etf/iwm/holdings/` & `__data.json`) with retry/backoff and
+          in-memory session caching. Never reads or falls back to a local CSV file; fails loudly
+          with `DataIngestionError` if live retrieval fails or yields 0 valid tickers.
+        - `SP_400` / `SP_500`: Fetches live Wikipedia constituent tables, with optional local
+          fallback only for non-IWM indices when Wikipedia is unreachable.
         """
         index_id = index_config.index_id.strip().upper()
 
-        # 1. Primary Source: Live HTTP Constituent Fetch
-        try:
-            if index_id in ("RUT_2000", "RUT", "IWM") or index_config.tier == IndexTier.SMALL_CAP:
-                live_tickers = self._fetch_ishares_iwm_tickers()
-                logger.info(
-                    f"Loaded {len(live_tickers)} live constituents for '{index_id}' from iShares IWM holdings CSV."
+        if self._is_iwm_small_cap_index(index_config):
+            holdings = self.fetch_iwm_holdings_from_stockanalysis()
+            live_tickers = self._deduplicate_preserving_order([h.symbol for h in holdings])
+            if not live_tickers:
+                raise DataIngestionError(
+                    f"CRITICAL: StockAnalysis live IWM holdings returned 0 valid equity symbols for '{index_id}'."
                 )
-                return live_tickers
+            logger.info(
+                f"Loaded {len(live_tickers)} live constituents for '{index_id}' from StockAnalysis IWM holdings."
+            )
+            return live_tickers
 
+        try:
             if index_id in ("SP_400", "MID", "MDY") or index_config.tier == IndexTier.MID_CAP:
                 live_tickers = self._fetch_wikipedia_table_tickers(
                     self.WIKIPEDIA_SP400_URL, "Symbol"
@@ -449,10 +520,9 @@ class YFinanceMarketDataProvider(MarketDataProvider):
         except Exception as live_exc:
             logger.warning(
                 f"Live HTTP constituent fetch for index '{index_id}' failed ({live_exc}). "
-                f"Searching for local CSV/TXT fallback file..."
+                f"Searching for local fallback file..."
             )
 
-        # 2. Secondary Fallback: Local CSV/TXT File (Regardless of Row Count)
         fallback_tickers = self._load_local_fallback_constituents(index_config)
         if fallback_tickers:
             return fallback_tickers
@@ -466,16 +536,19 @@ class YFinanceMarketDataProvider(MarketDataProvider):
 
     def _load_local_fallback_constituents(self, index_config: IndexConfigSchema) -> List[str]:
         """
-        Searches for local CSV/TXT constituent files under `config/constituents/` and `config/`
-        regardless of row count.
+        Searches for local constituent fallback files under `config/constituents/` and `config/`
+        strictly for non-IWM indices (`SP_400`, `SP_500`). Local CSV fallback is explicitly
+        disabled for `IWM` / `RUT_2000`.
         """
+        if self._is_iwm_small_cap_index(index_config):
+            raise DataIngestionError(
+                f"Local CSV fallback is disabled for '{index_config.index_id}'; "
+                f"IWM holdings must be retrieved live from StockAnalysis."
+            )
+
         index_id = index_config.index_id.strip().upper()
         alias_prefix = index_id.split("_")[0]
-        tier_alias = (
-            "RUT"
-            if index_config.tier == IndexTier.SMALL_CAP
-            else ("MID" if index_config.tier == IndexTier.MID_CAP else "SPX")
-        )
+        tier_alias = "MID" if index_config.tier == IndexTier.MID_CAP else "SPX"
         base_dir = self.settings.base_dir
 
         csv_candidates: List[Path] = [
@@ -535,67 +608,355 @@ class YFinanceMarketDataProvider(MarketDataProvider):
 
         return []
 
-    def _fetch_ishares_iwm_tickers(self) -> List[str]:
-        """
-        Downloads the official iShares Russell 2000 ETF (`IWM`) holdings CSV via `httpx.Client`,
-        dynamically locates the header row containing `"Ticker"` and `"Asset Class"`,
-        filters strictly to `Asset Class == "Equity"`, normalizes `.` to `-`, excludes
-        non-equity symbols, and deduplicates preserving order.
-        """
-        headers = {
-            "User-Agent": self.HTTP_USER_AGENT,
-            "Accept": "text/csv,text/plain,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.9",
-        }
-        with httpx.Client(timeout=20.0, follow_redirects=True, headers=headers) as client:
-            response = client.get(self.ISHARES_IWM_CSV_URL)
-            response.raise_for_status()
-            csv_text = response.text.lstrip("\ufeff")
+    @staticmethod
+    def _parse_numeric_field(raw_val: Any) -> Optional[float]:
+        """Parses formatted numeric values such as `0.53%`, `$264.06`, `1,513,486`, or floats."""
+        if raw_val is None or isinstance(raw_val, bool):
+            return None
+        if isinstance(raw_val, (int, float)):
+            if np.isnan(raw_val) or np.isinf(raw_val):
+                return None
+            return float(raw_val)
+        cleaned = (
+            str(raw_val)
+            .strip()
+            .replace(",", "")
+            .replace("%", "")
+            .replace("$", "")
+            .strip()
+        )
+        if not cleaned or cleaned in ("-", "--", "N/A", "n/a", "nan", "None"):
+            return None
+        try:
+            parsed = float(cleaned)
+            return None if (np.isnan(parsed) or np.isinf(parsed)) else parsed
+        except ValueError:
+            return None
 
-        lines = csv_text.splitlines()
-        header_idx: Optional[int] = None
-        for idx, line in enumerate(lines):
-            if "Ticker" in line and "Asset Class" in line:
-                header_idx = idx
+    @classmethod
+    def _decode_sveltekit_devalue(cls, pool: Sequence[Any], value: Any, depth: int = 0) -> Any:
+        """
+        Recursively resolves SvelteKit `__data.json` devalue index-encoded structures
+        into plain Python dicts, lists, and primitives.
+        """
+        if depth > 25:
+            return None
+        resolved = value
+        if isinstance(value, int):
+            if value < 0 or value >= len(pool):
+                return None
+            resolved = pool[value]
+        if isinstance(resolved, list):
+            return [cls._decode_sveltekit_devalue(pool, item, depth + 1) for item in resolved]
+        if isinstance(resolved, dict):
+            return {
+                str(k): cls._decode_sveltekit_devalue(pool, v, depth + 1)
+                for k, v in resolved.items()
+            }
+        return resolved
+
+    @classmethod
+    def _parse_stockanalysis_data_json(cls, payload: Dict[str, Any]) -> List[ETFConstituentHolding]:
+        """
+        Extracts and normalizes `IWM` holdings records from StockAnalysis's SvelteKit
+        `https://stockanalysis.com/etf/iwm/holdings/__data.json` response.
+        """
+        nodes = payload.get("nodes")
+        if not isinstance(nodes, list):
+            raise DataIngestionError("StockAnalysis __data.json missing top-level 'nodes' list.")
+
+        raw_rows: Optional[List[Dict[str, Any]]] = None
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            data_pool = node.get("data")
+            if not isinstance(data_pool, list) or not data_pool:
+                continue
+            decoded_root = cls._decode_sveltekit_devalue(data_pool, 0)
+            if not isinstance(decoded_root, dict):
+                continue
+            holdings_table = decoded_root.get("holdingsTable")
+            if isinstance(holdings_table, dict) and isinstance(holdings_table.get("data"), list):
+                raw_rows = holdings_table["data"]
+                break
+            if isinstance(holdings_table, list):
+                raw_rows = holdings_table
                 break
 
-        if header_idx is None:
+        if not raw_rows:
             raise DataIngestionError(
-                "iShares IWM CSV header row containing 'Ticker' and 'Asset Class' not found."
+                "StockAnalysis __data.json did not contain a populated 'holdingsTable.data' array."
             )
 
-        csv_body = "\n".join(lines[header_idx:])
-        reader = csv.DictReader(StringIO(csv_body))
-        if not reader.fieldnames:
-            raise DataIngestionError("iShares IWM CSV DictReader found no column fieldnames.")
+        holdings: List[ETFConstituentHolding] = []
+        seen_symbols: Set[str] = set()
+        for row in raw_rows:
+            if not isinstance(row, dict):
+                continue
+            raw_symbol = str(row.get("s") or row.get("symbol") or row.get("ticker") or "").strip()
+            if not cls._is_valid_equity_symbol(raw_symbol):
+                continue
+            normalized_symbol = cls._normalize_symbol(raw_symbol)
+            if normalized_symbol in seen_symbols:
+                continue
+            seen_symbols.add(normalized_symbol)
 
-        field_map = {name.strip().lower(): name for name in reader.fieldnames if name}
-        ticker_col = field_map.get("ticker")
-        asset_class_col = field_map.get("asset class")
-
-        if not ticker_col or not asset_class_col:
-            raise DataIngestionError(
-                f"iShares IWM CSV missing required 'Ticker' or 'Asset Class' columns (found {reader.fieldnames})."
+            rank_num = cls._parse_numeric_field(row.get("no"))
+            weight_pct = cls._parse_numeric_field(row.get("holdingWeight") or row.get("weight"))
+            shares = cls._parse_numeric_field(row.get("holdingShares") or row.get("shares"))
+            price = cls._parse_numeric_field(row.get("price"))
+            market_value = (
+                round(shares * price, 2)
+                if (shares is not None and price is not None)
+                else cls._parse_numeric_field(row.get("marketValue"))
+            )
+            holdings.append(
+                ETFConstituentHolding(
+                    symbol=normalized_symbol,
+                    name=str(row.get("n") or row.get("name") or "").strip(),
+                    rank=int(rank_num) if rank_num is not None else None,
+                    weight_pct=weight_pct,
+                    shares=shares,
+                    price=price,
+                    market_value=market_value,
+                )
             )
 
-        extracted_tickers: List[str] = []
-        for row in reader:
-            raw_asset_class = str(row.get(asset_class_col) or "").strip()
-            if raw_asset_class.lower() != "equity":
+        if not holdings:
+            raise DataIngestionError(
+                "StockAnalysis __data.json parsed 0 valid equity holdings after symbol validation."
+            )
+        return holdings
+
+    @classmethod
+    def _parse_stockanalysis_holdings_html(cls, html_text: str) -> List[ETFConstituentHolding]:
+        """
+        Extracts and normalizes `IWM` holdings records from the HTML holdings table at
+        `https://stockanalysis.com/etf/iwm/holdings/` using pandas `read_html` with a
+        stdlib `HTMLParser` fallback.
+        """
+        candidate_rows: List[Dict[str, Any]] = []
+
+        try:
+            tables = pd.read_html(StringIO(html_text))
+            for tbl in tables:
+                cols_lower = {str(c).strip().lower(): c for c in tbl.columns}
+                symbol_col = next(
+                    (
+                        cols_lower[key]
+                        for key in ("symbol", "ticker", "ticker symbol")
+                        if key in cols_lower
+                    ),
+                    None,
+                )
+                if symbol_col is None:
+                    continue
+                name_col = cols_lower.get("name")
+                rank_col = cols_lower.get("no.") or cols_lower.get("no")
+                weight_col = next(
+                    (cols_lower[k] for k in cols_lower if "weight" in k),
+                    None,
+                )
+                shares_col = next(
+                    (cols_lower[k] for k in cols_lower if "shares" in k),
+                    None,
+                )
+                price_col = next(
+                    (cols_lower[k] for k in cols_lower if "price" in k),
+                    None,
+                )
+                for _, rec in tbl.iterrows():
+                    candidate_rows.append(
+                        {
+                            "symbol": rec.get(symbol_col),
+                            "name": rec.get(name_col) if name_col is not None else "",
+                            "rank": rec.get(rank_col) if rank_col is not None else None,
+                            "weight": rec.get(weight_col) if weight_col is not None else None,
+                            "shares": rec.get(shares_col) if shares_col is not None else None,
+                            "price": rec.get(price_col) if price_col is not None else None,
+                        }
+                    )
+                if candidate_rows:
+                    break
+        except Exception as pd_exc:
+            logger.debug(
+                f"pandas.read_html fallback to stdlib HTMLParser for StockAnalysis HTML: {pd_exc}"
+            )
+
+        if not candidate_rows:
+            extractor = _HTMLTableExtractor()
+            extractor.feed(html_text)
+            for table in extractor.tables:
+                if len(table) < 2:
+                    continue
+                headers = [h.strip().lower() for h in table[0]]
+                symbol_idx = next(
+                    (
+                        idx
+                        for idx, h in enumerate(headers)
+                        if h in ("symbol", "ticker", "ticker symbol")
+                    ),
+                    None,
+                )
+                if symbol_idx is None:
+                    continue
+                name_idx = next((idx for idx, h in enumerate(headers) if "name" in h), None)
+                rank_idx = next((idx for idx, h in enumerate(headers) if h in ("no.", "no")), None)
+                weight_idx = next((idx for idx, h in enumerate(headers) if "weight" in h), None)
+                shares_idx = next((idx for idx, h in enumerate(headers) if "shares" in h), None)
+                price_idx = next((idx for idx, h in enumerate(headers) if "price" in h), None)
+
+                for raw_cells in table[1:]:
+                    if symbol_idx >= len(raw_cells):
+                        continue
+                    candidate_rows.append(
+                        {
+                            "symbol": raw_cells[symbol_idx],
+                            "name": raw_cells[name_idx] if (name_idx is not None and name_idx < len(raw_cells)) else "",
+                            "rank": raw_cells[rank_idx] if (rank_idx is not None and rank_idx < len(raw_cells)) else None,
+                            "weight": raw_cells[weight_idx] if (weight_idx is not None and weight_idx < len(raw_cells)) else None,
+                            "shares": raw_cells[shares_idx] if (shares_idx is not None and shares_idx < len(raw_cells)) else None,
+                            "price": raw_cells[price_idx] if (price_idx is not None and price_idx < len(raw_cells)) else None,
+                        }
+                    )
+                if candidate_rows:
+                    break
+
+        holdings: List[ETFConstituentHolding] = []
+        seen_symbols: Set[str] = set()
+        for row in candidate_rows:
+            raw_symbol = str(row.get("symbol") or "").strip()
+            if not cls._is_valid_equity_symbol(raw_symbol):
                 continue
-
-            raw_ticker = str(row.get(ticker_col) or "").strip()
-            if not self._is_valid_equity_symbol(raw_ticker):
+            normalized_symbol = cls._normalize_symbol(raw_symbol)
+            if normalized_symbol in seen_symbols:
                 continue
+            seen_symbols.add(normalized_symbol)
 
-            normalized_ticker = self._normalize_symbol(raw_ticker)
-            extracted_tickers.append(normalized_ticker)
+            rank_num = cls._parse_numeric_field(row.get("rank"))
+            weight_pct = cls._parse_numeric_field(row.get("weight"))
+            shares = cls._parse_numeric_field(row.get("shares"))
+            price = cls._parse_numeric_field(row.get("price"))
+            market_value = (
+                round(shares * price, 2) if (shares is not None and price is not None) else None
+            )
+            holdings.append(
+                ETFConstituentHolding(
+                    symbol=normalized_symbol,
+                    name=str(row.get("name") or "").strip(),
+                    rank=int(rank_num) if rank_num is not None else None,
+                    weight_pct=weight_pct,
+                    shares=shares,
+                    price=price,
+                    market_value=market_value,
+                )
+            )
 
-        deduped = self._deduplicate_preserving_order(extracted_tickers)
-        if not deduped:
-            raise DataIngestionError("iShares IWM CSV parsed 0 valid equity tickers.")
+        if not holdings:
+            raise DataIngestionError(
+                "StockAnalysis IWM HTML holdings page parsed 0 valid equity holdings."
+            )
+        return holdings
 
-        return deduped
+    def _http_get_with_retry(
+        self,
+        url: str,
+        headers: Dict[str, str],
+        timeout_sec: float = 20.0,
+        max_retries: Optional[int] = None,
+        base_backoff_sec: Optional[float] = None,
+    ) -> httpx.Response:
+        """Executes an HTTP GET with exponential backoff + jitter for transient network/429/5xx failures."""
+        attempts = max(1, int(max_retries if max_retries is not None else min(3, self.settings.yfinance_max_retries)))
+        backoff = float(base_backoff_sec if base_backoff_sec is not None else min(1.0, self.settings.yfinance_base_backoff_sec))
+        last_exc: Optional[Exception] = None
+
+        with httpx.Client(timeout=timeout_sec, follow_redirects=True, headers=headers) as client:
+            for attempt in range(attempts):
+                try:
+                    response = client.get(url)
+                    if response.status_code in (429, 500, 502, 503, 504):
+                        raise httpx.HTTPStatusError(
+                            f"Transient HTTP {response.status_code} from {url}",
+                            request=response.request,
+                            response=response,
+                        )
+                    response.raise_for_status()
+                    return response
+                except Exception as exc:
+                    last_exc = exc
+                    if attempt < attempts - 1:
+                        sleep_sec = backoff * (2**attempt) + random.uniform(0.0, 0.25)
+                        logger.warning(
+                            f"HTTP GET {url} failed on attempt {attempt + 1}/{attempts} ({exc}); "
+                            f"retrying in {sleep_sec:.2f}s..."
+                        )
+                        time.sleep(sleep_sec)
+
+        raise DataIngestionError(
+            f"HTTP GET failed for '{url}' after {attempts} attempt(s): {last_exc}"
+        ) from last_exc
+
+    def fetch_iwm_holdings_from_stockanalysis(
+        self,
+        force_refresh: bool = False,
+    ) -> List[ETFConstituentHolding]:
+        """
+        Live-fetches `IWM` holdings exclusively from StockAnalysis (zero local CSV lookup):
+        1. Primary: SvelteKit structured payload (`STOCKANALYSIS_IWM_DATA_URL`).
+        2. Live HTML fallback: Rendered HTML holdings table (`STOCKANALYSIS_IWM_HOLDINGS_URL`).
+        Caches validated holdings in memory for the current run unless `force_refresh=True`.
+        Raises `DataIngestionError` loudly if both live StockAnalysis endpoints fail or return empty data.
+        """
+        if not force_refresh and self._stockanalysis_iwm_cache:
+            return list(self._stockanalysis_iwm_cache)
+
+        errors: List[str] = []
+
+        json_headers = {
+            "User-Agent": self.HTTP_USER_AGENT,
+            "Accept": "application/json, text/javascript, */*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Referer": self.STOCKANALYSIS_IWM_HOLDINGS_URL,
+        }
+        try:
+            json_resp = self._http_get_with_retry(
+                url=self.STOCKANALYSIS_IWM_DATA_URL,
+                headers=json_headers,
+            )
+            payload = json.loads(json_resp.text)
+            if not isinstance(payload, dict):
+                raise DataIngestionError("StockAnalysis __data.json root payload is not a JSON object.")
+            holdings = self._parse_stockanalysis_data_json(payload)
+            self._stockanalysis_iwm_cache = list(holdings)
+            return holdings
+        except Exception as json_exc:
+            errors.append(f"__data.json: {json_exc}")
+            logger.warning(
+                f"StockAnalysis IWM __data.json fetch/parse failed ({json_exc}); "
+                f"trying live StockAnalysis HTML holdings table..."
+            )
+
+        html_headers = {
+            "User-Agent": self.HTTP_USER_AGENT,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+        }
+        try:
+            html_resp = self._http_get_with_retry(
+                url=self.STOCKANALYSIS_IWM_HOLDINGS_URL,
+                headers=html_headers,
+            )
+            holdings = self._parse_stockanalysis_holdings_html(html_resp.text)
+            self._stockanalysis_iwm_cache = list(holdings)
+            return holdings
+        except Exception as html_exc:
+            errors.append(f"html: {html_exc}")
+
+        raise DataIngestionError(
+            f"CRITICAL: Live StockAnalysis IWM holdings retrieval failed across all live endpoints "
+            f"(local CSV fallback is disabled). Diagnostics: {' | '.join(errors)}"
+        )
 
     def _fetch_wikipedia_table_tickers(self, url: str, symbol_column: str) -> List[str]:
         headers = {
@@ -702,6 +1063,25 @@ class DataIngestionPipeline:
             settings=self.settings
         )
 
+    def _load_excluded_tickers_denylist(self) -> Set[str]:
+        """
+        Loads optional operator-managed ticker exclusions (e.g., recently delisted or
+        acquired symbols that lag in upstream index tables) from `config/excluded_tickers.txt`.
+        """
+        denylist_path = self.settings.base_dir / "config" / "excluded_tickers.txt"
+        if not denylist_path.is_file():
+            return set()
+
+        excluded: Set[str] = set()
+        try:
+            for raw_line in denylist_path.read_text(encoding="utf-8").splitlines():
+                token = raw_line.split("#", 1)[0].strip().upper()
+                if token:
+                    excluded.add(token.replace(".", "-").replace("/", "-"))
+        except OSError as exc:
+            logger.warning(f"Unable to read ticker exclusion denylist '{denylist_path}': {exc}")
+        return excluded
+
     def sync_universe_ohlcv(
         self,
         active_indices: Dict[str, IndexConfigSchema],
@@ -715,7 +1095,15 @@ class DataIngestionPipeline:
         if not active_indices:
             return {}
 
-        normalized_excluded = {t.strip().upper() for t in excluded_tickers if t and t.strip()}
+        denylist_excluded = self._load_excluded_tickers_denylist()
+        normalized_excluded = {
+            t.strip().upper() for t in excluded_tickers if t and t.strip()
+        } | denylist_excluded
+        if denylist_excluded:
+            logger.info(
+                f"Applied {len(denylist_excluded)} operator-excluded tickers from config/excluded_tickers.txt."
+            )
+
         benchmark_tickers = {
             cfg.benchmark_ticker.strip().upper()
             for cfg in active_indices.values()
@@ -817,6 +1205,20 @@ class DataIngestionPipeline:
                         logger.error(
                             f"Failed to save post-split re-hydrated history for '{ticker}': {exc}"
                         )
+
+        unfetched_tickers = sorted(all_required_tickers - synced_tickers)
+        if unfetched_tickers:
+            sample = ", ".join(unfetched_tickers[:15])
+            suffix = (
+                f" (+{len(unfetched_tickers) - 15} more)"
+                if len(unfetched_tickers) > 15
+                else ""
+            )
+            logger.warning(
+                f"Universe sync skipped {len(unfetched_tickers)} ticker(s) with no valid OHLCV "
+                f"bars (possibly delisted/acquired/invalid): {sample}{suffix}. "
+                f"Add permanently delisted symbols to config/excluded_tickers.txt to silence."
+            )
 
         # Build verified per-index constituent lists
         verified_index_constituents: Dict[str, List[str]] = {}

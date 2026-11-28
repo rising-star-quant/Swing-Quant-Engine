@@ -169,20 +169,6 @@ DATABASE_URL=postgresql+psycopg://user:password@localhost:5432/swing_quant_db
 }
 """
 
-    files["config/constituents/RUT.csv"] = """\
-ticker,name,sector
-FN,Fabrinet,Technology
-ANF,Abercrombie & Fitch Co.,Consumer Discretionary
-CRS,Carpenter Technology Corp.,Materials
-MOD,Modine Manufacturing Co.,Consumer Discretionary
-POWL,Powell Industries Inc.,Industrials
-SMCI,Super Micro Computer Inc.,Technology
-CELH,Celsius Holdings Inc.,Consumer Staples
-RMBS,Rambus Inc.,Technology
-ONTO,Onto Innovation Inc.,Technology
-SPSX,SPS Commerce Inc.,Technology
-"""
-
     files["config/constituents/MID.csv"] = """\
 ticker,name,sector
 WSM,Williams-Sonoma Inc.,Consumer Discretionary

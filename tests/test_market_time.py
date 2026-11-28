@@ -243,3 +243,116 @@ def test_epoch_reset_uses_ny_t0_during_late_evening_utc_rollover(
     # Audit timestamp stays exact UTC ISO-8601 Z, while trading date is NY T_0 (2026-11-19)
     assert summary["reset_timestamp_utc"] == "2026-11-20T00:30:00Z"
     assert summary["as_of_date"] == "2026-11-19"
+
+
+# =============================================================================
+# 5. PRODUCTION GHA FAILURE REGRESSION TESTS (src/main.py)
+# =============================================================================
+
+
+def _make_frozen_ny_resolver(utc_instant: datetime):
+    def _resolver(target_date=None, reference_dt=None):
+        return resolve_t0_date(
+            target_date=target_date,
+            reference_dt=reference_dt if reference_dt is not None else utc_instant,
+        )
+
+    return _resolver
+
+
+def test_gha_scenario_1_delayed_utc_rollover_0456z_resolves_tuesday_nov_24() -> None:
+    from src import main as sirix_main
+
+    # 2026-11-25 04:56 UTC == 2026-11-24 23:56 EST (Tuesday, regular NYSE session)
+    delayed_utc = datetime(2026, 11, 25, 4, 56, 0, tzinfo=timezone.utc)
+    captured_dates: list[date] = []
+
+    with (
+        patch.object(sirix_main, "resolve_t0_date", side_effect=_make_frozen_ny_resolver(delayed_utc)),
+        patch.object(
+            sirix_main.QuantPipelineOrchestrator,
+            "run_daily_cycle",
+            side_effect=lambda as_of_date=None, **kwargs: captured_dates.append(as_of_date) or {},
+        ),
+    ):
+        rc = sirix_main.main(["--mode", "daily", "--dry-run"])
+
+    assert rc == 0
+    assert captured_dates == [date(2026, 11, 24)]
+
+
+@pytest.mark.parametrize("cli_args", [["--mode", "daily"], ["--mode", "daily", "--dry-run"]])
+def test_gha_scenario_2_thanksgiving_2026_11_26_exits_zero_without_ingestion(
+    cli_args: list[str],
+) -> None:
+    from src import main as sirix_main
+
+    # Thanksgiving Thursday 2026-11-26 21:45 UTC == 16:45 EST
+    thanksgiving_utc = datetime(2026, 11, 26, 21, 45, 0, tzinfo=timezone.utc)
+    cycle_called = False
+
+    def _fail_if_called(*args, **kwargs):
+        nonlocal cycle_called
+        cycle_called = True
+        raise AssertionError("run_daily_cycle must not execute on Thanksgiving holiday")
+
+    with (
+        patch.object(
+            sirix_main, "resolve_t0_date", side_effect=_make_frozen_ny_resolver(thanksgiving_utc)
+        ),
+        patch.object(sirix_main.QuantPipelineOrchestrator, "run_daily_cycle", side_effect=_fail_if_called),
+    ):
+        rc = sirix_main.main(cli_args)
+
+    assert rc == 0
+    assert cycle_called is False
+
+
+@pytest.mark.parametrize("cli_args", [["--mode", "daily"], ["--mode", "daily", "--dry-run"]])
+def test_gha_scenario_3_saturday_2026_11_28_skips_gracefully_without_override(
+    cli_args: list[str],
+) -> None:
+    from src import main as sirix_main
+
+    # Saturday 2026-11-28 18:00 UTC == 13:00 EST
+    saturday_utc = datetime(2026, 11, 28, 18, 0, 0, tzinfo=timezone.utc)
+    cycle_called = False
+
+    def _fail_if_called(*args, **kwargs):
+        nonlocal cycle_called
+        cycle_called = True
+        raise AssertionError("run_daily_cycle must not execute on Saturday without valid override")
+
+    with (
+        patch.object(
+            sirix_main, "resolve_t0_date", side_effect=_make_frozen_ny_resolver(saturday_utc)
+        ),
+        patch.object(sirix_main.QuantPipelineOrchestrator, "run_daily_cycle", side_effect=_fail_if_called),
+    ):
+        rc = sirix_main.main(cli_args)
+
+    assert rc == 0
+    assert cycle_called is False
+
+
+def test_gha_scenario_3_saturday_2026_11_28_honors_explicit_friday_2026_11_27_override() -> None:
+    from src import main as sirix_main
+
+    saturday_utc = datetime(2026, 11, 28, 18, 0, 0, tzinfo=timezone.utc)
+    captured_dates: list[date] = []
+
+    with (
+        patch.object(
+            sirix_main, "resolve_t0_date", side_effect=_make_frozen_ny_resolver(saturday_utc)
+        ),
+        patch.object(
+            sirix_main.QuantPipelineOrchestrator,
+            "run_daily_cycle",
+            side_effect=lambda as_of_date=None, **kwargs: captured_dates.append(as_of_date) or {},
+        ),
+    ):
+        rc = sirix_main.main(["--mode", "daily", "--dry-run", "--date", "2026-11-27"])
+
+    assert rc == 0
+    assert captured_dates == [date(2026, 11, 27)]
+
