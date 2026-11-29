@@ -2,12 +2,17 @@ name: Swing Quant Engine — Autonomous Daily EOD Pipeline
 
 on:
   schedule:
-    # Runs at 21:45 UTC Monday–Friday (23:45 IST, after US market close & settlement)
+    # Runs at 21:45 UTC Monday-Friday (45 mins after 16:00 ET NYSE/Nasdaq close & settlement)
     - cron: '45 21 * * 1-5'
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'Execute pipeline in dry-run mode without persisting or committing state changes'
+        description: 'Execute pipeline in non-mutating Sandbox Dry-Run mode (no state commits)'
+        required: false
+        type: boolean
+        default: false
+      force_run:
+        description: 'Bypass NYSE Market Calendar Gate (for weekend or holiday infrastructure testing)'
         required: false
         type: boolean
         default: false
@@ -27,13 +32,17 @@ on:
         type: string
         default: ''
 
-concurrency:
-  group: swing-quant-eod-pipeline
-  cancel-in-progress: false
-
 permissions:
   contents: write
   id-token: write
+
+concurrency:
+  group: sirix-eod-prod
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: '3.11'
+  TZ: 'UTC'
 
 jobs:
   run-quant-engine:
@@ -41,59 +50,84 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+      HAS_GCP_SA_KEY: ${{ secrets.GCP_SA_KEY != '' && 'true' || 'false' }}
 
     steps:
-      - name: Checkout Repository
+      - name: Stage 1 — Checkout Repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          fetch-depth: 2
 
-      - name: Set Up Python 3.11 with Pip Cache
+      - name: Stage 1 — Set Up Python ${{ env.PYTHON_VERSION }} with Pip Cache
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: ${{ env.PYTHON_VERSION }}
           cache: 'pip'
           cache-dependency-path: 'requirements.txt'
 
-      - name: Install Dependencies
+      - name: Stage 1 — Install Pinned Dependencies
         run: |
-          pip install --upgrade pip
+          python -m pip install --upgrade pip
           pip install -r requirements.txt
           if [ -f "requirements-api.txt" ]; then
             pip install -r requirements-api.txt
           fi
 
-      - name: Authenticate to Google Cloud via Workload Identity Federation (OIDC)
+      - name: Stage 1 — Authenticate to Google Cloud via Workload Identity Federation (OIDC)
         if: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != '' }}
         uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
 
-      - name: Authenticate to Google Cloud via Service Account Key (Fallback)
-        if: ${{ (vars.GCP_WORKLOAD_IDENTITY_PROVIDER == '' || vars.GCP_SERVICE_ACCOUNT == '') && env.GCP_SA_KEY != '' }}
+      - name: Stage 1 — Authenticate to Google Cloud via Service Account Key (Fallback)
+        if: ${{ (vars.GCP_WORKLOAD_IDENTITY_PROVIDER == '' || vars.GCP_SERVICE_ACCOUNT == '') && env.HAS_GCP_SA_KEY == 'true' }}
         uses: google-github-actions/auth@v2
         with:
           credentials_json: ${{ secrets.GCP_SA_KEY }}
 
-      - name: Preflight — NYSE Market Calendar Gate (America/New_York)
+      - name: Stage 2 — NYSE Market Calendar Gate (America/New_York)
         id: market_calendar
         if: ${{ github.event.inputs.reset_portfolio != 'true' }}
         env:
           PYTHONPATH: .
+          FORCE_RUN: ${{ github.event.inputs.force_run == 'true' && 'true' || 'false' }}
         run: |
           ARGS=("--check-market-calendar")
+          if [ "${FORCE_RUN}" = "true" ]; then
+            ARGS+=("--force-run")
+          fi
           if [ -n "${{ github.event.inputs.target_date }}" ]; then
             ARGS+=("--date" "${{ github.event.inputs.target_date }}")
           fi
           python -m src.main "${ARGS[@]}"
 
-      - name: Gate 0 — Pre-Flight System Integrity Audit
+      - name: Stage 2 — Resolve Provider & Feed Cache Scope
+        id: cache_scope
+        if: ${{ github.event.inputs.reset_portfolio == 'true' || steps.market_calendar.outputs.is_trading_day == 'true' }}
+        env:
+          HAS_ALPACA_KEY: ${{ secrets.ALPACA_API_KEY != '' && 'true' || 'false' }}
+          HAS_ALPACA_SECRET: ${{ secrets.ALPACA_SECRET_KEY != '' && 'true' || 'false' }}
+          RAW_ALPACA_FEED: ${{ vars.ALPACA_DATA_FEED || 'iex' }}
+        run: |
+          if [ "${HAS_ALPACA_KEY}" = "true" ] && [ "${HAS_ALPACA_SECRET}" = "true" ]; then
+            PROVIDER_TAG="alpaca"
+          else
+            PROVIDER_TAG="yfinance"
+          fi
+          FEED_TAG="$(printf '%s' "${RAW_ALPACA_FEED}" | tr '[:upper:]' '[:lower:]' | xargs)"
+          if [ "${FEED_TAG}" != "sip" ]; then
+            FEED_TAG="iex"
+          fi
+          echo "provider_tag=${PROVIDER_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "feed_tag=${FEED_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved market data cache scope: provider=${PROVIDER_TAG}, feed=${FEED_TAG}"
+
+      - name: Stage 2 — Pre-Flight System Integrity Audit (Gate 0)
         if: ${{ github.event.inputs.reset_portfolio == 'true' || steps.market_calendar.outputs.is_trading_day == 'true' }}
         run: python scripts/verify_system.py
 
-      - name: Gate 1 — Mathematical, Risk & API Contract Verification
+      - name: Stage 2 — Mathematical, Risk & API Contract Verification (Gate 1)
         if: ${{ github.event.inputs.reset_portfolio == 'true' || steps.market_calendar.outputs.is_trading_day == 'true' }}
         env:
           PYTHONPATH: .
@@ -102,15 +136,28 @@ jobs:
         run: |
           pytest -v --tb=short
 
-      - name: Gate 2 — Autonomous Daily EOD Execution, Baseline Reset & GCS Telemetry Export
+      - name: Stage 3 — Restore 500d Sliding-Window Parquet Cache
+        if: ${{ github.event.inputs.reset_portfolio != 'true' && steps.market_calendar.outputs.is_trading_day == 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            data/cache
+            data/ohlcv_parquet
+          key: parquet-window-${{ steps.cache_scope.outputs.provider_tag }}-${{ steps.cache_scope.outputs.feed_tag }}-${{ hashFiles('config/index_registry.json', 'config/excluded_tickers.txt') }}-${{ github.run_id }}
+          restore-keys: |
+            parquet-window-${{ steps.cache_scope.outputs.provider_tag }}-${{ steps.cache_scope.outputs.feed_tag }}-${{ hashFiles('config/index_registry.json', 'config/excluded_tickers.txt') }}-
+            parquet-window-${{ steps.cache_scope.outputs.provider_tag }}-${{ steps.cache_scope.outputs.feed_tag }}-
+
+      - name: Stages 3-6 — Autonomous Daily EOD Execution, Baseline Reset & GCS Telemetry Export (Gate 2)
         if: ${{ github.event.inputs.reset_portfolio == 'true' || steps.market_calendar.outputs.is_trading_day == 'true' }}
         env:
           PYTHONPATH: .
           ENVIRONMENT: ${{ github.event.inputs.dry_run == 'true' && 'sandbox' || 'production' }}
           DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && 'true' || 'false' }}
+          FORCE_RUN: ${{ github.event.inputs.force_run == 'true' && 'true' || 'false' }}
           ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
           ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
-          ALPACA_DATA_FEED: ${{ vars.ALPACA_DATA_FEED || 'iex' }}
+          ALPACA_DATA_FEED: ${{ steps.cache_scope.outputs.feed_tag }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY }}
@@ -127,7 +174,7 @@ jobs:
               exit 1
             fi
             ARGS=("--mode" "reset" "--confirm-reset" "${CONFIRM_RESET}")
-            if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            if [ "${DRY_RUN}" = "true" ]; then
               ARGS+=("--dry-run")
             fi
             if [ -n "${{ github.event.inputs.target_date }}" ]; then
@@ -135,7 +182,7 @@ jobs:
             fi
             python -m src.main "${ARGS[@]}"
           else
-            # Hydrate data/virtual_portfolio.json from GCS if absent locally (e.g., stateless runner)
+            # Hydrate data/virtual_portfolio.json from GCS if absent locally (stateless runner)
             python - <<'PY'
           import logging
           import os
@@ -159,9 +206,12 @@ jobs:
                   logger.info("No prior GCS state found (clean Day-1 initialization): %s", exc)
           PY
 
-            ARGS=("--mode" "daily")
-            if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            ARGS=("--mode" "eod" "--retry-attempts" "3" "--retry-backoff-sec" "600")
+            if [ "${DRY_RUN}" = "true" ]; then
               ARGS+=("--dry-run")
+            fi
+            if [ "${FORCE_RUN}" = "true" ]; then
+              ARGS+=("--force-run")
             fi
             if [ -n "${{ github.event.inputs.target_date }}" ]; then
               ARGS+=("--date" "${{ github.event.inputs.target_date }}")
@@ -170,7 +220,7 @@ jobs:
           fi
 
           # Synchronize canonical F01 state artifacts (state/virtual_portfolio.json & state/eod_telemetry.json) to GCS
-          if [ "${{ github.event.inputs.dry_run }}" != "true" ]; then
+          if [ "${DRY_RUN}" != "true" ]; then
             python - <<'PY'
           import json
           import logging
@@ -207,51 +257,86 @@ jobs:
             fi
           fi
 
-      - name: Gate 3 — Atomic Virtual Ledger Persistence Commit
+      - name: Stage 5 — Atomic Virtual Ledger & Heartbeat Persistence Commit (Gate 3)
         if: ${{ success() && github.event.inputs.dry_run != 'true' && (github.event.inputs.reset_portfolio == 'true' || steps.market_calendar.outputs.is_trading_day == 'true') }}
         run: |
           set -euo pipefail
-          git config --local user.name "github-actions[bot]"
+          git config --local user.name "sirix-quant-bot[bot]"
           git config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          if [ ! -f "data/virtual_portfolio.json" ]; then
-            echo "No data/virtual_portfolio.json file present."
+          if [ ! -f "data/virtual_portfolio.json" ] && [ ! -f "data/eod_heartbeat.json" ]; then
+            echo "No ledger or heartbeat state files present to commit."
             exit 0
           fi
 
-          STAGE_FILE="$(mktemp)"
-          trap 'rm -f "${STAGE_FILE}"' EXIT
-          cp -p "data/virtual_portfolio.json" "${STAGE_FILE}"
+          STAGE_DIR="$(mktemp -d)"
+          trap 'rm -rf "${STAGE_DIR}"' EXIT
+
+          TRACKED_PATHS=(
+            "data/virtual_portfolio.json"
+            "data/eod_heartbeat.json"
+            "data/state/virtual_portfolio.json"
+            "data/state/eod_heartbeat.json"
+          )
+
+          for rel_path in "${TRACKED_PATHS[@]}"; do
+            if [ -f "${rel_path}" ]; then
+              mkdir -p "${STAGE_DIR}/$(dirname "${rel_path}")"
+              cp -p "${rel_path}" "${STAGE_DIR}/${rel_path}"
+            fi
+          done
 
           COMMIT_DATE="${{ github.event.inputs.target_date }}"
-          if [ -z "$COMMIT_DATE" ]; then
+          if [ -z "${COMMIT_DATE}" ]; then
             COMMIT_DATE="$(TZ='America/New_York' date +'%Y-%m-%d')"
           fi
 
           for attempt in 1 2 3; do
             git fetch origin "${GITHUB_REF_NAME}" --depth=1
             git reset --hard FETCH_HEAD
-            mkdir -p data
-            cp -p "${STAGE_FILE}" "data/virtual_portfolio.json"
-            git add data/virtual_portfolio.json
+
+            ADDED_PATHS=()
+            for rel_path in "${TRACKED_PATHS[@]}"; do
+              if [ -f "${STAGE_DIR}/${rel_path}" ]; then
+                mkdir -p "$(dirname "${rel_path}")"
+                cp -p "${STAGE_DIR}/${rel_path}" "${rel_path}"
+                ADDED_PATHS+=("${rel_path}")
+              fi
+            done
+
+            if [ "${#ADDED_PATHS[@]}" -eq 0 ]; then
+              echo "No staged state files found."
+              break
+            fi
+
+            git add "${ADDED_PATHS[@]}"
 
             if git diff --staged --quiet; then
-              echo "No changes to data/virtual_portfolio.json detected."
+              echo "No changes to portfolio ledger or heartbeat detected."
               break
             fi
 
             if [ "${{ github.event.inputs.reset_portfolio }}" = "true" ]; then
               git commit -m "chore(ledger): operator portfolio baseline reset to \$100,000.00 & kill-switch re-armed (${COMMIT_DATE}) [skip ci]"
             else
-              git commit -m "chore(ledger): atomic EOD virtual portfolio update (${COMMIT_DATE}) [skip ci]"
+              git commit -m "chore(state): automated EOD portfolio ledger & heartbeat sync (${COMMIT_DATE}) [skip ci]"
             fi
             if git push origin "HEAD:${GITHUB_REF_NAME}"; then
               break
             fi
             if [ "${attempt}" -eq 3 ]; then
-              echo "::error::Failed to push virtual portfolio update after 3 attempts."
+              echo "::error::Failed to push virtual portfolio state update after 3 attempts."
               exit 1
             fi
             echo "Remote branch updated concurrently (attempt ${attempt}/3); retrying on latest HEAD..."
             sleep 2
           done
+
+      - name: Stage 6 — Critical Failure Alert Dispatch
+        if: ${{ failure() }}
+        env:
+          PYTHONPATH: .
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python -m src.main --notify-failure --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
