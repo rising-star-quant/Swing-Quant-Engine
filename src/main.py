@@ -36,6 +36,7 @@ try:
         DataIngestionPipeline,
         MarketDataProvider,
         YFinanceMarketDataProvider,
+        build_market_data_provider,
     )
     from src.notifier import TelegramNotifier, TenantDailyReportPayload
     from src.quant_engine import (
@@ -80,6 +81,7 @@ except ImportError:
         DataIngestionPipeline,
         MarketDataProvider,
         YFinanceMarketDataProvider,
+        build_market_data_provider,
     )
     from notifier import TelegramNotifier, TenantDailyReportPayload  # type: ignore[no-redef]
     from quant_engine import (  # type: ignore[no-redef]
@@ -458,7 +460,7 @@ class QuantPipelineOrchestrator:
         self.settings: SystemSettings = settings or get_settings()
         self.logger = logging.getLogger("SwingQuantEngine.Orchestrator")
 
-        self.provider: MarketDataProvider = provider or YFinanceMarketDataProvider(
+        self.provider: MarketDataProvider = provider or build_market_data_provider(
             settings=self.settings
         )
         self.market_repo: MarketDataRepository = market_repo or ParquetMarketDataRepository(
@@ -916,9 +918,15 @@ class QuantPipelineOrchestrator:
         current_stage = "Stage 1: LOCK_ACQUISITION"
         lock_fh: Optional[IO[str]] = None
 
+        provider_label = getattr(
+            self.provider,
+            "active_provider_name",
+            getattr(self.provider, "provider_name", type(self.provider).__name__),
+        )
         self.logger.info(
             f"=== Starting QuantPipelineOrchestrator Cycle (target_date={target_date}, "
-            f"environment={self.settings.environment}, dry_run={effective_dry_run}) ==="
+            f"environment={self.settings.environment}, dry_run={effective_dry_run}, "
+            f"market_data_provider={provider_label}) ==="
         )
 
         try:

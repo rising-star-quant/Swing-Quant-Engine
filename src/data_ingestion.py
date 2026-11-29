@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, time as dt_time, timedelta
 from html.parser import HTMLParser
 from io import StringIO
 import json
@@ -13,10 +13,12 @@ import random
 import tempfile
 import time
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from zoneinfo import ZoneInfo
 
 import httpx
 import numpy as np
 import pandas as pd
+import requests
 import yfinance as yf
 
 try:
@@ -39,6 +41,8 @@ except ImportError:
     )
 
 logger = logging.getLogger("SwingQuantEngine.DataIngestion")
+NY_TZ = ZoneInfo("America/New_York")
+UTC_TZ = ZoneInfo("UTC")
 
 
 def _configure_yfinance_tz_cache() -> None:
@@ -1056,7 +1060,7 @@ class DataIngestionPipeline:
         settings: Optional[SystemSettings] = None,
     ) -> None:
         self.settings: SystemSettings = settings or get_settings()
-        self.provider: MarketDataProvider = provider or YFinanceMarketDataProvider(
+        self.provider: MarketDataProvider = provider or build_market_data_provider(
             settings=self.settings
         )
         self.repository: MarketDataRepository = repository or ParquetMarketDataRepository(
@@ -1241,15 +1245,19 @@ class DataIngestionPipeline:
 
 
 # =============================================================================
-# 5. BACKWARD-COMPATIBLE MULTI-INDEX ORCHESTRATOR & PROVIDER INTERFACES
+# 5. STEP C.1 MULTI-INDEX PROVIDERS (ALPACA V2 + COMPOSITE FAILOVER + YFINANCE)
+#    AND SMART SLIDING WINDOW ORCHESTRATOR
 # =============================================================================
 
 
 class BaseMarketDataProvider(ABC):
     """
-    Backward-compatible MultiIndex provider contract used by existing unit tests
-    (`tests/test_quant_engine.py`) and orchestrators.
+    Abstract contract for market data vendors (Alpaca Data API v2, yfinance).
+    Enforces strict Point-in-Time (PiT) upper bounds and adjusted OHLCV schemas
+    keyed by MultiIndex `(date, ticker)`.
     """
+
+    provider_name: str = "base"
 
     @abstractmethod
     def fetch_ohlcv_batch(
@@ -1258,18 +1266,315 @@ class BaseMarketDataProvider(ABC):
         start_date: date,
         end_date_inclusive: date,
     ) -> pd.DataFrame:
-        """Fetches MultiIndex (date, ticker) OHLCV DataFrame for a batch of tickers."""
+        """Fetches MultiIndex `(date, ticker)` OHLCV DataFrame for a batch of tickers."""
 
     @abstractmethod
     def fetch_index_constituents(self, index_id: str) -> List[str]:
         """Returns constituent symbols for the given index identifier."""
 
 
+class AlpacaDataProvider(BaseMarketDataProvider):
+    """
+    Institutional-grade Market Data provider using Alpaca Data API v2 (`/v2/stocks/bars`).
+    Supports multi-symbol chunking (up to 200 symbols/request), cursor pagination
+    (`next_page_token`), symbol format normalization (`BRK-B` <-> `BRK.B`),
+    America/New_York market-date conversion, and jittered backoff on HTTP 429/5xx.
+    """
+
+    provider_name: str = "alpaca"
+    BASE_URL: str = "https://data.alpaca.markets/v2/stocks/bars"
+    MAX_CHUNK_SIZE: int = 200
+    VALID_FEEDS: Tuple[str, str] = ("iex", "sip")
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        secret_key: Optional[str] = None,
+        feed: Optional[str] = None,
+        chunk_size: int = 200,
+        max_retries: int = 4,
+        base_backoff_sec: float = 1.5,
+        constituent_fetcher: Optional[BaseMarketDataProvider] = None,
+        settings: Optional[SystemSettings] = None,
+        timeout_sec: float = 30.0,
+    ) -> None:
+        settings_api_key = ""
+        settings_secret_key = ""
+        settings_feed = ""
+        if settings is not None:
+            if settings.alpaca_api_key is not None:
+                settings_api_key = settings.alpaca_api_key.get_secret_value().strip()
+            if settings.alpaca_secret_key is not None:
+                settings_secret_key = settings.alpaca_secret_key.get_secret_value().strip()
+            settings_feed = str(getattr(settings, "alpaca_data_feed", "") or "").strip()
+
+        resolved_api_key = (
+            api_key.strip()
+            if isinstance(api_key, str) and api_key.strip()
+            else (settings_api_key or os.getenv("ALPACA_API_KEY", "").strip())
+        )
+        resolved_secret_key = (
+            secret_key.strip()
+            if isinstance(secret_key, str) and secret_key.strip()
+            else (settings_secret_key or os.getenv("ALPACA_SECRET_KEY", "").strip())
+        )
+        resolved_feed = (
+            (feed or settings_feed or os.getenv("ALPACA_DATA_FEED", "iex")).strip().lower()
+        )
+        if resolved_feed not in self.VALID_FEEDS:
+            raise ValueError(
+                f"Invalid Alpaca data feed '{resolved_feed}'. Supported values: {self.VALID_FEEDS}."
+            )
+
+        if not resolved_api_key or not resolved_secret_key:
+            raise ValueError(
+                "ALPACA_API_KEY and ALPACA_SECRET_KEY must be set for AlpacaDataProvider."
+            )
+
+        if chunk_size <= 0:
+            raise ValueError(f"chunk_size must be a positive integer, got {chunk_size}.")
+        if max_retries <= 0:
+            raise ValueError(f"max_retries must be a positive integer, got {max_retries}.")
+
+        self.api_key: str = resolved_api_key
+        self.secret_key: str = resolved_secret_key
+        self.feed: str = resolved_feed
+        self.chunk_size: int = min(int(chunk_size), self.MAX_CHUNK_SIZE)
+        self.max_retries: int = int(max_retries)
+        self.base_backoff_sec: float = float(base_backoff_sec)
+        self.timeout_sec: float = float(timeout_sec)
+        self.constituent_fetcher: Optional[BaseMarketDataProvider] = constituent_fetcher
+
+        self.session: requests.Session = requests.Session()
+        self.session.headers.update(
+            {
+                "APCA-API-KEY-ID": self.api_key,
+                "APCA-API-SECRET-KEY": self.secret_key,
+                "Accept": "application/json",
+            }
+        )
+
+    def fetch_index_constituents(self, index_id: str) -> List[str]:
+        if self.constituent_fetcher is not None:
+            return self.constituent_fetcher.fetch_index_constituents(index_id)
+        raise DataIngestionError("Constituent fetcher not configured on AlpacaDataProvider.")
+
+    @staticmethod
+    def _to_alpaca_symbol(canonical_ticker: str) -> str:
+        """Converts canonical hyphenated share classes (`BRK-B`, `BF-B`) to Alpaca dot format (`BRK.B`, `BF.B`)."""
+        return canonical_ticker.strip().lstrip("$").upper().replace("-", ".").replace("/", ".")
+
+    @staticmethod
+    def _to_canonical_symbol(alpaca_symbol: str) -> str:
+        """Converts Alpaca dot-separated share classes (`BRK.B`, `BF.B`) back to canonical hyphenated format."""
+        return alpaca_symbol.strip().lstrip("$").upper().replace(".", "-").replace("/", "-")
+
+    @staticmethod
+    def _parse_bar_ny_date(raw_timestamp: Any) -> date:
+        """Converts an Alpaca UTC bar timestamp to its America/New_York calendar trading date."""
+        ts = pd.Timestamp(raw_timestamp)
+        if ts.tzinfo is None:
+            ts = ts.tz_localize(UTC_TZ)
+        return ts.tz_convert(NY_TZ).date()
+
+    def fetch_ohlcv_batch(
+        self,
+        tickers: List[str],
+        start_date: date,
+        end_date_inclusive: date,
+    ) -> pd.DataFrame:
+        if start_date > end_date_inclusive:
+            raise DataIngestionError(
+                f"Invalid date range: start_date ({start_date}) > end_date_inclusive ({end_date_inclusive})."
+            )
+
+        cleaned_canonical = [
+            self._to_canonical_symbol(t) for t in tickers if isinstance(t, str) and t.strip()
+        ]
+        if not cleaned_canonical:
+            return pd.DataFrame()
+
+        canonical_to_alpaca: Dict[str, str] = {
+            t: self._to_alpaca_symbol(t) for t in dict.fromkeys(cleaned_canonical)
+        }
+        alpaca_to_canonical: Dict[str, str] = {v: k for k, v in canonical_to_alpaca.items()}
+        alpaca_symbols: List[str] = sorted(set(canonical_to_alpaca.values()))
+
+        start_dt_utc = datetime.combine(start_date, dt_time(0, 0), tzinfo=NY_TZ).astimezone(UTC_TZ)
+        end_dt_utc = datetime.combine(
+            end_date_inclusive, dt_time(23, 59, 59), tzinfo=NY_TZ
+        ).astimezone(UTC_TZ)
+        start_iso = start_dt_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+        end_iso = end_dt_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        chunks: List[List[str]] = [
+            alpaca_symbols[i : i + self.chunk_size]
+            for i in range(0, len(alpaca_symbols), self.chunk_size)
+        ]
+
+        all_records: List[Dict[str, Any]] = []
+        for idx, chunk in enumerate(chunks, start=1):
+            chunk_records = self._fetch_chunk_paginated(
+                symbols=chunk,
+                start_iso=start_iso,
+                end_iso=end_iso,
+                alpaca_to_canonical=alpaca_to_canonical,
+                chunk_index=idx,
+                total_chunks=len(chunks),
+            )
+            all_records.extend(chunk_records)
+
+            if idx < len(chunks):
+                time.sleep(random.uniform(0.15, 0.35))
+
+        if not all_records:
+            return pd.DataFrame()
+
+        df = pd.DataFrame.from_records(all_records)
+        df["date"] = pd.to_datetime(df["date"]).dt.tz_localize(None).dt.normalize()
+        df = df.loc[df["date"] <= pd.Timestamp(end_date_inclusive)].copy()
+
+        numeric_cols = ["open", "high", "low", "close", "volume", "dividends", "splits"]
+        for col in numeric_cols:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+
+        df = df.replace([np.inf, -np.inf], np.nan)
+        df = df.dropna(subset=["open", "high", "low", "close", "volume"])
+        if df.empty:
+            return pd.DataFrame()
+
+        for col in numeric_cols:
+            df[col] = df[col].astype(np.float64)
+
+        df = df.drop_duplicates(subset=["date", "ticker"], keep="last")
+        return (
+            df.set_index(["date", "ticker"])
+            .loc[:, ["open", "high", "low", "close", "volume", "dividends", "splits"]]
+            .sort_index()
+        )
+
+    def _fetch_chunk_paginated(
+        self,
+        symbols: List[str],
+        start_iso: str,
+        end_iso: str,
+        alpaca_to_canonical: Dict[str, str],
+        chunk_index: int,
+        total_chunks: int,
+    ) -> List[Dict[str, Any]]:
+        records: List[Dict[str, Any]] = []
+        page_token: Optional[str] = None
+        symbols_param = ",".join(symbols)
+
+        while True:
+            params: Dict[str, Any] = {
+                "symbols": symbols_param,
+                "timeframe": "1Day",
+                "start": start_iso,
+                "end": end_iso,
+                "adjustment": "all",
+                "feed": self.feed,
+                "limit": 10000,
+            }
+            if page_token:
+                params["page_token"] = page_token
+
+            payload = self._get_with_backoff(params, chunk_index, total_chunks)
+            if not payload:
+                break
+
+            bars_by_symbol = payload.get("bars") or {}
+            if isinstance(bars_by_symbol, dict):
+                for alpaca_sym, bar_list in bars_by_symbol.items():
+                    if not isinstance(bar_list, list):
+                        continue
+                    canonical_ticker = alpaca_to_canonical.get(
+                        alpaca_sym, self._to_canonical_symbol(alpaca_sym)
+                    )
+                    for bar in bar_list:
+                        if not isinstance(bar, dict) or "t" not in bar:
+                            continue
+                        try:
+                            ny_date = self._parse_bar_ny_date(bar["t"])
+                            records.append(
+                                {
+                                    "date": ny_date,
+                                    "ticker": canonical_ticker,
+                                    "open": float(bar["o"]) if bar.get("o") is not None else np.nan,
+                                    "high": float(bar["h"]) if bar.get("h") is not None else np.nan,
+                                    "low": float(bar["l"]) if bar.get("l") is not None else np.nan,
+                                    "close": float(bar["c"]) if bar.get("c") is not None else np.nan,
+                                    "volume": float(bar["v"]) if bar.get("v") is not None else np.nan,
+                                    "dividends": 0.0,
+                                    "splits": 0.0,
+                                }
+                            )
+                        except (KeyError, TypeError, ValueError) as parse_exc:
+                            logger.debug(
+                                f"[Alpaca Chunk {chunk_index}/{total_chunks}] Skipping malformed bar "
+                                f"for '{canonical_ticker}': {parse_exc}"
+                            )
+
+            next_token = payload.get("next_page_token")
+            if not next_token:
+                break
+            page_token = str(next_token)
+
+        return records
+
+    def _get_with_backoff(
+        self,
+        params: Dict[str, Any],
+        chunk_index: int,
+        total_chunks: int,
+    ) -> Optional[Dict[str, Any]]:
+        for attempt in range(1, self.max_retries + 1):
+            try:
+                resp = self.session.get(
+                    self.BASE_URL,
+                    params=params,
+                    timeout=self.timeout_sec,
+                )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    return data if isinstance(data, dict) else None
+                if resp.status_code in (401, 403):
+                    raise PermissionError(
+                        f"Alpaca API authentication/permission error ({resp.status_code}): {resp.text[:200]}"
+                    )
+                if resp.status_code == 429 or resp.status_code >= 500:
+                    raise RuntimeError(
+                        f"Transient HTTP {resp.status_code}: {resp.text[:200]}"
+                    )
+                logger.error(
+                    f"[Alpaca Chunk {chunk_index}/{total_chunks}] Non-retryable HTTP "
+                    f"{resp.status_code}: {resp.text[:200]}"
+                )
+                return None
+            except PermissionError:
+                raise
+            except Exception as exc:
+                wait_time = (self.base_backoff_sec**attempt) + random.uniform(0.1, 0.7)
+                logger.warning(
+                    f"[Alpaca Chunk {chunk_index}/{total_chunks}] Attempt {attempt}/{self.max_retries} "
+                    f"failed ({exc}). Retrying in {wait_time:.2f}s..."
+                )
+                if attempt < self.max_retries:
+                    time.sleep(wait_time)
+
+        logger.error(
+            f"[Alpaca Chunk {chunk_index}/{total_chunks}] Exhausted all {self.max_retries} retries."
+        )
+        return None
+
+
 class YFinanceProvider(BaseMarketDataProvider):
     """
     Adapter bridging `YFinanceMarketDataProvider` to the `(date, ticker)` MultiIndex
-    contract expected by `SmartSlidingWindowOrchestrator`.
+    contract expected by `SmartSlidingWindowOrchestrator` and `CompositeMarketDataProvider`.
     """
+
+    provider_name: str = "yfinance"
 
     def __init__(
         self,
@@ -1277,12 +1582,13 @@ class YFinanceProvider(BaseMarketDataProvider):
         max_retries: int = 4,
         base_backoff_sec: float = 1.5,
         constituent_lists_dir: Path = Path("config/constituents"),
+        settings: Optional[SystemSettings] = None,
     ) -> None:
         self.chunk_size = chunk_size
         self.max_retries = max_retries
         self.base_backoff_sec = base_backoff_sec
         self.constituent_lists_dir = constituent_lists_dir
-        self._delegate = YFinanceMarketDataProvider()
+        self._delegate = YFinanceMarketDataProvider(settings=settings)
 
     def fetch_index_constituents(self, index_id: str) -> List[str]:
         idx_upper = index_id.strip().upper()
@@ -1343,16 +1649,246 @@ class YFinanceProvider(BaseMarketDataProvider):
             frames.append(sub)
 
         combined = pd.concat(frames, axis=0)
-        return combined.set_index(["date", "ticker"]).sort_index()
+        return (
+            combined.set_index(["date", "ticker"])
+            .loc[:, ["open", "high", "low", "close", "volume", "dividends", "splits"]]
+            .sort_index()
+        )
 
 
 YFinanceDataProvider = YFinanceProvider
 
 
+class CompositeMarketDataProvider(BaseMarketDataProvider):
+    """
+    Fault-tolerant composite market data provider per Step C.1:
+    Routes OHLCV requests to `AlpacaDataProvider` (primary) when configured and healthy,
+    seamlessly failing over to `YFinanceDataProvider` (fallback) when credentials are
+    missing, primary raises an exception, or primary returns an empty DataFrame.
+    """
+
+    provider_name: str = "composite"
+
+    def __init__(
+        self,
+        primary: Optional[BaseMarketDataProvider],
+        fallback: BaseMarketDataProvider,
+    ) -> None:
+        self.primary: Optional[BaseMarketDataProvider] = primary
+        self.fallback: BaseMarketDataProvider = fallback
+        self.active_provider_name: str = (
+            primary.provider_name if primary is not None else fallback.provider_name
+        )
+
+    def fetch_index_constituents(self, index_id: str) -> List[str]:
+        return self.fallback.fetch_index_constituents(index_id)
+
+    def fetch_ohlcv_batch(
+        self,
+        tickers: List[str],
+        start_date: date,
+        end_date_inclusive: date,
+    ) -> pd.DataFrame:
+        if self.primary is not None:
+            try:
+                df = self.primary.fetch_ohlcv_batch(tickers, start_date, end_date_inclusive)
+                if df is not None and not df.empty:
+                    self.active_provider_name = self.primary.provider_name
+                    return df
+                logger.warning(
+                    f"Primary provider ({self.primary.provider_name}) returned empty DataFrame; "
+                    f"failing over to fallback provider ({self.fallback.provider_name})."
+                )
+            except Exception as exc:
+                logger.error(
+                    f"Primary provider ({self.primary.provider_name}) failed: {exc}. "
+                    f"Falling over to {self.fallback.provider_name}."
+                )
+
+        self.active_provider_name = self.fallback.provider_name
+        return self.fallback.fetch_ohlcv_batch(tickers, start_date, end_date_inclusive)
+
+
+class AlpacaCompositeMarketDataAdapter(MarketDataProvider):
+    """
+    Production `MarketDataProvider` adapter wrapping `CompositeMarketDataProvider`
+    (`AlpacaDataProvider` -> `YFinanceDataProvider`) so `DataIngestionPipeline` and
+    `QuantPipelineOrchestrator` execute sub-15-second Alpaca v2 OHLCV syncs while
+    preserving live StockAnalysis/Wikipedia constituent resolution and yfinance failover.
+    """
+
+    def __init__(
+        self,
+        settings: Optional[SystemSettings] = None,
+        composite_provider: Optional[CompositeMarketDataProvider] = None,
+        yfinance_provider: Optional[YFinanceMarketDataProvider] = None,
+    ) -> None:
+        self.settings: SystemSettings = settings or get_settings()
+        self.yfinance_provider: YFinanceMarketDataProvider = (
+            yfinance_provider or YFinanceMarketDataProvider(settings=self.settings)
+        )
+        self.composite: CompositeMarketDataProvider = (
+            composite_provider
+            or build_composite_market_data_provider(settings=self.settings)
+        )
+
+    @property
+    def active_provider_name(self) -> str:
+        return self.composite.active_provider_name
+
+    @staticmethod
+    def _split_multiindex_to_ticker_frames(
+        multi_df: pd.DataFrame,
+        start_date: date,
+        end_date: date,
+    ) -> Dict[str, pd.DataFrame]:
+        if multi_df is None or multi_df.empty:
+            return {}
+
+        frames: Dict[str, pd.DataFrame] = {}
+        rename_map = {
+            "open": "Open",
+            "high": "High",
+            "low": "Low",
+            "close": "Close",
+            "volume": "Volume",
+        }
+
+        for ticker, group in multi_df.groupby(level="ticker"):
+            ticker_str = str(ticker).strip().upper()
+            sub = group.droplevel("ticker").rename(columns=rename_map).copy()
+            if any(col not in sub.columns for col in CANONICAL_OHLCV_COLS):
+                continue
+
+            sub = sub.loc[:, list(CANONICAL_OHLCV_COLS)].copy()
+            dt_idx = pd.to_datetime(sub.index)
+            if dt_idx.tz is not None:
+                dt_idx = dt_idx.tz_convert("UTC").tz_localize(None)
+            sub.index = dt_idx.normalize()
+            sub.index.name = "Date"
+            sub = sub[~sub.index.duplicated(keep="last")].sort_index(ascending=True)
+            sub = sub.loc[
+                (sub.index >= pd.Timestamp(start_date)) & (sub.index <= pd.Timestamp(end_date))
+            ]
+            if sub.empty:
+                continue
+
+            for col in CANONICAL_OHLCV_COLS:
+                sub[col] = pd.to_numeric(sub[col], errors="coerce")
+            sub = sub.replace([np.inf, -np.inf], np.nan).dropna(subset=list(CANONICAL_OHLCV_COLS))
+            if sub.empty:
+                continue
+
+            sub = sub.astype(np.float64)
+            sanity_mask = (
+                (sub["Close"] > 0.0)
+                & (sub["Open"] > 0.0)
+                & (sub["High"] > 0.0)
+                & (sub["Low"] > 0.0)
+                & (sub["Volume"] >= 0.0)
+                & (sub["High"] >= sub["Low"])
+                & (sub["High"] >= sub["Open"])
+                & (sub["High"] >= sub["Close"])
+                & (sub["Low"] <= sub["Open"])
+                & (sub["Low"] <= sub["Close"])
+            )
+            sub = sub.loc[sanity_mask].copy()
+            if not sub.empty:
+                frames[ticker_str] = sub
+
+        return frames
+
+    def fetch_daily_ohlcv_batch(
+        self,
+        tickers: Sequence[str],
+        start_date: date,
+        end_date: date,
+    ) -> Dict[str, pd.DataFrame]:
+        if start_date > end_date:
+            raise DataIngestionError(
+                f"Invalid date range: start_date ({start_date}) > end_date ({end_date})."
+            )
+        normalized = list(
+            dict.fromkeys(
+                YFinanceMarketDataProvider._normalize_symbol(t)
+                for t in tickers
+                if isinstance(t, str) and t.strip()
+            )
+        )
+        if not normalized:
+            return {}
+
+        multi_df = self.composite.fetch_ohlcv_batch(
+            tickers=normalized,
+            start_date=start_date,
+            end_date_inclusive=end_date,
+        )
+        return self._split_multiindex_to_ticker_frames(
+            multi_df=multi_df,
+            start_date=start_date,
+            end_date=end_date,
+        )
+
+    def fetch_index_constituents(self, index_config: IndexConfigSchema) -> List[str]:
+        return self.yfinance_provider.fetch_index_constituents(index_config)
+
+    def fetch_current_quotes_spread_proxy(self, tickers: Sequence[str]) -> Dict[str, float]:
+        return self.yfinance_provider.fetch_current_quotes_spread_proxy(tickers)
+
+
+def build_composite_market_data_provider(
+    settings: Optional[SystemSettings] = None,
+) -> CompositeMarketDataProvider:
+    """
+    Constructs a Step C.1 `CompositeMarketDataProvider` wired with `AlpacaDataProvider`
+    as primary whenever `ALPACA_API_KEY` and `ALPACA_SECRET_KEY` are provisioned, and
+    `YFinanceDataProvider` as automatic fallback.
+    """
+    cfg = settings or get_settings()
+    fallback = YFinanceDataProvider(settings=cfg)
+
+    has_env_creds = bool(
+        os.getenv("ALPACA_API_KEY", "").strip() and os.getenv("ALPACA_SECRET_KEY", "").strip()
+    )
+    primary: Optional[BaseMarketDataProvider] = None
+    if cfg.has_alpaca_credentials or has_env_creds:
+        try:
+            primary = AlpacaDataProvider(
+                settings=cfg,
+                constituent_fetcher=fallback,
+            )
+        except ValueError as exc:
+            logger.warning(
+                f"AlpacaDataProvider initialization skipped ({exc}); using yfinance fallback."
+            )
+            primary = None
+
+    return CompositeMarketDataProvider(primary=primary, fallback=fallback)
+
+
+def build_market_data_provider(
+    settings: Optional[SystemSettings] = None,
+) -> MarketDataProvider:
+    """
+    Returns the default `MarketDataProvider` for `DataIngestionPipeline` and
+    `QuantPipelineOrchestrator`: uses `AlpacaCompositeMarketDataAdapter` when Alpaca
+    credentials are available, otherwise defaults cleanly to `YFinanceMarketDataProvider`.
+    """
+    cfg = settings or get_settings()
+    has_env_creds = bool(
+        os.getenv("ALPACA_API_KEY", "").strip() and os.getenv("ALPACA_SECRET_KEY", "").strip()
+    )
+    if cfg.has_alpaca_credentials or has_env_creds:
+        return AlpacaCompositeMarketDataAdapter(settings=cfg)
+    return YFinanceMarketDataProvider(settings=cfg)
+
+
 class SmartSlidingWindowOrchestrator:
     """
     Maintains a rolling W-day historical OHLCV window (default 500 trading days)
-    stored in Apache Parquet with daily 2-day Delta Fetches and t-1 Split Guard.
+    stored in Apache Parquet with daily 2-day Delta Fetches, `t-1` Corporate Action
+    Overlap Guard (`|C_delta(i, t-1) - C_cache(i, t-1)| / C_cache(i, t-1) > 1e-4`),
+    and `config/excluded_tickers.txt` hygiene denylist filtering.
     """
 
     def __init__(
@@ -1362,12 +1898,14 @@ class SmartSlidingWindowOrchestrator:
         max_window_bars: int = 500,
         min_required_bars: int = 250,
         reconciliation_tolerance: float = 1e-4,
+        excluded_tickers_path: Optional[Path] = Path("config/excluded_tickers.txt"),
     ) -> None:
         self.provider = provider
         self.cache_path = cache_path
         self.max_window_bars = max_window_bars
         self.min_required_bars = min_required_bars
         self.reconciliation_tolerance = reconciliation_tolerance
+        self.excluded_tickers_path = excluded_tickers_path
         self.cache_path.parent.mkdir(parents=True, exist_ok=True)
 
     @staticmethod
@@ -1377,6 +1915,21 @@ class SmartSlidingWindowOrchestrator:
     ) -> List[str]:
         held_upper = {t.upper() for t in active_portfolio_tickers}
         return [t for t in constituent_tickers if t.upper() not in held_upper]
+
+    def _load_excluded_tickers_denylist(self) -> Set[str]:
+        if self.excluded_tickers_path is None or not self.excluded_tickers_path.is_file():
+            return set()
+        excluded: Set[str] = set()
+        try:
+            for raw_line in self.excluded_tickers_path.read_text(encoding="utf-8").splitlines():
+                token = raw_line.split("#", 1)[0].strip().upper()
+                if token:
+                    excluded.add(token.replace(".", "-").replace("/", "-"))
+        except OSError as exc:
+            logger.warning(
+                f"Unable to read excluded tickers denylist '{self.excluded_tickers_path}': {exc}"
+            )
+        return excluded
 
     def sync_daily_market_window(
         self,
@@ -1389,15 +1942,20 @@ class SmartSlidingWindowOrchestrator:
             if cfg.is_active
         }
 
+        denylist = self._load_excluded_tickers_denylist()
+
         held_tickers: Set[str] = set()
         for portfolio in state_store.tenant_portfolios.values():
-            held_tickers.update(portfolio.open_positions.keys())
+            held_tickers.update(t.strip().upper() for t in portfolio.open_positions.keys())
 
         universe_tickers: Set[str] = set(held_tickers)
         for idx_id, cfg in active_indices.items():
-            universe_tickers.add(cfg.benchmark_ticker.upper())
+            universe_tickers.add(cfg.benchmark_ticker.strip().upper())
             constituents = self.provider.fetch_index_constituents(idx_id)
-            universe_tickers.update(constituents)
+            for sym in constituents:
+                normalized = sym.strip().upper().replace(".", "-").replace("/", "-")
+                if normalized and normalized not in denylist:
+                    universe_tickers.add(normalized)
 
         sorted_universe = sorted(universe_tickers)
         cached_df = self._load_cached_window(as_of_date)
@@ -1413,6 +1971,8 @@ class SmartSlidingWindowOrchestrator:
         return sanitized_df, held_tickers
 
     def _hydrate_full_history(self, tickers: List[str], as_of_date: date) -> pd.DataFrame:
+        if not tickers:
+            return pd.DataFrame()
         calendar_lookback = int(self.max_window_bars * 1.52)
         start_date = as_of_date - timedelta(days=calendar_lookback)
         return self.provider.fetch_ohlcv_batch(
@@ -1431,12 +1991,15 @@ class SmartSlidingWindowOrchestrator:
         missing_tickers = sorted(set(universe_tickers) - cached_tickers)
         existing_tickers = sorted(set(universe_tickers) & cached_tickers)
 
-        delta_start = as_of_date - timedelta(days=7)
-        delta_df = self.provider.fetch_ohlcv_batch(
-            tickers=existing_tickers,
-            start_date=delta_start,
-            end_date_inclusive=as_of_date,
-        )
+        if existing_tickers:
+            delta_start = as_of_date - timedelta(days=7)
+            delta_df = self.provider.fetch_ohlcv_batch(
+                tickers=existing_tickers,
+                start_date=delta_start,
+                end_date_inclusive=as_of_date,
+            )
+        else:
+            delta_df = pd.DataFrame()
 
         corrupted_tickers = self._detect_corporate_actions(cached_df, delta_df)
         rehydrate_list = sorted(set(missing_tickers) | corrupted_tickers)
