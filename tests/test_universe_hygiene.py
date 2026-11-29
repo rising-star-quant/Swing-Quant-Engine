@@ -9,9 +9,12 @@ import pytest
 
 from src.config import get_settings
 from src.data_ingestion import (
+    AlpacaDataProvider,
+    CompositeMarketDataProvider,
     DataIngestionError,
     DataIngestionPipeline,
     ETFConstituentHolding,
+    YFinanceDataProvider,
     YFinanceMarketDataProvider,
 )
 from src.schemas import IndexConfigSchema, IndexTier
@@ -110,9 +113,48 @@ def _sample_stockanalysis_html() -> str:
     """
 
 
+def _build_full_ishares_iwm_csv(equity_count: int = 1600) -> str:
+    lines = [
+        "iShares Russell 2000 ETF",
+        'Fund Holdings as of,"Nov 27, 2026"',
+        'Inception Date,"May 22, 2000"',
+        "",
+        "Ticker,Name,Sector,Asset Class,Market Value,Weight (%),Notional Value,Quantity,Price,Location,Exchange,Currency",
+        '"GKOS","GLAUKOS","Health Care","Equity","399,363,815.88","0.53","399,363,815.88","1,512,398.00","264.06","United States","NYSE","USD"',
+        '"MOG A","MOOG INC CLASS A","Industrials","Equity","253,000,000.00","0.34","253,000,000.00","751,850.00","336.72","United States","NYSE","USD"',
+        '"USD","USD CASH","Cash and/or Derivatives","Cash","10,000,000.00","0.01","10,000,000.00","10,000,000.00","1.00","United States","-","USD"',
+        '"2200964D","INTERNAL CUSIP","Other","Equity","100.00","0.00","100.00","100.00","1.00","United States","-","USD"',
+        '"-","BLACKROCK CASH","Cash","Equity","100.00","0.00","100.00","100.00","1.00","United States","-","USD"',
+    ]
+    # Generate unique valid 4-letter synthetic equity symbols up to equity_count total
+    needed = max(0, equity_count - 2)
+    letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    generated = 0
+    for i in range(26):
+        for j in range(26):
+            for k in range(26):
+                if generated >= needed:
+                    break
+                sym = f"R{letters[i]}{letters[j]}{letters[k]}"
+                if sym in {"GKOS", "MOGA", "CASH", "SWAP", "NONE"}:
+                    continue
+                lines.append(
+                    f'"{sym}","TEST SMALLCAP {generated}","Industrials","Equity","10,000,000.00","0.05","10,000,000.00","200,000.00","50.00","United States","NASDAQ","USD"'
+                )
+                generated += 1
+            if generated >= needed:
+                break
+        if generated >= needed:
+            break
+    lines.append(
+        '"The content contained herein is owned or licensed by BlackRock and/or its third-party information providers."'
+    )
+    return "\n".join(lines)
+
+
 def test_local_iwm_rut_csv_removed_from_repository() -> None:
     assert not Path("config/constituents/RUT.csv").exists(), (
-        "Local config/constituents/RUT.csv must not exist; IWM holdings are fetched live from StockAnalysis."
+        "Local config/constituents/RUT.csv must not exist; IWM holdings are fetched live."
     )
 
 
@@ -149,42 +191,56 @@ def test_stockanalysis_html_table_parser_normalizes_symbols_and_fields() -> None
     assert holdings[0].market_value == round(1513486.0 * 264.06, 2)
 
 
-def test_fetch_index_constituents_iwm_uses_stockanalysis_and_caches_in_memory() -> None:
+def test_ishares_csv_parser_normalizes_share_classes_and_filters_non_equities() -> None:
+    csv_text = _build_full_ishares_iwm_csv(equity_count=1520)
+    holdings = YFinanceMarketDataProvider._parse_ishares_holdings_csv(csv_text)
+
+    assert len(holdings) == 1520
+    assert holdings[0].symbol == "GKOS"
+    assert holdings[1].symbol == "MOG-A"
+    symbols = {h.symbol for h in holdings}
+    assert "USD" not in symbols
+    assert "2200964D" not in symbols
+    assert "-" not in symbols
+
+    with pytest.raises(DataIngestionError, match="HTML page instead of CSV"):
+        YFinanceMarketDataProvider._parse_ishares_holdings_csv("<!DOCTYPE html><html></html>")
+
+
+def test_fetch_iwm_truncated_stockanalysis_falls_back_to_official_ishares_csv_and_caches() -> None:
     provider = YFinanceMarketDataProvider()
     cfg = _make_rut_index_config()
     request_calls: list[str] = []
+    full_csv = _build_full_ishares_iwm_csv(equity_count=1600)
 
     def _fake_http_get(url: str, headers: dict, **kwargs) -> httpx.Response:
         request_calls.append(url)
         req = httpx.Request("GET", url, headers=headers)
-        return httpx.Response(200, request=req, text=json.dumps(_sample_stockanalysis_data_json()))
+        if url == YFinanceMarketDataProvider.STOCKANALYSIS_IWM_DATA_URL:
+            # Simulates live StockAnalysis free-tier truncation (< 1500 tickers)
+            return httpx.Response(200, request=req, text=json.dumps(_sample_stockanalysis_data_json()))
+        if url == YFinanceMarketDataProvider.STOCKANALYSIS_IWM_HOLDINGS_URL:
+            return httpx.Response(200, request=req, text=_sample_stockanalysis_html())
+        if url == YFinanceMarketDataProvider.ISHARES_IWM_HOLDINGS_CSV_URL:
+            return httpx.Response(200, request=req, text=full_csv)
+        raise AssertionError(f"Unexpected URL requested: {url}")
 
     with patch.object(provider, "_http_get_with_retry", side_effect=_fake_http_get):
         first = provider.fetch_index_constituents(cfg)
         second = provider.fetch_index_constituents(cfg)
 
-    assert first == ["GKOS", "MOG-A", "BRK-B"]
-    assert second == ["GKOS", "MOG-A", "BRK-B"]
-    assert request_calls == [YFinanceMarketDataProvider.STOCKANALYSIS_IWM_DATA_URL]
+    assert len(first) == 1600
+    assert len(first) >= YFinanceMarketDataProvider.MIN_RUT_2000_CONSTITUENTS
+    assert first[:2] == ["GKOS", "MOG-A"]
+    assert second == first
+    assert request_calls == [
+        YFinanceMarketDataProvider.STOCKANALYSIS_IWM_DATA_URL,
+        YFinanceMarketDataProvider.STOCKANALYSIS_IWM_HOLDINGS_URL,
+        YFinanceMarketDataProvider.ISHARES_IWM_HOLDINGS_CSV_URL,
+    ]
 
 
-def test_fetch_iwm_falls_back_from_json_to_live_stockanalysis_html_only() -> None:
-    provider = YFinanceMarketDataProvider()
-    cfg = _make_rut_index_config()
-
-    def _fake_http_get(url: str, headers: dict, **kwargs) -> httpx.Response:
-        req = httpx.Request("GET", url, headers=headers)
-        if url == YFinanceMarketDataProvider.STOCKANALYSIS_IWM_DATA_URL:
-            raise DataIngestionError("Simulated __data.json 503 outage")
-        return httpx.Response(200, request=req, text=_sample_stockanalysis_html())
-
-    with patch.object(provider, "_http_get_with_retry", side_effect=_fake_http_get):
-        tickers = provider.fetch_index_constituents(cfg)
-
-    assert tickers == ["GKOS", "MOG-A"]
-
-
-def test_fetch_iwm_fails_loudly_and_never_reads_local_csv(tmp_path: Path) -> None:
+def test_fetch_iwm_enforces_hard_minimum_1500_and_never_reads_local_csv(tmp_path: Path) -> None:
     # Plant a decoy local RUT.csv to prove it is strictly ignored even when present on disk
     decoy_dir = tmp_path / "config" / "constituents"
     decoy_dir.mkdir(parents=True, exist_ok=True)
@@ -194,16 +250,58 @@ def test_fetch_iwm_fails_loudly_and_never_reads_local_csv(tmp_path: Path) -> Non
     provider = YFinanceMarketDataProvider(settings=settings)
     cfg = _make_rut_index_config()
 
+    # Case 1: All live endpoints fail
     with patch.object(
         provider,
         "_http_get_with_retry",
-        side_effect=DataIngestionError("Simulated StockAnalysis network failure"),
+        side_effect=DataIngestionError("Simulated live network outage"),
     ):
         with pytest.raises(DataIngestionError, match="local CSV fallback is disabled"):
             provider.fetch_index_constituents(cfg)
 
+    # Case 2: All live endpoints return truncated lists (< 1500)
+    truncated_csv = _build_full_ishares_iwm_csv(equity_count=25)
+
+    def _fake_truncated_get(url: str, headers: dict, **kwargs) -> httpx.Response:
+        req = httpx.Request("GET", url, headers=headers)
+        if url == YFinanceMarketDataProvider.ISHARES_IWM_HOLDINGS_CSV_URL:
+            return httpx.Response(200, request=req, text=truncated_csv)
+        if url == YFinanceMarketDataProvider.STOCKANALYSIS_IWM_DATA_URL:
+            return httpx.Response(200, request=req, text=json.dumps(_sample_stockanalysis_data_json()))
+        return httpx.Response(200, request=req, text=_sample_stockanalysis_html())
+
+    with patch.object(provider, "_http_get_with_retry", side_effect=_fake_truncated_get):
+        with pytest.raises(DataIngestionError, match="1500"):
+            provider.fetch_index_constituents(cfg)
+
     with pytest.raises(DataIngestionError, match="Local CSV fallback is disabled"):
         provider._load_local_fallback_constituents(cfg)
+
+
+def test_composite_and_alpaca_providers_delegate_rut_2000_to_live_iwm_fetcher() -> None:
+    full_csv = _build_full_ishares_iwm_csv(equity_count=1550)
+
+    def _fake_http_get(self_provider, url: str, headers: dict, **kwargs) -> httpx.Response:
+        req = httpx.Request("GET", url, headers=headers)
+        if url == YFinanceMarketDataProvider.ISHARES_IWM_HOLDINGS_CSV_URL:
+            return httpx.Response(200, request=req, text=full_csv)
+        raise DataIngestionError("Simulated StockAnalysis 403 block")
+
+    with patch.object(YFinanceMarketDataProvider, "_http_get_with_retry", autospec=True, side_effect=_fake_http_get):
+        yf_provider = YFinanceDataProvider()
+        alpaca_provider = AlpacaDataProvider(
+            api_key="PKTEST1234567890ABCD",
+            secret_key="test_secret_key_value",
+            feed="iex",
+        )
+        composite = CompositeMarketDataProvider(primary=alpaca_provider, fallback=yf_provider)
+
+        composite_tickers = composite.fetch_index_constituents("RUT_2000")
+        alpaca_tickers = alpaca_provider.fetch_index_constituents("RUT_2000")
+
+    assert len(composite_tickers) == 1550
+    assert len(alpaca_tickers) == 1550
+    assert composite_tickers[:2] == ["GKOS", "MOG-A"]
 
 
 def test_http_get_with_retry_recovers_from_transient_503() -> None:

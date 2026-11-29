@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import csv
 from dataclasses import dataclass
 from datetime import date, datetime, time as dt_time, timedelta
 from html.parser import HTMLParser
@@ -10,6 +11,7 @@ import logging
 import os
 from pathlib import Path
 import random
+import re
 import tempfile
 import time
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
@@ -188,6 +190,10 @@ class YFinanceMarketDataProvider(MarketDataProvider):
     WIKIPEDIA_SP400_URL = "https://en.wikipedia.org/wiki/List_of_S%26P_400_companies"
     STOCKANALYSIS_IWM_HOLDINGS_URL = "https://stockanalysis.com/etf/iwm/holdings/"
     STOCKANALYSIS_IWM_DATA_URL = "https://stockanalysis.com/etf/iwm/holdings/__data.json"
+    ISHARES_IWM_HOLDINGS_CSV_URL = (
+        "https://www.ishares.com/us/products/239710/ishares-russell-2000-etf/latest-holdings.csv"
+    )
+    MIN_RUT_2000_CONSTITUENTS: int = 1500
     HTTP_USER_AGENT = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
@@ -206,29 +212,40 @@ class YFinanceMarketDataProvider(MarketDataProvider):
         "NONE",
     }
 
+    _SPACE_SHARE_CLASS_RE = re.compile(r"^([A-Z]{1,4})\s+([A-Z])$")
+
     def __init__(self, settings: Optional[SystemSettings] = None) -> None:
         self.settings: SystemSettings = settings or get_settings()
         self._stockanalysis_iwm_cache: Optional[List[ETFConstituentHolding]] = None
 
-    @staticmethod
-    def _normalize_symbol(symbol: str) -> str:
+    @classmethod
+    def _normalize_symbol(cls, symbol: str) -> str:
         """
-        Normalizes an equity ticker symbol for Yahoo Finance and downstream SIRIX compatibility:
+        Normalizes an equity ticker symbol for Alpaca, Yahoo Finance, and SIRIX compatibility:
         - Strips whitespace and leading `$` prefixes (as emitted by StockAnalysis JSON payloads).
+        - Converts space-separated single-letter share classes (`MOG A` -> `MOG-A`, as emitted by iShares CSV).
         - Converts share-class separators `.` and `/` to `-` (e.g., `$MOG.A` -> `MOG-A`, `BRK.B` -> `BRK-B`).
         """
-        return symbol.strip().lstrip("$").upper().replace(".", "-").replace("/", "-")
+        cleaned = symbol.strip().lstrip("$").upper()
+        space_match = cls._SPACE_SHARE_CLASS_RE.match(cleaned)
+        if space_match:
+            cleaned = f"{space_match.group(1)}-{space_match.group(2)}"
+        return cleaned.replace(".", "-").replace("/", "-")
 
     @classmethod
     def _is_valid_equity_symbol(cls, raw_symbol: str) -> bool:
         """
         Validates that a raw ticker string represents a legitimate US equity symbol:
-        - Non-empty, no internal spaces, no exchange colon prefixes (e.g., `OTCPK:`), not digits-only
+        - Non-empty, no internal spaces (other than single-letter share classes like `MOG A`),
+          no exchange colon prefixes (e.g., `OTCPK:`), starts with a letter, not digits-only
         - Not in FORBIDDEN_TICKER_TOKENS ('-', 'USD', 'MARGIN', 'N/A', etc.)
         - Length <= 6 characters after stripping leading `$`
         - Alphanumeric (allowing hyphen for share classes like `MOG-A` / `BRK-B`)
         """
         s = raw_symbol.strip().lstrip("$").upper()
+        space_match = cls._SPACE_SHARE_CLASS_RE.match(s)
+        if space_match:
+            s = f"{space_match.group(1)}-{space_match.group(2)}"
         if not s or " " in s or ":" in s or len(s) > 6:
             return False
         if s in cls.FORBIDDEN_TICKER_TOKENS or s.isdigit():
@@ -236,6 +253,8 @@ class YFinanceMarketDataProvider(MarketDataProvider):
         if "USD" in s or "MARGIN" in s:
             return False
         normalized = cls._normalize_symbol(s)
+        if not normalized or not normalized[0].isalpha():
+            return False
         if normalized.startswith("-") or normalized.endswith("-"):
             return False
         alnum_part = normalized.replace("-", "")
@@ -479,24 +498,32 @@ class YFinanceMarketDataProvider(MarketDataProvider):
     def fetch_index_constituents(self, index_config: IndexConfigSchema) -> List[str]:
         """
         Resolves constituent tickers for `index_config.index_id`:
-        - `RUT_2000` / `IWM` (Small-Cap): Exclusively fetches live holdings from StockAnalysis
-          (`https://stockanalysis.com/etf/iwm/holdings/` & `__data.json`) with retry/backoff and
-          in-memory session caching. Never reads or falls back to a local CSV file; fails loudly
-          with `DataIngestionError` if live retrieval fails or yields 0 valid tickers.
+        - `RUT_2000` / `IWM` (Small-Cap): Fetches live holdings from StockAnalysis with
+          automatic live secondary fallback to the official iShares IWM CSV holdings endpoint
+          (`ISHARES_IWM_HOLDINGS_CSV_URL`) whenever StockAnalysis is blocked, unreachable, or
+          returns a truncated/paginated table (< `MIN_RUT_2000_CONSTITUENTS`). Enforces a hard
+          minimum constituent count (`>= 1500`) and never reads or falls back to a local CSV file.
         - `SP_400` / `SP_500`: Fetches live Wikipedia constituent tables, with optional local
           fallback only for non-IWM indices when Wikipedia is unreachable.
         """
         index_id = index_config.index_id.strip().upper()
 
         if self._is_iwm_small_cap_index(index_config):
-            holdings = self.fetch_iwm_holdings_from_stockanalysis()
+            holdings = self.fetch_iwm_holdings_from_stockanalysis(
+                min_constituents=self.MIN_RUT_2000_CONSTITUENTS,
+            )
             live_tickers = self._deduplicate_preserving_order([h.symbol for h in holdings])
-            if not live_tickers:
-                raise DataIngestionError(
-                    f"CRITICAL: StockAnalysis live IWM holdings returned 0 valid equity symbols for '{index_id}'."
+            if len(live_tickers) < self.MIN_RUT_2000_CONSTITUENTS:
+                error_msg = (
+                    f"CRITICAL: Live IWM/RUT_2000 constituent fetch returned only {len(live_tickers)} "
+                    f"valid equity symbols for '{index_id}' (minimum required: "
+                    f"{self.MIN_RUT_2000_CONSTITUENTS}; local CSV fallback is disabled)."
                 )
+                logger.error(error_msg)
+                raise DataIngestionError(error_msg)
             logger.info(
-                f"Loaded {len(live_tickers)} live constituents for '{index_id}' from StockAnalysis IWM holdings."
+                f"Loaded {len(live_tickers)} live constituents for '{index_id}' "
+                f"(minimum threshold {self.MIN_RUT_2000_CONSTITUENTS} verified)."
             )
             return live_tickers
 
@@ -902,18 +929,113 @@ class YFinanceMarketDataProvider(MarketDataProvider):
             f"HTTP GET failed for '{url}' after {attempts} attempt(s): {last_exc}"
         ) from last_exc
 
+    @classmethod
+    def _parse_ishares_holdings_csv(cls, csv_text: str) -> List[ETFConstituentHolding]:
+        """
+        Parses the official iShares IWM CSV holdings download
+        (`https://www.ishares.com/us/products/239710/ishares-russell-2000-etf/latest-holdings.csv`),
+        skipping the BlackRock metadata preamble, filtering strictly to `Asset Class == "Equity"`,
+        normalizing space-separated share classes (`MOG A` -> `MOG-A`), and excluding cash,
+        futures, CUSIPs, and trailing legal disclaimers.
+        """
+        cleaned_text = csv_text.lstrip("\ufeff")
+        head_sample = cleaned_text[:512].lstrip().lower()
+        if head_sample.startswith("<!doctype html") or head_sample.startswith("<html"):
+            raise DataIngestionError(
+                "Official iShares IWM holdings endpoint returned an HTML page instead of CSV."
+            )
+
+        lines = cleaned_text.splitlines()
+        header_idx: Optional[int] = None
+        for idx, line in enumerate(lines[:40]):
+            stripped = line.strip()
+            if stripped.startswith("Ticker,") or stripped.startswith('"Ticker",'):
+                header_idx = idx
+                break
+
+        if header_idx is None:
+            raise DataIngestionError(
+                "Official iShares IWM CSV response missing canonical 'Ticker,...' header row."
+            )
+
+        reader = csv.DictReader(StringIO("\n".join(lines[header_idx:])))
+        holdings: List[ETFConstituentHolding] = []
+        seen_symbols: Set[str] = set()
+        rank_counter = 0
+
+        for row in reader:
+            if not isinstance(row, dict):
+                continue
+            asset_class = str(row.get("Asset Class") or "").strip().lower()
+            if asset_class and asset_class != "equity":
+                continue
+
+            raw_symbol = str(row.get("Ticker") or "").strip()
+            if not cls._is_valid_equity_symbol(raw_symbol):
+                continue
+
+            # If Asset Class column exists in the CSV, require it to be explicitly "equity"
+            # so trailing disclaimer paragraphs with no Asset Class are always skipped.
+            if "Asset Class" in row and asset_class != "equity":
+                continue
+
+            normalized_symbol = cls._normalize_symbol(raw_symbol)
+            if normalized_symbol in seen_symbols:
+                continue
+            seen_symbols.add(normalized_symbol)
+            rank_counter += 1
+
+            weight_pct = cls._parse_numeric_field(row.get("Weight (%)") or row.get("Weight"))
+            shares = cls._parse_numeric_field(row.get("Quantity") or row.get("Shares"))
+            price = cls._parse_numeric_field(row.get("Price"))
+            market_value = cls._parse_numeric_field(row.get("Market Value"))
+            if market_value is None and shares is not None and price is not None:
+                market_value = round(shares * price, 2)
+
+            holdings.append(
+                ETFConstituentHolding(
+                    symbol=normalized_symbol,
+                    name=str(row.get("Name") or "").strip(),
+                    rank=rank_counter,
+                    weight_pct=weight_pct,
+                    shares=shares,
+                    price=price,
+                    market_value=market_value,
+                )
+            )
+
+        if not holdings:
+            raise DataIngestionError(
+                "Official iShares IWM CSV parsed 0 valid equity holdings."
+            )
+        return holdings
+
     def fetch_iwm_holdings_from_stockanalysis(
         self,
         force_refresh: bool = False,
+        min_constituents: Optional[int] = None,
     ) -> List[ETFConstituentHolding]:
         """
-        Live-fetches `IWM` holdings exclusively from StockAnalysis (zero local CSV lookup):
-        1. Primary: SvelteKit structured payload (`STOCKANALYSIS_IWM_DATA_URL`).
-        2. Live HTML fallback: Rendered HTML holdings table (`STOCKANALYSIS_IWM_HOLDINGS_URL`).
+        Live-fetches full `IWM` (Russell 2000) equity holdings with zero local CSV lookup:
+        1. Primary: StockAnalysis SvelteKit structured payload (`STOCKANALYSIS_IWM_DATA_URL`).
+        2. Primary HTML fallback: StockAnalysis HTML holdings table (`STOCKANALYSIS_IWM_HOLDINGS_URL`).
+        3. Official Secondary Fallback: iShares official IWM CSV holdings endpoint
+           (`ISHARES_IWM_HOLDINGS_CSV_URL`) whenever StockAnalysis is blocked, unreachable,
+           or returns a truncated/paginated table (< `min_constituents`, default 1,500).
         Caches validated holdings in memory for the current run unless `force_refresh=True`.
-        Raises `DataIngestionError` loudly if both live StockAnalysis endpoints fail or return empty data.
+        Raises `DataIngestionError` loudly if all live endpoints fail or yield fewer than
+        `min_constituents` valid equity tickers.
         """
-        if not force_refresh and self._stockanalysis_iwm_cache:
+        required_min = (
+            self.MIN_RUT_2000_CONSTITUENTS
+            if min_constituents is None
+            else max(1, int(min_constituents))
+        )
+        if (
+            not force_refresh
+            and self._stockanalysis_iwm_cache
+            and len(self._stockanalysis_iwm_cache) >= required_min
+        ):
             return list(self._stockanalysis_iwm_cache)
 
         errors: List[str] = []
@@ -933,8 +1055,18 @@ class YFinanceMarketDataProvider(MarketDataProvider):
             if not isinstance(payload, dict):
                 raise DataIngestionError("StockAnalysis __data.json root payload is not a JSON object.")
             holdings = self._parse_stockanalysis_data_json(payload)
-            self._stockanalysis_iwm_cache = list(holdings)
-            return holdings
+            if len(holdings) >= required_min:
+                self._stockanalysis_iwm_cache = list(holdings)
+                logger.info(
+                    f"Loaded {len(holdings)} live IWM/RUT_2000 holdings from StockAnalysis __data.json."
+                )
+                return holdings
+            trunc_msg = (
+                f"StockAnalysis __data.json returned only {len(holdings)} equity holdings "
+                f"(< minimum {required_min}; upstream table is paginated/truncated)."
+            )
+            errors.append(f"__data.json: {trunc_msg}")
+            logger.warning(f"{trunc_msg} Trying fallback live endpoints...")
         except Exception as json_exc:
             errors.append(f"__data.json: {json_exc}")
             logger.warning(
@@ -953,15 +1085,65 @@ class YFinanceMarketDataProvider(MarketDataProvider):
                 headers=html_headers,
             )
             holdings = self._parse_stockanalysis_holdings_html(html_resp.text)
-            self._stockanalysis_iwm_cache = list(holdings)
-            return holdings
+            if len(holdings) >= required_min:
+                self._stockanalysis_iwm_cache = list(holdings)
+                logger.info(
+                    f"Loaded {len(holdings)} live IWM/RUT_2000 holdings from StockAnalysis HTML table."
+                )
+                return holdings
+            trunc_msg = (
+                f"StockAnalysis HTML table returned only {len(holdings)} equity holdings "
+                f"(< minimum {required_min}; upstream table is paginated/truncated)."
+            )
+            errors.append(f"html: {trunc_msg}")
+            logger.warning(
+                f"{trunc_msg} Falling back to official iShares IWM CSV holdings endpoint..."
+            )
         except Exception as html_exc:
             errors.append(f"html: {html_exc}")
+            logger.warning(
+                f"StockAnalysis IWM HTML fetch/parse failed ({html_exc}); "
+                f"falling back to official iShares IWM CSV holdings endpoint..."
+            )
 
-        raise DataIngestionError(
-            f"CRITICAL: Live StockAnalysis IWM holdings retrieval failed across all live endpoints "
+        ishares_headers = {
+            "User-Agent": self.HTTP_USER_AGENT,
+            "Accept": "text/csv,text/plain,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+        }
+        try:
+            csv_resp = self._http_get_with_retry(
+                url=self.ISHARES_IWM_HOLDINGS_CSV_URL,
+                headers=ishares_headers,
+                timeout_sec=30.0,
+            )
+            ishares_holdings = self._parse_ishares_holdings_csv(csv_resp.text)
+            if len(ishares_holdings) >= required_min:
+                self._stockanalysis_iwm_cache = list(ishares_holdings)
+                logger.info(
+                    f"Loaded {len(ishares_holdings)} live IWM/RUT_2000 equity constituents "
+                    f"from official iShares CSV fallback ({self.ISHARES_IWM_HOLDINGS_CSV_URL})."
+                )
+                return ishares_holdings
+            shortfall_msg = (
+                f"Official iShares IWM CSV returned only {len(ishares_holdings)} equity holdings "
+                f"(< minimum {required_min})."
+            )
+            errors.append(f"ishares_csv: {shortfall_msg}")
+            logger.error(shortfall_msg)
+        except Exception as ishares_exc:
+            errors.append(f"ishares_csv: {ishares_exc}")
+            logger.error(
+                f"Official iShares IWM CSV fallback failed ({ishares_exc})."
+            )
+
+        error_msg = (
+            f"CRITICAL: Live IWM/RUT_2000 holdings retrieval failed to meet minimum threshold "
+            f"({required_min} equity tickers) across StockAnalysis and official iShares CSV "
             f"(local CSV fallback is disabled). Diagnostics: {' | '.join(errors)}"
         )
+        logger.error(error_msg)
+        raise DataIngestionError(error_msg)
 
     def _fetch_wikipedia_table_tickers(self, url: str, symbol_column: str) -> List[str]:
         headers = {
@@ -1128,6 +1310,14 @@ class DataIngestionPipeline:
                 if t.strip().upper() not in normalized_excluded
             ]
             deduped_constituents = list(dict.fromkeys(filtered_constituents))
+            if not deduped_constituents:
+                error_msg = (
+                    f"CRITICAL: Active index '{idx_id}' returned 0 eligible constituents "
+                    f"(raw={len(raw_constituents)}, excluded={len(normalized_excluded)}). "
+                    f"Refusing to proceed with an empty index universe."
+                )
+                logger.error(error_msg)
+                raise DataIngestionError(error_msg)
             index_to_candidate_tickers[idx_id] = deduped_constituents
             all_required_tickers.update(deduped_constituents)
 
@@ -1344,6 +1534,7 @@ class AlpacaDataProvider(BaseMarketDataProvider):
         self.max_retries: int = int(max_retries)
         self.base_backoff_sec: float = float(base_backoff_sec)
         self.timeout_sec: float = float(timeout_sec)
+        self._settings: Optional[SystemSettings] = settings
         self.constituent_fetcher: Optional[BaseMarketDataProvider] = constituent_fetcher
 
         self.session: requests.Session = requests.Session()
@@ -1356,9 +1547,9 @@ class AlpacaDataProvider(BaseMarketDataProvider):
         )
 
     def fetch_index_constituents(self, index_id: str) -> List[str]:
-        if self.constituent_fetcher is not None:
-            return self.constituent_fetcher.fetch_index_constituents(index_id)
-        raise DataIngestionError("Constituent fetcher not configured on AlpacaDataProvider.")
+        if self.constituent_fetcher is None:
+            self.constituent_fetcher = YFinanceDataProvider(settings=self._settings)
+        return self.constituent_fetcher.fetch_index_constituents(index_id)
 
     @staticmethod
     def _to_alpaca_symbol(canonical_ticker: str) -> str:
@@ -1682,7 +1873,15 @@ class CompositeMarketDataProvider(BaseMarketDataProvider):
         )
 
     def fetch_index_constituents(self, index_id: str) -> List[str]:
-        return self.fallback.fetch_index_constituents(index_id)
+        constituents = self.fallback.fetch_index_constituents(index_id)
+        if not constituents:
+            error_msg = (
+                f"CRITICAL: CompositeMarketDataProvider resolved 0 constituents for '{index_id}' "
+                f"via fallback provider '{self.fallback.provider_name}'."
+            )
+            logger.error(error_msg)
+            raise DataIngestionError(error_msg)
+        return constituents
 
     def fetch_ohlcv_batch(
         self,
