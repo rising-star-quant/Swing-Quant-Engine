@@ -92,13 +92,14 @@ jobs:
         env:
           PYTHONPATH: .
           FORCE_RUN: ${{ github.event.inputs.force_run == 'true' && 'true' || 'false' }}
+          TARGET_DATE: ${{ github.event.inputs.target_date }}
         run: |
           ARGS=("--check-market-calendar")
           if [ "${FORCE_RUN}" = "true" ]; then
             ARGS+=("--force-run")
           fi
-          if [ -n "${{ github.event.inputs.target_date }}" ]; then
-            ARGS+=("--date" "${{ github.event.inputs.target_date }}")
+          if [ -n "${TARGET_DATE}" ]; then
+            ARGS+=("--date" "${TARGET_DATE}")
           fi
           python -m src.main "${ARGS[@]}"
 
@@ -167,6 +168,7 @@ jobs:
           SIRIX_CLOUD_RUN_URL: ${{ vars.SIRIX_CLOUD_RUN_URL || secrets.SIRIX_CLOUD_RUN_URL }}
           RESET_PORTFOLIO: ${{ github.event.inputs.reset_portfolio == 'true' && 'true' || 'false' }}
           CONFIRM_RESET: ${{ github.event.inputs.confirm_reset }}
+          TARGET_DATE: ${{ github.event.inputs.target_date }}
         run: |
           if [ "${RESET_PORTFOLIO}" = "true" ]; then
             if [ "${CONFIRM_RESET}" != "RESET_PORTFOLIO_100K" ]; then
@@ -177,8 +179,8 @@ jobs:
             if [ "${DRY_RUN}" = "true" ]; then
               ARGS+=("--dry-run")
             fi
-            if [ -n "${{ github.event.inputs.target_date }}" ]; then
-              ARGS+=("--date" "${{ github.event.inputs.target_date }}")
+            if [ -n "${TARGET_DATE}" ]; then
+              ARGS+=("--date" "${TARGET_DATE}")
             fi
             python -m src.main "${ARGS[@]}"
           else
@@ -213,8 +215,8 @@ jobs:
             if [ "${FORCE_RUN}" = "true" ]; then
               ARGS+=("--force-run")
             fi
-            if [ -n "${{ github.event.inputs.target_date }}" ]; then
-              ARGS+=("--date" "${{ github.event.inputs.target_date }}")
+            if [ -n "${TARGET_DATE}" ]; then
+              ARGS+=("--date" "${TARGET_DATE}")
             fi
             python -m src.main "${ARGS[@]}"
           fi
@@ -259,6 +261,9 @@ jobs:
 
       - name: Stage 5 — Atomic Virtual Ledger & Heartbeat Persistence Commit (Gate 3)
         if: ${{ success() && github.event.inputs.dry_run != 'true' && (github.event.inputs.reset_portfolio == 'true' || steps.market_calendar.outputs.is_trading_day == 'true') }}
+        env:
+          TARGET_DATE: ${{ github.event.inputs.target_date }}
+          RESET_PORTFOLIO: ${{ github.event.inputs.reset_portfolio == 'true' && 'true' || 'false' }}
         run: |
           set -euo pipefail
           git config --local user.name "sirix-quant-bot[bot]"
@@ -286,7 +291,7 @@ jobs:
             fi
           done
 
-          COMMIT_DATE="${{ github.event.inputs.target_date }}"
+          COMMIT_DATE="${TARGET_DATE}"
           if [ -z "${COMMIT_DATE}" ]; then
             COMMIT_DATE="$(TZ='America/New_York' date +'%Y-%m-%d')"
           fi
@@ -316,7 +321,7 @@ jobs:
               break
             fi
 
-            if [ "${{ github.event.inputs.reset_portfolio }}" = "true" ]; then
+            if [ "${RESET_PORTFOLIO}" = "true" ]; then
               git commit -m "chore(ledger): operator portfolio baseline reset to \$100,000.00 & kill-switch re-armed (${COMMIT_DATE}) [skip ci]"
             else
               git commit -m "chore(state): automated EOD portfolio ledger & heartbeat sync (${COMMIT_DATE}) [skip ci]"

@@ -4,6 +4,7 @@ import argparse
 from contextlib import suppress
 from datetime import date, datetime, timedelta, timezone
 import html
+import inspect
 import json
 import logging
 import os
@@ -443,13 +444,22 @@ def dispatch_cli_failure_alert(
         )
         return 0
 
-    chat_id = str(getattr(settings, "telegram_chat_id", "") or "").strip()
+    chat_id = _extract_secret_str(getattr(settings, "telegram_chat_id", None))
     sent = notifier._send_html_payload(chat_id=chat_id, text=alert_html)
     if sent:
         logger.info("Dispatched CRITICAL EOD PIPELINE FAILURE alert to Telegram.")
     else:
         logger.error("Failed to dispatch CRITICAL EOD PIPELINE FAILURE alert to Telegram.")
     return 0
+
+
+def _extract_secret_str(value: Any) -> str:
+    """Safely unwraps either a Pydantic SecretStr or plain str into a stripped string."""
+    if value is None:
+        return ""
+    if hasattr(value, "get_secret_value"):
+        return str(value.get_secret_value()).strip()
+    return str(value).strip()
 
 
 # =============================================================================
@@ -567,9 +577,9 @@ class QuantPipelineOrchestrator:
         """
         if self.settings.environment == "production" and not effective_dry_run:
             missing_secrets: List[str] = []
-            if not (self.settings.telegram_bot_token and self.settings.telegram_bot_token.strip()):
+            if not _extract_secret_str(getattr(self.settings, "telegram_bot_token", None)):
                 missing_secrets.append("TELEGRAM_BOT_TOKEN")
-            if not (self.settings.telegram_chat_id and self.settings.telegram_chat_id.strip()):
+            if not _extract_secret_str(getattr(self.settings, "telegram_chat_id", None)):
                 missing_secrets.append("TELEGRAM_CHAT_ID")
             if missing_secrets:
                 raise RuntimeError(
@@ -885,6 +895,8 @@ class QuantPipelineOrchestrator:
         self,
         state: MultiTenantStateStoreSchema,
         target_date: date,
+        active_data_provider: Optional[str] = None,
+        alpaca_data_feed: Optional[str] = None,
     ) -> None:
         """
         Stage 5 (ATOMIC_STATE_PERSISTENCE):
@@ -893,12 +905,33 @@ class QuantPipelineOrchestrator:
         """
         self.state_repo.save_state(state)
 
+        resolved_provider = (
+            active_data_provider.strip().lower()
+            if isinstance(active_data_provider, str) and active_data_provider.strip()
+            else self._resolve_active_data_provider_name()
+        )
+        resolved_feed = (
+            alpaca_data_feed.strip().lower()
+            if isinstance(alpaca_data_feed, str) and alpaca_data_feed.strip()
+            else str(getattr(self.settings, "alpaca_data_feed", "iex") or "iex").strip().lower()
+        )
+
         if hasattr(self.state_repo, "save_eod_heartbeat"):
-            heartbeat_payload = self.state_repo.save_eod_heartbeat(
-                state=state,
-                trading_date=target_date,
-                eod_status="HEALTHY",
-            )
+            save_hb_fn = self.state_repo.save_eod_heartbeat
+            hb_kwargs: Dict[str, Any] = {
+                "state": state,
+                "trading_date": target_date,
+                "eod_status": "HEALTHY",
+            }
+            try:
+                sig = inspect.signature(save_hb_fn)
+                if "active_data_provider" in sig.parameters:
+                    hb_kwargs["active_data_provider"] = resolved_provider
+                if "alpaca_data_feed" in sig.parameters:
+                    hb_kwargs["alpaca_data_feed"] = resolved_feed
+            except (TypeError, ValueError):
+                pass
+            heartbeat_payload = save_hb_fn(**hb_kwargs)
             heat_pct = float(heartbeat_payload.get("current_portfolio_heat_pct", 0.0))
             open_positions_count = int(heartbeat_payload.get("open_positions_count", 0))
             total_equity = float(heartbeat_payload.get("total_equity", 0.0))
@@ -923,6 +956,8 @@ class QuantPipelineOrchestrator:
                 "eod_status": "HEALTHY",
                 "trading_date": target_date.isoformat(),
                 "last_trading_date_processed": target_date.isoformat(),
+                "active_data_provider": resolved_provider,
+                "alpaca_data_feed": resolved_feed,
                 "current_portfolio_heat_pct": heat_pct,
                 "portfolio_heat_pct": heat_pct,
                 "open_positions_count": open_positions_count,
@@ -935,7 +970,8 @@ class QuantPipelineOrchestrator:
 
         self.logger.info(
             f"[Stage 5: ATOMIC_STATE_PERSISTENCE] Persisted ledger and eod_heartbeat.json "
-            f"(trading_date={target_date.isoformat()}, status=HEALTHY, equity=${total_equity:,.2f}, "
+            f"(trading_date={target_date.isoformat()}, provider={resolved_provider}, "
+            f"status=HEALTHY, equity=${total_equity:,.2f}, "
             f"heat={heat_pct:.2f}%, open_positions={open_positions_count})."
         )
 
@@ -1175,8 +1211,18 @@ class QuantPipelineOrchestrator:
             # Stage 5 — Atomic State Persistence & GCS Telemetry Export
             # -----------------------------------------------------------------
             current_stage = "Stage 5: ATOMIC_STATE_PERSISTENCE"
+            active_data_provider = self._resolve_active_data_provider_name()
+            alpaca_feed_tier = str(
+                getattr(self.settings, "alpaca_data_feed", "iex") or "iex"
+            ).strip().lower()
+
             if not effective_dry_run:
-                self._persist_production_state_and_heartbeat(state=state, target_date=target_date)
+                self._persist_production_state_and_heartbeat(
+                    state=state,
+                    target_date=target_date,
+                    active_data_provider=active_data_provider,
+                    alpaca_data_feed=alpaca_feed_tier,
+                )
                 for ledger, _, _ in per_tenant_actions:
                     self.cloud_exporter.export_all(
                         ledger=ledger,
@@ -1196,10 +1242,6 @@ class QuantPipelineOrchestrator:
             #           (Strictly Non-Blocking After Atomic State Commit)
             # -----------------------------------------------------------------
             current_stage = "Stage 6: TELEMETRY_AND_HEARTBEAT"
-            active_data_provider = self._resolve_active_data_provider_name()
-            alpaca_feed_tier = str(
-                getattr(self.settings, "alpaca_data_feed", "iex") or "iex"
-            ).strip().lower()
 
             for ledger, opened_positions, closed_trades in per_tenant_actions:
                 report_payload = TenantDailyReportPayload(
@@ -1439,7 +1481,7 @@ class QuantPipelineOrchestrator:
 
                 if self.notifier.is_configured:
                     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-                    chat_id = str(getattr(self.settings, "telegram_chat_id", "") or "").strip()
+                    chat_id = _extract_secret_str(getattr(self.settings, "telegram_chat_id", None))
                     reset_msg = (
                         f"🔄 <b>SIRIX PORTFOLIO BASELINE RESET &amp; RE-ARMED</b>\n"
                         f"━━━━━━━━━━━━━━━━━━\n"

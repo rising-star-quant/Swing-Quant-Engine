@@ -570,6 +570,8 @@ class JsonPortfolioStateRepository(PortfolioStateRepository):
         state: MultiTenantStateStoreSchema,
         trading_date: date,
         eod_status: str = "HEALTHY",
+        active_data_provider: Optional[str] = None,
+        alpaca_data_feed: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Atomically persists `eod_heartbeat.json` telemetry metadata alongside the
@@ -589,12 +591,25 @@ class JsonPortfolioStateRepository(PortfolioStateRepository):
             round(primary_ledger.total_equity, 2) if primary_ledger is not None else 0.0
         )
         now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        resolved_provider = (
+            active_data_provider.strip().lower()
+            if isinstance(active_data_provider, str) and active_data_provider.strip()
+            else ("alpaca" if self.settings.has_alpaca_credentials else "yfinance")
+        )
+        resolved_feed = (
+            alpaca_data_feed.strip().lower()
+            if isinstance(alpaca_data_feed, str) and alpaca_data_feed.strip()
+            else str(getattr(self.settings, "alpaca_data_feed", "iex") or "iex").strip().lower()
+        )
 
         heartbeat_payload: Dict[str, Any] = {
             "last_successful_eod_timestamp": now_iso,
             "last_updated_utc": now_iso,
             "eod_status": eod_status,
             "trading_date": trading_date.isoformat(),
+            "last_trading_date_processed": trading_date.isoformat(),
+            "active_data_provider": resolved_provider,
+            "alpaca_data_feed": resolved_feed,
             "current_portfolio_heat_pct": heat_pct,
             "portfolio_heat_pct": heat_pct,
             "open_positions_count": open_positions_count,

@@ -55,14 +55,14 @@ def _sample_approved_signal(ticker: str = "GKOS") -> MetaLabeledSignalSchema:
     )
     return MetaLabeledSignalSchema(
         primary_signal=primary,
-        lookback_trades_count=12,
+        backtest_lookback_days=500,
         historical_win_rate=0.58,
-        historical_avg_win_r=2.4,
-        historical_avg_loss_r=1.0,
         historical_ev_r_multiple=0.972,
         meta_conviction_scalar=1.25,
         is_approved=True,
-        veto_reason=None,
+        initial_stop_price=137.1,
+        take_profit_price=170.7,
+        max_holding_bars=14,
     )
 
 

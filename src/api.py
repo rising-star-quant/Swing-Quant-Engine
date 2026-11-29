@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 try:
-    from src.config import SystemSettings, get_settings
+    from src.config import SecretRedactingFilter, SystemSettings, get_settings
     from src.market_time import compute_next_eod_run_utc
     from src.schemas import (
         ActivePositionDTO,
@@ -56,7 +56,7 @@ try:
         StorageError,
     )
 except ImportError:
-    from config import SystemSettings, get_settings  # type: ignore[no-redef]
+    from config import SecretRedactingFilter, SystemSettings, get_settings  # type: ignore[no-redef]
     from market_time import compute_next_eod_run_utc  # type: ignore[no-redef]
     from schemas import (  # type: ignore[no-redef]
         ActivePositionDTO,
@@ -315,6 +315,24 @@ def create_app(
     static_gui_dir: Optional[Path] = None,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
+
+    explicit_secrets = (
+        resolved_settings.get_explicit_secrets()
+        if hasattr(resolved_settings, "get_explicit_secrets")
+        else []
+    )
+    redacting_filter = SecretRedactingFilter(explicit_secrets=explicit_secrets)
+    root_logger = logging.getLogger()
+    for existing_filter in list(root_logger.filters):
+        if isinstance(existing_filter, SecretRedactingFilter):
+            root_logger.removeFilter(existing_filter)
+    root_logger.addFilter(redacting_filter)
+    for handler in root_logger.handlers:
+        for existing_filter in list(handler.filters):
+            if isinstance(existing_filter, SecretRedactingFilter):
+                handler.removeFilter(existing_filter)
+        handler.addFilter(redacting_filter)
+
     resolved_reader = state_reader or StatelessGCSStateReader(
         settings=resolved_settings,
         cache_ttl_seconds=0.0,
