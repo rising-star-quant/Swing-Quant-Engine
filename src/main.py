@@ -26,6 +26,7 @@ import pandas as pd
 
 try:
     from src.config import (
+        SecretRedactingFilter,
         SystemSettings,
         get_active_indices,
         get_settings,
@@ -69,6 +70,7 @@ try:
     from src.market_time import resolve_t0_date
 except ImportError:
     from config import (  # type: ignore[no-redef]
+        SecretRedactingFilter,
         SystemSettings,
         get_active_indices,
         get_settings,
@@ -125,9 +127,13 @@ class SettlementDataDelayError(RuntimeError):
     """
 
 
-def configure_logging(level: str = "INFO") -> logging.Logger:
+def configure_logging(
+    level: str = "INFO",
+    explicit_secrets: Optional[List[str]] = None,
+) -> logging.Logger:
     """
-    Configures clean timestamped UTC stdout logging.
+    Configures clean timestamped UTC stdout logging with Step D.3 SecretRedactingFilter
+    attached to scrub Alpaca keys/secrets, Telegram tokens, Bearer JWTs, and DB URIs.
     """
     numeric_level = getattr(logging, level.strip().upper(), logging.INFO)
     formatter = logging.Formatter(
@@ -136,16 +142,27 @@ def configure_logging(level: str = "INFO") -> logging.Logger:
     )
     formatter.converter = time.gmtime
 
+    redacting_filter = SecretRedactingFilter(explicit_secrets=explicit_secrets)
     root_logger = logging.getLogger()
     root_logger.setLevel(numeric_level)
+
+    for existing_filter in list(root_logger.filters):
+        if isinstance(existing_filter, SecretRedactingFilter):
+            root_logger.removeFilter(existing_filter)
+    root_logger.addFilter(redacting_filter)
 
     if not root_logger.handlers:
         stream_handler = logging.StreamHandler(sys.stdout)
         stream_handler.setFormatter(formatter)
+        stream_handler.addFilter(redacting_filter)
         root_logger.addHandler(stream_handler)
     else:
         for handler in root_logger.handlers:
             handler.setFormatter(formatter)
+            for existing_filter in list(handler.filters):
+                if isinstance(existing_filter, SecretRedactingFilter):
+                    handler.removeFilter(existing_filter)
+            handler.addFilter(redacting_filter)
 
     return logging.getLogger("SwingQuantEngine.Orchestrator")
 
@@ -1484,7 +1501,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     else:
         settings = base_settings
 
-    configure_logging(settings.log_level)
+    configure_logging(
+        settings.log_level,
+        explicit_secrets=settings.get_explicit_secrets(),
+    )
     logger = logging.getLogger("SwingQuantEngine.Orchestrator")
 
     raw_date_arg = (args.date or "").strip()

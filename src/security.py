@@ -15,10 +15,15 @@ import jwt
 from pydantic import ValidationError
 
 try:
-    from src.config import SystemSettings, get_settings
+    from src.config import EngineSettings, SecretRedactingFilter, SystemSettings, get_settings
     from src.schemas import JWTTokenPayload, UserIdentitySchema, UserRole
 except ImportError:
-    from config import SystemSettings, get_settings  # type: ignore[no-redef]
+    from config import (  # type: ignore[no-redef]
+        EngineSettings,
+        SecretRedactingFilter,
+        SystemSettings,
+        get_settings,
+    )
     from schemas import JWTTokenPayload, UserIdentitySchema, UserRole  # type: ignore[no-redef]
 
 
