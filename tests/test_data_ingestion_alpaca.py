@@ -38,6 +38,7 @@ from src.schemas import (
     VirtualPortfolioLedgerSchema,
 )
 from src.storage import (
+    AtomicStateRepository,
     DEFAULT_ADMIN_PORTFOLIO_ID,
     DEFAULT_ADMIN_USER_ID,
     MarketDataRepository,
@@ -686,13 +687,18 @@ def test_telegram_dispatch_service_renders_escaped_provider_badges_and_chunks() 
     assert ok is True
     assert len(sent_payloads) > 1
     assert all(p["parse_mode"] == "HTML" for p in sent_payloads)
-    assert "ALPACA (SIP)" in sent_payloads[0]["text"]
+    assert "Alpha &lt;Quant&gt; &amp; Swing" in sent_payloads[0]["text"]
+    combined_text = "\n".join(p["text"] for p in sent_payloads)
+    assert "ALPACA (SIP)" in combined_text
     assert all("[Part " in p["text"] for p in sent_payloads)
 
 
 def test_orchestrator_commits_state_before_nonblocking_telegram_and_propagates_failover_badge(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("DRY_RUN", "false")
+
     d0 = date(2026, 11, 24)
     dates = [date(2026, 11, 18), date(2026, 11, 19), date(2026, 11, 20), date(2026, 11, 23), d0]
     fallback_frames = pd.concat(
@@ -727,10 +733,38 @@ def test_orchestrator_commits_state_before_nonblocking_telegram_and_propagates_f
     )
 
     event_log: List[str] = []
-    state_repo = _RecordingStateRepo(
-        initial_state=_make_state_store(with_default_portfolio=True),
-        event_log=event_log,
-    )
+    saved_states: List[MultiTenantStateStoreSchema] = []
+
+    state_repo = AtomicStateRepository(settings=settings)
+    state_repo.save_state(_make_state_store(with_default_portfolio=True))
+
+    orig_save_state = state_repo.save_state
+    orig_save_eod_heartbeat = state_repo.save_eod_heartbeat
+
+    def _spy_save_state(state: MultiTenantStateStoreSchema) -> None:
+        event_log.append("state_saved")
+        saved_states.append(state)
+        orig_save_state(state)
+
+    def _spy_save_eod_heartbeat(
+        state: MultiTenantStateStoreSchema,
+        trading_date: date,
+        eod_status: str = "HEALTHY",
+        active_data_provider: Optional[str] = None,
+        alpaca_data_feed: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        event_log.append("heartbeat_saved")
+        return orig_save_eod_heartbeat(
+            state=state,
+            trading_date=trading_date,
+            eod_status=eod_status,
+            active_data_provider=active_data_provider,
+            alpaca_data_feed=alpaca_data_feed,
+        )
+
+    monkeypatch.setattr(state_repo, "save_state", _spy_save_state)
+    monkeypatch.setattr(state_repo, "save_eod_heartbeat", _spy_save_eod_heartbeat)
+
     market_repo = _InMemoryMarketRepo()
 
     yf_delegate = MagicMock()
@@ -772,7 +806,8 @@ def test_orchestrator_commits_state_before_nonblocking_telegram_and_propagates_f
 
     # 1. State commit happened strictly before Telegram dispatch
     assert event_log.index("state_saved") < event_log.index("telegram_dispatched")
-    assert len(state_repo.saved_states) == 1
+    assert event_log.index("heartbeat_saved") < event_log.index("telegram_dispatched")
+    assert len(saved_states) == 1
 
     # 2. Failover flipped active provider to yfinance and propagated to Telegram payload & badge
     assert result["active_data_provider"] == "yfinance"
@@ -826,22 +861,25 @@ def test_sliding_window_t_minus_1_corporate_action_rehydrates_only_affected_tick
             if end_date_inclusive == d_t_minus_1:
                 return initial_df.copy()
 
-            if (end_date_inclusive - start_date).days <= 10:
-                return pd.concat(
-                    [
-                        _make_multiindex_ohlcv("IWM", [d_t_minus_1, d_t], [202.0, 203.0]),
-                        _make_multiindex_ohlcv("NORM", [d_t_minus_1, d_t], [52.0, 53.0]),
-                        _make_multiindex_ohlcv("SPLIT", [d_t_minus_1, d_t], [52.0, 52.5]),
-                    ],
-                    axis=0,
-                ).sort_index()
+            # Targeted full historical re-hydration for the split-affected ticker
+            # (triggered either as a single-ticker re-hydration or with a lookback
+            # earlier than the 7-day incremental delta window).
+            if tickers == ["SPLIT"] or (end_date_inclusive - start_date).days > 7:
+                assert tickers == ["SPLIT"]
+                return _make_multiindex_ohlcv(
+                    "SPLIT",
+                    [d_mid, d_t_minus_1, d_t],
+                    [51.0, 52.0, 52.5],
+                )
 
-            assert tickers == ["SPLIT"]
-            return _make_multiindex_ohlcv(
-                "SPLIT",
-                [d_old, d_mid, d_t_minus_1, d_t],
-                [50.0, 51.0, 52.0, 52.5],
-            )
+            return pd.concat(
+                [
+                    _make_multiindex_ohlcv("IWM", [d_t_minus_1, d_t], [202.0, 203.0]),
+                    _make_multiindex_ohlcv("NORM", [d_t_minus_1, d_t], [52.0, 53.0]),
+                    _make_multiindex_ohlcv("SPLIT", [d_t_minus_1, d_t], [52.0, 52.5]),
+                ],
+                axis=0,
+            ).sort_index()
 
     provider = _DynamicSlidingWindowProvider()
     cache_path = tmp_path / "market_data_window.parquet"
