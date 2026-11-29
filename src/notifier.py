@@ -5,12 +5,12 @@ from datetime import date
 import html
 import logging
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 import httpx
 
 try:
-    from src.config import SystemSettings, get_settings
+    from src.config import EngineSettings, SystemSettings, get_settings
     from src.schemas import (
         ClosedTradeAuditSchema,
         ExitReason,
@@ -19,7 +19,7 @@ try:
         VirtualPortfolioLedgerSchema,
     )
 except ImportError:
-    from config import SystemSettings, get_settings  # type: ignore[no-redef]
+    from config import EngineSettings, SystemSettings, get_settings  # type: ignore[no-redef]
     from schemas import (  # type: ignore[no-redef]
         ClosedTradeAuditSchema,
         ExitReason,
@@ -56,6 +56,8 @@ class TenantDailyReportPayload:
     evaluated_count: int = 0
     passed_tests_count: int = 0
     final_stage_count: Optional[int] = None
+    active_data_provider: str = "alpaca"
+    alpaca_data_feed: str = "iex"
 
 
 class TelegramHTMLFormatter:
@@ -78,6 +80,22 @@ class TelegramHTMLFormatter:
             return "🔄 <b>EPOCH RESET LIQUIDATION</b>"
         return "⚠️ <b>CIRCUIT BREAKER EXIT</b>"
 
+    @staticmethod
+    def format_data_provider_badge(
+        active_data_provider: str = "alpaca",
+        alpaca_data_feed: str = "iex",
+    ) -> str:
+        """
+        Formats the active market data provider badge per Step E.1:
+        - `ALPACA (IEX)` or `ALPACA (SIP)` when Alpaca v2 primary feed is active.
+        - `YFINANCE (FALLBACK)` when yfinance fallback is used.
+        """
+        provider_norm = (active_data_provider or "").strip().lower()
+        feed_norm = (alpaca_data_feed or "iex").strip().upper() or "IEX"
+        if provider_norm == "alpaca":
+            return f"ALPACA ({feed_norm})"
+        return "YFINANCE (FALLBACK)"
+
     @classmethod
     def format_tenant_report(cls, payload: TenantDailyReportPayload) -> List[str]:
         """
@@ -93,6 +111,8 @@ class TelegramHTMLFormatter:
             evaluated_count=payload.evaluated_count,
             passed_tests_count=payload.passed_tests_count,
             final_stage_count=payload.final_stage_count,
+            active_data_provider=payload.active_data_provider,
+            alpaca_data_feed=payload.alpaca_data_feed,
         )
         return cls.chunk_html_message(full_html, max_length=cls.MAX_MESSAGE_LENGTH)
 
@@ -108,6 +128,8 @@ class TelegramHTMLFormatter:
         evaluated_count: int = 0,
         passed_tests_count: int = 0,
         final_stage_count: Optional[int] = None,
+        active_data_provider: str = "alpaca",
+        alpaca_data_feed: str = "iex",
     ) -> str:
         mode_badge = "🧪 SANDBOX DRY-RUN" if dry_run else "⚡ EOD PRODUCTION LEDGER"
         safe_name = html.escape(portfolio.portfolio_name)
@@ -120,12 +142,16 @@ class TelegramHTMLFormatter:
             if final_stage_count is not None
             else len({s.primary_signal.ticker for s in approved_signals})
         )
+        provider_label = cls.format_data_provider_badge(
+            active_data_provider=active_data_provider,
+            alpaca_data_feed=alpaca_data_feed,
+        )
 
         lines: List[str] = [
             f"🏛️ <b>SWING QUANT ENGINE | {mode_badge}</b>",
             f"<b>Portfolio:</b> {safe_name} (<code>{str(portfolio.portfolio_id)[:8]}</code>)",
             f"<b>Tenant User:</b> <code>{str(portfolio.user_id)[:8]}</code>",
-            f"<b>Market Date:</b> <code>{as_of_date.isoformat()}</code>",
+            f"<b>Market Date:</b> <code>{as_of_date.isoformat()}</code> | <b>Data Feed:</b> <code>{html.escape(provider_label)}</code>",
             "━━━━━━━━━━━━━━━━━━",
             "📊 <b>EXECUTIVE PORTFOLIO TELEMETRY</b>",
             f"• <b>Total Equity:</b> <code>${portfolio.total_equity:,.2f}</code>",
@@ -307,12 +333,12 @@ class TelegramNotifier:
 
     def __init__(
         self,
-        settings: Optional[SystemSettings] = None,
+        settings: Optional[Union[SystemSettings, EngineSettings]] = None,
         max_retries: int = 3,
         base_backoff_sec: float = 2.0,
         request_timeout_sec: float = 10.0,
     ) -> None:
-        self.settings: SystemSettings = settings or get_settings()
+        self.settings: Union[SystemSettings, EngineSettings] = settings or get_settings()
         self.max_retries = max_retries
         self.base_backoff_sec = base_backoff_sec
         self.request_timeout_sec = request_timeout_sec
@@ -324,6 +350,48 @@ class TelegramNotifier:
         token = _unwrap_secret(getattr(self.settings, "telegram_bot_token", None))
         chat_id = _unwrap_secret(getattr(self.settings, "telegram_chat_id", None))
         return bool(token and chat_id)
+
+    @property
+    def _configured_alpaca_feed(self) -> str:
+        return str(getattr(self.settings, "alpaca_data_feed", "iex") or "iex").strip().lower()
+
+    def format_daily_portfolio_report_html(
+        self,
+        portfolio: VirtualPortfolioLedgerSchema,
+        opened_positions: List[TripleBarrierPositionSchema],
+        closed_trades: List[ClosedTradeAuditSchema],
+        approved_signals: List[MetaLabeledSignalSchema],
+        as_of_date: date,
+        dry_run: bool = False,
+        active_data_provider: str = "alpaca",
+        evaluated_count: int = 0,
+        passed_tests_count: int = 0,
+        final_stage_count: Optional[int] = None,
+        alpaca_data_feed: Optional[str] = None,
+    ) -> str:
+        """
+        Formats the daily EOD executive HTML report including the active market
+        data provider badge (`ALPACA (IEX)` / `ALPACA (SIP)` / `YFINANCE (FALLBACK)`).
+        """
+        feed_tier = alpaca_data_feed or self._configured_alpaca_feed
+        return TelegramHTMLFormatter.format_daily_portfolio_report_html(
+            portfolio=portfolio,
+            opened_positions=opened_positions,
+            closed_trades=closed_trades,
+            approved_signals=approved_signals,
+            as_of_date=as_of_date,
+            dry_run=dry_run,
+            evaluated_count=evaluated_count,
+            passed_tests_count=passed_tests_count,
+            final_stage_count=final_stage_count,
+            active_data_provider=active_data_provider,
+            alpaca_data_feed=feed_tier,
+        )
+
+    def _chunk_html_message(self, html_text: str) -> List[str]:
+        return TelegramHTMLFormatter.chunk_html_message(
+            html_text, max_length=self.MAX_MESSAGE_LENGTH
+        )
 
     def dispatch_tenant_report(
         self,
@@ -340,10 +408,12 @@ class TelegramNotifier:
             approved_signals=payload.approved_signals,
             as_of_date=payload.as_of_date,
             dry_run=payload.dry_run,
+            active_data_provider=payload.active_data_provider,
             tenant_chat_id_override=tenant_chat_id_override,
             evaluated_count=payload.evaluated_count,
             passed_tests_count=payload.passed_tests_count,
             final_stage_count=payload.final_stage_count,
+            alpaca_data_feed=payload.alpaca_data_feed,
         )
 
     def dispatch_critical_alert(
@@ -369,52 +439,64 @@ class TelegramNotifier:
         approved_signals: List[MetaLabeledSignalSchema],
         as_of_date: date,
         dry_run: bool = False,
+        active_data_provider: str = "alpaca",
         tenant_chat_id_override: Optional[str] = None,
         evaluated_count: int = 0,
         passed_tests_count: int = 0,
         final_stage_count: Optional[int] = None,
+        alpaca_data_feed: Optional[str] = None,
     ) -> bool:
-        if not self.is_configured and not tenant_chat_id_override:
-            logger.info(
-                "Telegram credentials not configured; skipping EOD telemetry dispatch."
+        """
+        Formats and dispatches the daily EOD executive report for a single isolated
+        tenant portfolio. Strictly non-blocking: never raises unhandled exceptions.
+        """
+        try:
+            if not self.is_configured and not tenant_chat_id_override:
+                logger.info(
+                    "Telegram credentials not configured; skipping EOD telemetry dispatch."
+                )
+                return False
+
+            target_chat_id = (
+                tenant_chat_id_override
+                if tenant_chat_id_override
+                else _unwrap_secret(getattr(self.settings, "telegram_chat_id", None))
+            )
+
+            report_html = self.format_daily_portfolio_report_html(
+                portfolio=portfolio,
+                opened_positions=opened_positions,
+                closed_trades=closed_trades,
+                approved_signals=approved_signals,
+                as_of_date=as_of_date,
+                dry_run=dry_run,
+                active_data_provider=active_data_provider,
+                evaluated_count=evaluated_count,
+                passed_tests_count=passed_tests_count,
+                final_stage_count=final_stage_count,
+                alpaca_data_feed=alpaca_data_feed,
+            )
+
+            chunks = self._chunk_html_message(report_html)
+            all_succeeded = True
+
+            for idx, chunk in enumerate(chunks, start=1):
+                header_prefix = (
+                    f"<i>[Part {idx}/{len(chunks)}]</i>\n" if len(chunks) > 1 else ""
+                )
+                ok = self._send_html_payload(
+                    chat_id=target_chat_id,
+                    text=f"{header_prefix}{chunk}",
+                )
+                if not ok:
+                    all_succeeded = False
+
+            return all_succeeded
+        except Exception as exc:
+            logger.error(
+                f"Non-blocking Telegram telemetry dispatch error (state preserved): {exc}"
             )
             return False
-
-        target_chat_id = (
-            tenant_chat_id_override
-            if tenant_chat_id_override
-            else _unwrap_secret(getattr(self.settings, "telegram_chat_id", None))
-        )
-
-        report_html = TelegramHTMLFormatter.format_daily_portfolio_report_html(
-            portfolio=portfolio,
-            opened_positions=opened_positions,
-            closed_trades=closed_trades,
-            approved_signals=approved_signals,
-            as_of_date=as_of_date,
-            dry_run=dry_run,
-            evaluated_count=evaluated_count,
-            passed_tests_count=passed_tests_count,
-            final_stage_count=final_stage_count,
-        )
-
-        chunks = TelegramHTMLFormatter.chunk_html_message(
-            report_html, max_length=self.MAX_MESSAGE_LENGTH
-        )
-        all_succeeded = True
-
-        for idx, chunk in enumerate(chunks, start=1):
-            header_prefix = (
-                f"<i>[Part {idx}/{len(chunks)}]</i>\n" if len(chunks) > 1 else ""
-            )
-            ok = self._send_html_payload(
-                chat_id=target_chat_id,
-                text=f"{header_prefix}{chunk}",
-            )
-            if not ok:
-                all_succeeded = False
-
-        return all_succeeded
 
     def dispatch_system_circuit_breaker_alert(
         self,
@@ -508,11 +590,14 @@ class TelegramNotifier:
                         return True
 
                     if response.status_code == 429:
-                        retry_after = int(
-                            response.json()
-                            .get("parameters", {})
-                            .get("retry_after", self.base_backoff_sec**attempt)
-                        )
+                        try:
+                            retry_after = int(
+                                response.json()
+                                .get("parameters", {})
+                                .get("retry_after", self.base_backoff_sec**attempt)
+                            )
+                        except Exception:
+                            retry_after = int(self.base_backoff_sec**attempt)
                         logger.warning(
                             f"Telegram API rate limit hit (HTTP 429). Waiting {retry_after}s before retry..."
                         )
@@ -523,7 +608,7 @@ class TelegramNotifier:
                         f"Telegram API returned HTTP {response.status_code} "
                         f"(Attempt {attempt}/{self.max_retries}): {response.text[:200]}"
                     )
-                except httpx.HTTPError as exc:
+                except Exception as exc:
                     logger.warning(
                         f"Telegram network transport error (Attempt {attempt}/{self.max_retries}): {exc}"
                     )

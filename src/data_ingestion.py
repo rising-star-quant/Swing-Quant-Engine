@@ -183,6 +183,7 @@ class YFinanceMarketDataProvider(MarketDataProvider):
       `RUT_2000` with zero local CSV fallback; Wikipedia HTML tables for `SP_400` and `SP_500`).
     """
 
+    provider_name: str = "yfinance"
     WIKIPEDIA_SP500_URL = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
     WIKIPEDIA_SP400_URL = "https://en.wikipedia.org/wiki/List_of_S%26P_400_companies"
     STOCKANALYSIS_IWM_HOLDINGS_URL = "https://stockanalysis.com/etf/iwm/holdings/"
@@ -1868,19 +1869,20 @@ def build_composite_market_data_provider(
 
 def build_market_data_provider(
     settings: Optional[SystemSettings] = None,
+    composite_provider: Optional[CompositeMarketDataProvider] = None,
 ) -> MarketDataProvider:
     """
     Returns the default `MarketDataProvider` for `DataIngestionPipeline` and
-    `QuantPipelineOrchestrator`: uses `AlpacaCompositeMarketDataAdapter` when Alpaca
-    credentials are available, otherwise defaults cleanly to `YFinanceMarketDataProvider`.
+    `QuantPipelineOrchestrator`, always backed by `CompositeMarketDataProvider`
+    (`AlpacaDataProvider` primary when credentials are provisioned, with automatic
+    `YFinanceDataProvider` fallback).
     """
     cfg = settings or get_settings()
-    has_env_creds = bool(
-        os.getenv("ALPACA_API_KEY", "").strip() and os.getenv("ALPACA_SECRET_KEY", "").strip()
+    resolved_composite = composite_provider or build_composite_market_data_provider(settings=cfg)
+    return AlpacaCompositeMarketDataAdapter(
+        settings=cfg,
+        composite_provider=resolved_composite,
     )
-    if cfg.has_alpaca_credentials or has_env_creds:
-        return AlpacaCompositeMarketDataAdapter(settings=cfg)
-    return YFinanceMarketDataProvider(settings=cfg)
 
 
 class SmartSlidingWindowOrchestrator:

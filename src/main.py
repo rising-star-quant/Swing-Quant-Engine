@@ -33,12 +33,21 @@ try:
         load_index_registry,
     )
     from src.data_ingestion import (
+        AlpacaCompositeMarketDataAdapter,
+        AlpacaDataProvider,
+        CompositeMarketDataProvider,
         DataIngestionPipeline,
         MarketDataProvider,
+        YFinanceDataProvider,
         YFinanceMarketDataProvider,
+        build_composite_market_data_provider,
         build_market_data_provider,
     )
-    from src.notifier import TelegramNotifier, TenantDailyReportPayload
+    from src.notifier import (
+        TelegramDispatchService,
+        TelegramNotifier,
+        TenantDailyReportPayload,
+    )
     from src.quant_engine import (
         FeatureEngineer,
         MetaLabelingBacktestEngine,
@@ -78,12 +87,21 @@ except ImportError:
         load_index_registry,
     )
     from data_ingestion import (  # type: ignore[no-redef]
+        AlpacaCompositeMarketDataAdapter,
+        AlpacaDataProvider,
+        CompositeMarketDataProvider,
         DataIngestionPipeline,
         MarketDataProvider,
+        YFinanceDataProvider,
         YFinanceMarketDataProvider,
+        build_composite_market_data_provider,
         build_market_data_provider,
     )
-    from notifier import TelegramNotifier, TenantDailyReportPayload  # type: ignore[no-redef]
+    from notifier import (  # type: ignore[no-redef]
+        TelegramDispatchService,
+        TelegramNotifier,
+        TenantDailyReportPayload,
+    )
     from quant_engine import (  # type: ignore[no-redef]
         FeatureEngineer,
         MetaLabelingBacktestEngine,
@@ -456,12 +474,18 @@ class QuantPipelineOrchestrator:
         market_repo: Optional[MarketDataRepository] = None,
         state_repo: Optional[PortfolioStateRepository] = None,
         notifier: Optional[TelegramNotifier] = None,
+        data_provider: Optional[CompositeMarketDataProvider] = None,
     ) -> None:
         self.settings: SystemSettings = settings or get_settings()
         self.logger = logging.getLogger("SwingQuantEngine.Orchestrator")
 
-        self.provider: MarketDataProvider = provider or build_market_data_provider(
-            settings=self.settings
+        self.data_provider: CompositeMarketDataProvider = (
+            data_provider
+            or build_composite_market_data_provider(settings=self.settings)
+        )
+        self.provider: MarketDataProvider = provider or AlpacaCompositeMarketDataAdapter(
+            settings=self.settings,
+            composite_provider=self.data_provider,
         )
         self.market_repo: MarketDataRepository = market_repo or ParquetMarketDataRepository(
             settings=self.settings
@@ -469,7 +493,9 @@ class QuantPipelineOrchestrator:
         self.state_repo: PortfolioStateRepository = state_repo or JsonPortfolioStateRepository(
             settings=self.settings
         )
-        self.notifier: TelegramNotifier = notifier or TelegramNotifier(settings=self.settings)
+        self.notifier: TelegramNotifier = notifier or TelegramDispatchService(
+            settings=self.settings
+        )
 
         self.ingestion_pipeline = DataIngestionPipeline(
             provider=self.provider,
@@ -480,6 +506,21 @@ class QuantPipelineOrchestrator:
         self.backtest_engine = MetaLabelingBacktestEngine(settings=self.settings)
         self.reconciler = TenantPortfolioReconciler(settings=self.settings)
         self.cloud_exporter = SirixCloudExporter(market_repo=self.market_repo)
+
+    def _resolve_active_data_provider_name(self) -> str:
+        """
+        Resolves the live active market data provider identifier (`alpaca` vs `yfinance`)
+        after ingestion so failover events are accurately reflected in Telegram telemetry.
+        """
+        if hasattr(self.provider, "active_provider_name"):
+            name = str(getattr(self.provider, "active_provider_name") or "").strip()
+            if name:
+                return name
+        if hasattr(self.provider, "provider_name"):
+            name = str(getattr(self.provider, "provider_name") or "").strip()
+            if name:
+                return name
+        return str(self.data_provider.active_provider_name or "yfinance").strip()
 
     def _is_effective_dry_run(self) -> bool:
         env_dry_run = os.getenv("DRY_RUN", "").strip().lower() == "true"
@@ -1152,8 +1193,14 @@ class QuantPipelineOrchestrator:
 
             # -----------------------------------------------------------------
             # Stage 6 — Mandatory Daily Telemetry & Heartbeat Dispatch
+            #           (Strictly Non-Blocking After Atomic State Commit)
             # -----------------------------------------------------------------
             current_stage = "Stage 6: TELEMETRY_AND_HEARTBEAT"
+            active_data_provider = self._resolve_active_data_provider_name()
+            alpaca_feed_tier = str(
+                getattr(self.settings, "alpaca_data_feed", "iex") or "iex"
+            ).strip().lower()
+
             for ledger, opened_positions, closed_trades in per_tenant_actions:
                 report_payload = TenantDailyReportPayload(
                     as_of_date=target_date,
@@ -1166,16 +1213,24 @@ class QuantPipelineOrchestrator:
                     evaluated_count=evaluated_count,
                     passed_tests_count=passed_tests_count,
                     final_stage_count=final_stage_count,
+                    active_data_provider=active_data_provider,
+                    alpaca_data_feed=alpaca_feed_tier,
                 )
                 tenant_reports[ledger.portfolio_id] = report_payload
-                self.notifier.dispatch_tenant_report(report_payload)
+                try:
+                    self.notifier.dispatch_tenant_report(report_payload)
+                except Exception as notify_exc:
+                    self.logger.error(
+                        f"[Stage 6: TELEMETRY_AND_HEARTBEAT] Non-blocking Telegram dispatch "
+                        f"failed for portfolio {ledger.portfolio_id} (committed state preserved): {notify_exc}"
+                    )
 
             heartbeat_badge = "[DRY-RUN] " if effective_dry_run else ""
             self.logger.info(
                 f"[Stage 6: TELEMETRY_AND_HEARTBEAT] {heartbeat_badge}EOD Heartbeat dispatched "
-                f"(date={target_date}, evaluated={evaluated_count}, passed_gates={passed_tests_count}, "
-                f"final_approved={final_stage_count}, opened={total_opened_count}, "
-                f"closed={total_closed_count}, tenants={len(per_tenant_actions)})."
+                f"(date={target_date}, provider={active_data_provider}, evaluated={evaluated_count}, "
+                f"passed_gates={passed_tests_count}, final_approved={final_stage_count}, "
+                f"opened={total_opened_count}, closed={total_closed_count}, tenants={len(per_tenant_actions)})."
             )
 
             # -----------------------------------------------------------------
@@ -1190,15 +1245,16 @@ class QuantPipelineOrchestrator:
             else:
                 self.logger.info(
                     f"Daily quant cycle completed in {elapsed_sec:.2f}s "
-                    f"(evaluated={evaluated_count}, passed_gates={passed_tests_count}, "
-                    f"final_approved={final_stage_count}, approved_signals={len(approved_signals)}, "
-                    f"vetoed_signals={len(vetoed_signals)}, opened={total_opened_count}, "
-                    f"closed={total_closed_count})."
+                    f"(provider={active_data_provider}, evaluated={evaluated_count}, "
+                    f"passed_gates={passed_tests_count}, final_approved={final_stage_count}, "
+                    f"approved_signals={len(approved_signals)}, vetoed_signals={len(vetoed_signals)}, "
+                    f"opened={total_opened_count}, closed={total_closed_count})."
                 )
 
             return {
                 "as_of_date": target_date,
                 "elapsed_sec": elapsed_sec,
+                "active_data_provider": active_data_provider,
                 "active_indices": list(active_indices.keys()),
                 "evaluated_count": evaluated_count,
                 "passed_tests_count": passed_tests_count,

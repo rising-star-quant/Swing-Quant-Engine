@@ -5,28 +5,43 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock, patch
+from uuid import UUID
 
+import httpx
 import numpy as np
 import pandas as pd
 import pytest
 import requests
 
-from src.config import SystemSettings
+from src.config import EngineSettings, SystemSettings
 from src.data_ingestion import (
     AlpacaCompositeMarketDataAdapter,
     AlpacaDataProvider,
     BaseMarketDataProvider,
     CompositeMarketDataProvider,
-    DataIngestionError,
     SmartSlidingWindowOrchestrator,
     YFinanceDataProvider,
     build_composite_market_data_provider,
     build_market_data_provider,
 )
+from src.main import QuantPipelineOrchestrator
+from src.notifier import (
+    TelegramDispatchService,
+    TelegramHTMLFormatter,
+    TenantDailyReportPayload,
+)
 from src.schemas import (
     IndexConfigSchema,
     IndexTier,
     MultiTenantStateStoreSchema,
+    TripleBarrierPositionSchema,
+    VirtualPortfolioLedgerSchema,
+)
+from src.storage import (
+    DEFAULT_ADMIN_PORTFOLIO_ID,
+    DEFAULT_ADMIN_USER_ID,
+    MarketDataRepository,
+    PortfolioStateRepository,
 )
 
 
@@ -74,7 +89,35 @@ def _make_multiindex_ohlcv(
     )
 
 
-def _make_state_store(index_id: str = "RUT_2000", benchmark: str = "IWM") -> MultiTenantStateStoreSchema:
+def _make_sample_ledger(
+    portfolio_name: str = "Primary Swing Shadow Portfolio",
+    as_of_date: date = date(2026, 11, 24),
+    open_positions: Optional[Dict[str, TripleBarrierPositionSchema]] = None,
+) -> VirtualPortfolioLedgerSchema:
+    return VirtualPortfolioLedgerSchema(
+        portfolio_id=DEFAULT_ADMIN_PORTFOLIO_ID,
+        user_id=DEFAULT_ADMIN_USER_ID,
+        portfolio_name=portfolio_name,
+        as_of_date=as_of_date,
+        cash_balance=100_000.0,
+        total_equity=100_000.0,
+        max_portfolio_heat_pct=0.06,
+        max_concurrent_positions=10,
+        subscribed_indices=["RUT_2000"],
+        open_positions=open_positions or {},
+        closed_trades_audit=[],
+    )
+
+
+def _make_state_store(
+    index_id: str = "RUT_2000",
+    benchmark: str = "IWM",
+    with_default_portfolio: bool = False,
+) -> MultiTenantStateStoreSchema:
+    portfolios: Dict[UUID, VirtualPortfolioLedgerSchema] = {}
+    if with_default_portfolio:
+        ledger = _make_sample_ledger()
+        portfolios[ledger.portfolio_id] = ledger
     return MultiTenantStateStoreSchema(
         last_updated_utc=datetime(2026, 11, 24, 21, 0, tzinfo=timezone.utc),
         index_registry={
@@ -88,7 +131,7 @@ def _make_state_store(index_id: str = "RUT_2000", benchmark: str = "IWM") -> Mul
                 k_profit_atr=4.5,
             )
         },
-        tenant_portfolios={},
+        tenant_portfolios=portfolios,
     )
 
 
@@ -121,12 +164,71 @@ class _StubMarketDataProvider(BaseMarketDataProvider):
         return list(self._constituents)
 
 
+class _InMemoryMarketRepo(MarketDataRepository):
+    def __init__(self) -> None:
+        self._store: Dict[str, pd.DataFrame] = {}
+
+    def save_ohlcv(self, ticker: str, df: pd.DataFrame) -> None:
+        self._store[ticker.upper()] = df.copy()
+
+    def load_ohlcv(
+        self,
+        ticker: str,
+        lookback_days: Optional[int] = None,
+    ) -> Optional[pd.DataFrame]:
+        df = self._store.get(ticker.upper())
+        if df is None:
+            return None
+        return df.tail(lookback_days).copy() if lookback_days else df.copy()
+
+    def get_latest_cached_date(self, ticker: str) -> Optional[date]:
+        df = self._store.get(ticker.upper())
+        if df is None or df.empty:
+            return None
+        return df.index[-1].date()
+
+    def purge_ticker_history(self, ticker: str) -> None:
+        self._store.pop(ticker.upper(), None)
+
+
+class _RecordingStateRepo(PortfolioStateRepository):
+    def __init__(self, initial_state: MultiTenantStateStoreSchema, event_log: List[str]) -> None:
+        self._state = initial_state
+        self._event_log = event_log
+        self.saved_states: List[MultiTenantStateStoreSchema] = []
+
+    def load_state(self) -> MultiTenantStateStoreSchema:
+        return self._state
+
+    def save_state(self, state: MultiTenantStateStoreSchema) -> None:
+        self._event_log.append("state_saved")
+        self._state = state
+        self.saved_states.append(state)
+
+    def save_eod_heartbeat(
+        self,
+        state: MultiTenantStateStoreSchema,
+        trading_date: date,
+        eod_status: str = "HEALTHY",
+    ) -> Dict[str, Any]:
+        self._event_log.append("heartbeat_saved")
+        return {
+            "trading_date": trading_date.isoformat(),
+            "eod_status": eod_status,
+            "current_portfolio_heat_pct": 0.0,
+            "open_positions_count": 0,
+            "total_equity": 100_000.0,
+        }
+
+
 # =============================================================================
-# 1. ALPACA DATA PROVIDER TESTS (CONFIG, BATCHING, PAGINATION, SYMBOL MAPPING)
+# 1. ALPACA DATA PROVIDER TESTS (SYMBOL NORMALIZATION, PAGINATION, BACKOFF)
 # =============================================================================
 
 
-def test_alpaca_provider_requires_credentials_and_valid_feed(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_alpaca_provider_requires_credentials_and_valid_feed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.delenv("ALPACA_API_KEY", raising=False)
     monkeypatch.delenv("ALPACA_SECRET_KEY", raising=False)
     monkeypatch.delenv("ALPACA_DATA_FEED", raising=False)
@@ -166,8 +268,10 @@ def test_alpaca_symbol_normalization_roundtrip_and_ny_date_pit_guard() -> None:
 
     assert AlpacaDataProvider._to_alpaca_symbol("BRK-B") == "BRK.B"
     assert AlpacaDataProvider._to_alpaca_symbol("bf-b") == "BF.B"
+    assert AlpacaDataProvider._to_alpaca_symbol("$MOG-A") == "MOG.A"
     assert AlpacaDataProvider._to_canonical_symbol("BRK.B") == "BRK-B"
     assert AlpacaDataProvider._to_canonical_symbol("BF.B") == "BF-B"
+    assert AlpacaDataProvider._to_canonical_symbol("MOG.A") == "MOG-A"
 
     captured_params: List[Dict[str, Any]] = []
 
@@ -180,16 +284,51 @@ def test_alpaca_symbol_normalization_roundtrip_and_ny_date_pit_guard() -> None:
                 "bars": {
                     "BRK.B": [
                         # 04:00Z on Nov 25 is 23:00 EST on Nov 24 in America/New_York
-                        {"t": "2026-11-25T04:00:00Z", "o": 450.0, "h": 455.0, "l": 448.0, "c": 452.5, "v": 1000000},
+                        {
+                            "t": "2026-11-25T04:00:00Z",
+                            "o": 450.0,
+                            "h": 455.0,
+                            "l": 448.0,
+                            "c": 452.5,
+                            "v": 1000000,
+                        },
                         # Duplicate bar for same NY trading date -> keep="last"
-                        {"t": "2026-11-25T04:30:00Z", "o": 450.5, "h": 456.0, "l": 449.0, "c": 453.0, "v": 1100000},
+                        {
+                            "t": "2026-11-25T04:30:00Z",
+                            "o": 450.5,
+                            "h": 456.0,
+                            "l": 449.0,
+                            "c": 453.0,
+                            "v": 1100000,
+                        },
                         # Future bar beyond end_date_inclusive -> dropped by PiT barrier
-                        {"t": "2026-11-25T21:00:00Z", "o": 460.0, "h": 465.0, "l": 458.0, "c": 462.0, "v": 900000},
+                        {
+                            "t": "2026-11-25T21:00:00Z",
+                            "o": 460.0,
+                            "h": 465.0,
+                            "l": 458.0,
+                            "c": 462.0,
+                            "v": 900000,
+                        },
                     ],
                     "BF.B": [
-                        {"t": "2026-11-24T05:00:00Z", "o": 41.0, "h": 42.0, "l": 40.5, "c": 41.5, "v": 500000},
+                        {
+                            "t": "2026-11-24T05:00:00Z",
+                            "o": 41.0,
+                            "h": 42.0,
+                            "l": 40.5,
+                            "c": 41.5,
+                            "v": 500000,
+                        },
                         # Bar with NaN close -> dropped
-                        {"t": "2026-11-23T05:00:00Z", "o": 40.0, "h": 41.0, "l": 39.5, "c": None, "v": 400000},
+                        {
+                            "t": "2026-11-23T05:00:00Z",
+                            "o": 40.0,
+                            "h": 41.0,
+                            "l": 39.5,
+                            "c": None,
+                            "v": 400000,
+                        },
                     ],
                 },
                 "next_page_token": None,
@@ -214,6 +353,7 @@ def test_alpaca_symbol_normalization_roundtrip_and_ny_date_pit_guard() -> None:
     assert list(df.index.names) == ["date", "ticker"]
     assert list(df.columns) == ["open", "high", "low", "close", "volume", "dividends", "splits"]
     assert df.index.is_monotonic_increasing
+    assert set(df.index.get_level_values("ticker")) == {"BRK-B", "BF-B"}
     assert (pd.Timestamp("2026-11-24"), "BRK-B") in df.index
     assert (pd.Timestamp("2026-11-24"), "BF-B") in df.index
     assert (pd.Timestamp("2026-11-25"), "BRK-B") not in df.index
@@ -223,7 +363,7 @@ def test_alpaca_symbol_normalization_roundtrip_and_ny_date_pit_guard() -> None:
     assert df.loc[(pd.Timestamp("2026-11-24"), "BRK-B"), "splits"] == 0.0
 
 
-def test_alpaca_chunking_200_symbols_and_cursor_pagination() -> None:
+def test_alpaca_multipage_cursor_pagination_and_200_symbol_chunking() -> None:
     provider = AlpacaDataProvider(
         api_key="PKTEST1234567890ABCD",
         secret_key="test_secret_key_for_pagination",
@@ -242,7 +382,14 @@ def test_alpaca_chunking_200_symbols_and_cursor_pagination() -> None:
                 payload={
                     "bars": {
                         syms[0]: [
-                            {"t": "2026-11-24T05:00:00Z", "o": 10.0, "h": 11.0, "l": 9.5, "c": 10.5, "v": 1000}
+                            {
+                                "t": "2026-11-24T05:00:00Z",
+                                "o": 10.0,
+                                "h": 11.0,
+                                "l": 9.5,
+                                "c": 10.5,
+                                "v": 1000,
+                            }
                         ]
                     },
                     "next_page_token": "cursor_page_2",
@@ -253,8 +400,34 @@ def test_alpaca_chunking_200_symbols_and_cursor_pagination() -> None:
                 200,
                 payload={
                     "bars": {
+                        syms[100]: [
+                            {
+                                "t": "2026-11-24T05:00:00Z",
+                                "o": 15.0,
+                                "h": 16.0,
+                                "l": 14.5,
+                                "c": 15.5,
+                                "v": 1500,
+                            }
+                        ]
+                    },
+                    "next_page_token": "cursor_page_3",
+                },
+            )
+        if params.get("page_token") == "cursor_page_3":
+            return _make_mock_response(
+                200,
+                payload={
+                    "bars": {
                         syms[-1]: [
-                            {"t": "2026-11-24T05:00:00Z", "o": 20.0, "h": 21.0, "l": 19.5, "c": 20.5, "v": 2000}
+                            {
+                                "t": "2026-11-24T05:00:00Z",
+                                "o": 20.0,
+                                "h": 21.0,
+                                "l": 19.5,
+                                "c": 20.5,
+                                "v": 2000,
+                            }
                         ]
                     },
                     "next_page_token": None,
@@ -265,10 +438,16 @@ def test_alpaca_chunking_200_symbols_and_cursor_pagination() -> None:
             payload={
                 "bars": {
                     syms[0]: [
-                        {"t": "2026-11-24T05:00:00Z", "o": 30.0, "h": 31.0, "l": 29.5, "c": 30.5, "v": 3000}
+                        {
+                            "t": "2026-11-24T05:00:00Z",
+                            "o": 30.0,
+                            "h": 31.0,
+                            "l": 29.5,
+                            "c": 30.5,
+                            "v": 3000,
+                        }
                     ]
                 },
-                "next_page_token": None,
             },
         )
 
@@ -282,12 +461,14 @@ def test_alpaca_chunking_200_symbols_and_cursor_pagination() -> None:
             end_date_inclusive=date(2026, 11, 24),
         )
 
-    assert len(request_log) == 3
+    assert len(request_log) == 4
     assert len(request_log[0]["symbols"].split(",")) == 200
+    assert "page_token" not in request_log[0]
     assert request_log[1].get("page_token") == "cursor_page_2"
-    assert len(request_log[2]["symbols"].split(",")) == 5
+    assert request_log[2].get("page_token") == "cursor_page_3"
+    assert len(request_log[3]["symbols"].split(",")) == 5
     assert request_log[0]["feed"] == "sip"
-    assert set(df.index.get_level_values("ticker")) == {"SYM000", "SYM199", "SYM200"}
+    assert set(df.index.get_level_values("ticker")) == {"SYM000", "SYM100", "SYM199", "SYM200"}
 
 
 def test_alpaca_backoff_retries_429_and_5xx_and_raises_permission_error_on_401_403() -> None:
@@ -306,7 +487,14 @@ def test_alpaca_backoff_retries_429_and_5xx_and_raises_permission_error_on_401_4
             payload={
                 "bars": {
                     "AAPL": [
-                        {"t": "2026-11-24T05:00:00Z", "o": 220.0, "h": 225.0, "l": 219.0, "c": 224.0, "v": 5000000}
+                        {
+                            "t": "2026-11-24T05:00:00Z",
+                            "o": 220.0,
+                            "h": 225.0,
+                            "l": 219.0,
+                            "c": 224.0,
+                            "v": 5000000,
+                        }
                     ]
                 },
                 "next_page_token": None,
@@ -338,11 +526,13 @@ def test_alpaca_backoff_retries_429_and_5xx_and_raises_permission_error_on_401_4
 
 
 # =============================================================================
-# 2. COMPOSITE MARKET DATA PROVIDER FAILOVER & DELEGATION TESTS
+# 2. COMPOSITE MARKET DATA PROVIDER FAILOVER & FACTORY TESTS (ZERO NETWORK)
 # =============================================================================
 
 
-def test_composite_provider_routes_primary_and_fails_over_cleanly(caplog: pytest.LogCaptureFixture) -> None:
+def test_composite_provider_routes_primary_and_fails_over_cleanly(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     d0 = date(2026, 11, 24)
     alpaca_df = _make_multiindex_ohlcv("AAPL", [d0], [225.0])
     yf_df = _make_multiindex_ohlcv("AAPL", [d0], [224.5])
@@ -357,10 +547,10 @@ def test_composite_provider_routes_primary_and_fails_over_cleanly(caplog: pytest
     assert out.loc[(pd.Timestamp(d0), "AAPL"), "close"] == pytest.approx(225.0)
     assert len(fallback_ok.calls) == 0
 
-    # Constituent delegation always routes through fallback without breaking StockAnalysis/Wikipedia
+    # Constituent delegation routes cleanly through fallback
     assert comp.fetch_index_constituents("RUT_2000") == ["GKOS", "MOG-A"]
 
-    # 2. Primary is None (no credentials) -> routes straight to yfinance
+    # 2. Primary is None (missing credentials) -> routes straight to yfinance
     comp_no_primary = CompositeMarketDataProvider(primary=None, fallback=fallback_ok)
     out_no_primary = comp_no_primary.fetch_ohlcv_batch(["AAPL"], d0, d0)
     assert comp_no_primary.active_provider_name == "yfinance"
@@ -402,6 +592,10 @@ def test_factory_builders_respect_alpaca_credentials(
     assert isinstance(comp_no_creds.fallback, YFinanceDataProvider)
     assert comp_no_creds.active_provider_name == "yfinance"
 
+    adapter_no_creds = build_market_data_provider(settings=settings_no_creds)
+    assert isinstance(adapter_no_creds, AlpacaCompositeMarketDataAdapter)
+    assert adapter_no_creds.active_provider_name == "yfinance"
+
     settings_with_creds = SystemSettings(
         base_dir=tmp_path,
         alpaca_api_key="PKTEST1234567890ABCD",
@@ -418,7 +612,178 @@ def test_factory_builders_respect_alpaca_credentials(
 
 
 # =============================================================================
-# 3. SMART SLIDING WINDOW ORCHESTRATOR & t-1 CORPORATE ACTION GUARD TESTS
+# 3. TELEGRAM PROVIDER BADGE, ESCAPING, CHUNKING & ORCHESTRATOR WIRING TESTS
+# =============================================================================
+
+
+def test_telegram_dispatch_service_renders_escaped_provider_badges_and_chunks() -> None:
+    engine_settings = EngineSettings(
+        quant_env="test",
+        alpaca_data_feed="sip",
+        telegram_bot_token="123456789:TEST_BOT_TOKEN_0123456789ABCDEFGH123",
+        telegram_chat_id="-100999888777",
+    )
+    service = TelegramDispatchService(settings=engine_settings)
+    ledger = _make_sample_ledger(portfolio_name="Alpha <Quant> & Swing")
+
+    html_sip = service.format_daily_portfolio_report_html(
+        portfolio=ledger,
+        opened_positions=[],
+        closed_trades=[],
+        approved_signals=[],
+        as_of_date=date(2026, 11, 24),
+        dry_run=False,
+        active_data_provider="alpaca",
+    )
+    assert "Alpha &lt;Quant&gt; &amp; Swing" in html_sip
+    assert "<b>Data Feed:</b> <code>ALPACA (SIP)</code>" in html_sip
+
+    html_iex = service.format_daily_portfolio_report_html(
+        portfolio=ledger,
+        opened_positions=[],
+        closed_trades=[],
+        approved_signals=[],
+        as_of_date=date(2026, 11, 24),
+        dry_run=True,
+        active_data_provider="alpaca",
+        alpaca_data_feed="iex",
+    )
+    assert "<b>Data Feed:</b> <code>ALPACA (IEX)</code>" in html_iex
+
+    html_fallback = service.format_daily_portfolio_report_html(
+        portfolio=ledger,
+        opened_positions=[],
+        closed_trades=[],
+        approved_signals=[],
+        as_of_date=date(2026, 11, 24),
+        dry_run=False,
+        active_data_provider="yfinance",
+    )
+    assert "<b>Data Feed:</b> <code>YFINANCE (FALLBACK)</code>" in html_fallback
+
+    # Verify parse_mode="HTML" and line-aware chunking with zero network calls
+    sent_payloads: List[Dict[str, Any]] = []
+
+    def _fake_httpx_post(self_client: Any, url: str, json: Dict[str, Any]) -> MagicMock:
+        sent_payloads.append(dict(json))
+        resp = MagicMock(spec=httpx.Response)
+        resp.status_code = 200
+        resp.text = '{"ok": true}'
+        return resp
+
+    service.MAX_MESSAGE_LENGTH = 260
+    with patch.object(httpx.Client, "post", new=_fake_httpx_post):
+        ok = service.dispatch_tenant_daily_report(
+            portfolio=ledger,
+            opened_positions=[],
+            closed_trades=[],
+            approved_signals=[],
+            as_of_date=date(2026, 11, 24),
+            dry_run=False,
+            active_data_provider="alpaca",
+        )
+
+    assert ok is True
+    assert len(sent_payloads) > 1
+    assert all(p["parse_mode"] == "HTML" for p in sent_payloads)
+    assert "ALPACA (SIP)" in sent_payloads[0]["text"]
+    assert all("[Part " in p["text"] for p in sent_payloads)
+
+
+def test_orchestrator_commits_state_before_nonblocking_telegram_and_propagates_failover_badge(
+    tmp_path: Path,
+) -> None:
+    d0 = date(2026, 11, 24)
+    dates = [date(2026, 11, 18), date(2026, 11, 19), date(2026, 11, 20), date(2026, 11, 23), d0]
+    fallback_frames = pd.concat(
+        [
+            _make_multiindex_ohlcv("IWM", dates, [200.0, 201.0, 202.0, 203.0, 204.0]),
+            _make_multiindex_ohlcv("BRK-B", dates, [450.0, 451.0, 452.0, 453.0, 454.0]),
+        ],
+        axis=0,
+    ).sort_index()
+
+    # Primary Alpaca fails -> Composite automatically fails over to yfinance
+    primary_failing = _StubMarketDataProvider("alpaca", error=RuntimeError("Simulated Alpaca 503"))
+    fallback_healthy = _StubMarketDataProvider(
+        "yfinance",
+        frames=fallback_frames,
+        constituents=["BRK-B"],
+    )
+    composite = CompositeMarketDataProvider(primary=primary_failing, fallback=fallback_healthy)
+
+    settings = SystemSettings(
+        base_dir=tmp_path,
+        environment="sandbox",
+        dry_run=False,
+        index_registry_path=tmp_path / "missing_registry.json",
+        virtual_portfolio_path=tmp_path / "virtual_portfolio.json",
+        parquet_data_dir=tmp_path / "parquet",
+        alpaca_api_key="PKTEST1234567890ABCD",
+        alpaca_secret_key="test_secret_orchestrator",
+        alpaca_data_feed="iex",
+        telegram_bot_token="123456789:TEST_BOT_TOKEN_0123456789ABCDEFGH123",
+        telegram_chat_id="-100111222333",
+    )
+
+    event_log: List[str] = []
+    state_repo = _RecordingStateRepo(
+        initial_state=_make_state_store(with_default_portfolio=True),
+        event_log=event_log,
+    )
+    market_repo = _InMemoryMarketRepo()
+
+    yf_delegate = MagicMock()
+    yf_delegate.fetch_index_constituents.return_value = ["BRK-B"]
+    yf_delegate.fetch_current_quotes_spread_proxy.return_value = {"BRK-B": 0.001}
+    adapter = AlpacaCompositeMarketDataAdapter(
+        settings=settings,
+        composite_provider=composite,
+        yfinance_provider=yf_delegate,
+    )
+
+    dispatched_payloads: List[TenantDailyReportPayload] = []
+    notifier = TelegramDispatchService(settings=settings)
+
+    def _recording_dispatch(payload: TenantDailyReportPayload, tenant_chat_id_override: Optional[str] = None) -> bool:
+        event_log.append("telegram_dispatched")
+        dispatched_payloads.append(payload)
+        # Simulate an unexpected Telegram outage to prove non-blocking zero-override isolation
+        raise RuntimeError("Simulated Telegram outage after state commit")
+
+    orchestrator = QuantPipelineOrchestrator(
+        settings=settings,
+        provider=adapter,
+        market_repo=market_repo,
+        state_repo=state_repo,
+        notifier=notifier,
+        data_provider=composite,
+    )
+
+    with (
+        patch.object(orchestrator.notifier, "dispatch_tenant_report", side_effect=_recording_dispatch),
+        patch.object(orchestrator.cloud_exporter, "export_all", return_value=None),
+    ):
+        result = orchestrator.run_daily_cycle(
+            as_of_date=d0,
+            retry_attempts=1,
+            retry_backoff_sec=0,
+        )
+
+    # 1. State commit happened strictly before Telegram dispatch
+    assert event_log.index("state_saved") < event_log.index("telegram_dispatched")
+    assert len(state_repo.saved_states) == 1
+
+    # 2. Failover flipped active provider to yfinance and propagated to Telegram payload & badge
+    assert result["active_data_provider"] == "yfinance"
+    assert len(dispatched_payloads) == 1
+    assert dispatched_payloads[0].active_data_provider == "yfinance"
+    rendered_html = "\n".join(TelegramHTMLFormatter.format_tenant_report(dispatched_payloads[0]))
+    assert "<b>Data Feed:</b> <code>YFINANCE (FALLBACK)</code>" in rendered_html
+
+
+# =============================================================================
+# 4. SMART SLIDING WINDOW ORCHESTRATOR & t-1 CORPORATE ACTION GUARD TESTS
 # =============================================================================
 
 
@@ -430,11 +795,9 @@ def test_sliding_window_t_minus_1_corporate_action_rehydrates_only_affected_tick
     d_t_minus_1 = date(2026, 11, 20)
     d_t = date(2026, 11, 23)
 
-    # Plant excluded_tickers.txt to verify hygiene denylist enforcement
     denylist_file = tmp_path / "excluded_tickers.txt"
     denylist_file.write_text("SPSX # delisted\n", encoding="utf-8")
 
-    # Initial cached history (max_window_bars=3 so FIFO trimming is verifiable)
     initial_df = pd.concat(
         [
             _make_multiindex_ohlcv("IWM", [d_old, d_mid, d_t_minus_1], [200.0, 201.0, 202.0]),
@@ -460,25 +823,19 @@ def test_sliding_window_t_minus_1_corporate_action_rehydrates_only_affected_tick
             end_date_inclusive: date,
         ) -> pd.DataFrame:
             self.fetch_history.append((list(tickers), start_date, end_date_inclusive))
-            # Cold-start hydration
             if end_date_inclusive == d_t_minus_1:
                 return initial_df.copy()
 
-            # Incremental 7-day delta fetch for day t
             if (end_date_inclusive - start_date).days <= 10:
                 return pd.concat(
                     [
                         _make_multiindex_ohlcv("IWM", [d_t_minus_1, d_t], [202.0, 203.0]),
-                        # NORM matches cached t-1 close (52.00) -> epsilon = 0 <= 1e-4
                         _make_multiindex_ohlcv("NORM", [d_t_minus_1, d_t], [52.0, 53.0]),
-                        # SPLIT had an overnight 2:1 split -> Alpaca returns pre-adjusted close 52.00
-                        # with dividends=0.0, splits=0.0 -> epsilon = |52 - 104| / 104 = 0.5 > 1e-4
                         _make_multiindex_ohlcv("SPLIT", [d_t_minus_1, d_t], [52.0, 52.5]),
                     ],
                     axis=0,
                 ).sort_index()
 
-            # Targeted full-window re-hydration must ONLY request SPLIT
             assert tickers == ["SPLIT"]
             return _make_multiindex_ohlcv(
                 "SPLIT",
@@ -498,21 +855,17 @@ def test_sliding_window_t_minus_1_corporate_action_rehydrates_only_affected_tick
     )
     state_store = _make_state_store()
 
-    # Day 1: Cold start hydration
     cold_df, _ = orchestrator.sync_daily_market_window(state_store, as_of_date=d_t_minus_1)
     assert "SPSX" not in set(cold_df.index.get_level_values("ticker"))
     assert len(provider.fetch_history) == 1
 
-    # Day 2: Delta fetch triggers targeted full re-hydration ONLY for SPLIT; NORM & IWM use FIFO append
     synced_df, _ = orchestrator.sync_daily_market_window(state_store, as_of_date=d_t)
     assert len(provider.fetch_history) == 3
     assert provider.fetch_history[2][0] == ["SPLIT"]
 
-    # FIFO window retention keeps max_window_bars=3 per ticker (d_old dropped, d_t appended)
     norm_dates = list(synced_df.xs("NORM", level="ticker").index)
     assert norm_dates == [pd.Timestamp(d_mid), pd.Timestamp(d_t_minus_1), pd.Timestamp(d_t)]
     assert synced_df.loc[(pd.Timestamp(d_t), "NORM"), "close"] == pytest.approx(53.0)
 
-    # SPLIT history is fully back-adjusted across all retained bars (51.0, 52.0, 52.5)
     split_closes = list(synced_df.xs("SPLIT", level="ticker")["close"])
     assert split_closes == pytest.approx([51.0, 52.0, 52.5])
