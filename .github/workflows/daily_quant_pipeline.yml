@@ -286,7 +286,18 @@ jobs:
             fi
           fi
 
-      - name: Stage 5 — Atomic Virtual Ledger, Universe & Heartbeat Persistence Commit (Gate 3)
+      - name: Stage 4 — Upload Daily Screening & Decision Audit CSV Artifact
+        if: ${{ !cancelled() && github.event.inputs.reset_portfolio != 'true' && steps.market_calendar.outputs.is_trading_day == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: screening-audit-csv-${{ (github.event.inputs.dry_run || 'false') == 'true' && 'dry-run' || 'live' }}-${{ github.run_id }}
+          path: |
+            data/state/latest_screening_audit.csv
+            data/state/dry_run_screening_audit.csv
+          retention-days: 90
+          if-no-files-found: warn
+
+      - name: Stage 5 — Atomic Virtual Ledger, Universe, Audit CSV & Heartbeat Persistence Commit (Gate 3)
         if: ${{ success() && (github.event.inputs.dry_run || 'false') == 'false' && (github.event.inputs.reset_portfolio == 'true' || steps.market_calendar.outputs.is_trading_day == 'true') }}
         env:
           TARGET_DATE: ${{ github.event.inputs.target_date }}
@@ -296,8 +307,8 @@ jobs:
           git config --local user.name "sirix-quant-bot[bot]"
           git config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          if [ ! -f "data/virtual_portfolio.json" ] && [ ! -f "data/eod_heartbeat.json" ] && [ ! -f "data/cache/active_universe.json" ]; then
-            echo "No ledger, universe, or heartbeat state files present to commit."
+          if [ ! -f "data/virtual_portfolio.json" ] && [ ! -f "data/eod_heartbeat.json" ] && [ ! -f "data/cache/active_universe.json" ] && [ ! -f "data/state/latest_screening_audit.csv" ]; then
+            echo "No ledger, universe, audit CSV, or heartbeat state files present to commit."
             exit 0
           fi
 
@@ -310,6 +321,7 @@ jobs:
             "data/eod_heartbeat.json"
             "data/state/virtual_portfolio.json"
             "data/state/eod_heartbeat.json"
+            "data/state/latest_screening_audit.csv"
           )
 
           for rel_path in "${TRACKED_PATHS[@]}"; do

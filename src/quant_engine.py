@@ -19,6 +19,7 @@ try:
         IndexTier,
         MetaLabeledSignalSchema,
         MultiTenantStateStoreSchema,
+        TickerAuditRecordSchema,
         TripleBarrierPositionSchema,
         VirtualPortfolioLedgerSchema,
     )
@@ -32,6 +33,7 @@ except ImportError:
         IndexTier,
         MetaLabeledSignalSchema,
         MultiTenantStateStoreSchema,
+        TickerAuditRecordSchema,
         TripleBarrierPositionSchema,
         VirtualPortfolioLedgerSchema,
     )
@@ -189,15 +191,115 @@ class PrimaryScreeningEngine:
         self.settings: SystemSettings = settings or get_settings()
         self.last_screen_evaluated_tickers: Set[str] = set()
         self.last_screen_passed_tickers: Set[str] = set()
+        self.last_screen_audit_records: Dict[str, TickerAuditRecordSchema] = {}
+        self.last_all_ranked_signals: List[DirectionalSignalSchema] = []
 
     @staticmethod
-    def _passes_liquidity_gates(
+    def _safe_finite_float(value: object, default: float = 0.0) -> float:
+        try:
+            fval = float(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return default
+        if math.isnan(fval) or math.isinf(fval):
+            return default
+        return fval
+
+    @classmethod
+    def _extract_audit_metrics(
+        cls,
+        row: Optional[pd.Series],
+        raw_df: Optional[pd.DataFrame],
+        as_of_ts: pd.Timestamp,
+    ) -> Dict[str, float]:
+        close_price = 0.0
+        volume = 0.0
+        adv_30d = 0.0
+        atr_14 = 0.0
+        vol_adj_momentum = 0.0
+        volume_zscore = 0.0
+        norm_relative_strength = 0.0
+
+        if row is not None:
+            close_price = max(0.0, cls._safe_finite_float(row.get("Close"), 0.0))
+            volume = max(0.0, cls._safe_finite_float(row.get("Volume"), 0.0))
+            adv_30d = max(0.0, cls._safe_finite_float(row.get("ADV_30"), 0.0))
+            atr_14 = max(0.0, cls._safe_finite_float(row.get("ATR_14"), 0.0))
+            vol_adj_momentum = cls._safe_finite_float(row.get("M_vol_adj"), 0.0)
+            volume_zscore = cls._safe_finite_float(row.get("V_zscore"), 0.0)
+            norm_relative_strength = cls._safe_finite_float(row.get("RS_norm"), 0.0)
+        elif raw_df is not None and not raw_df.empty:
+            norm_df = FeatureEngineer._normalize_ohlcv_columns(raw_df)
+            norm_df = norm_df.loc[norm_df.index <= as_of_ts].sort_index(ascending=True)
+            if not norm_df.empty:
+                latest_bar = norm_df.iloc[-1]
+                close_price = max(0.0, cls._safe_finite_float(latest_bar.get("Close"), 0.0))
+                volume = max(0.0, cls._safe_finite_float(latest_bar.get("Volume"), 0.0))
+                if "Volume" in norm_df.columns:
+                    vol_series = norm_df["Volume"].astype(np.float64).tail(30)
+                    if len(vol_series) > 0:
+                        adv_30d = max(0.0, cls._safe_finite_float(vol_series.mean(), 0.0))
+                if len(norm_df) >= 14:
+                    atr_series = FeatureEngineer.compute_atr_14(norm_df, period=14)
+                    if not atr_series.empty:
+                        atr_14 = max(0.0, cls._safe_finite_float(atr_series.iloc[-1], 0.0))
+
+        daily_dollar_volume = round(close_price * volume, 2)
+        atr_pct = round((atr_14 / close_price) * 100.0, 4) if close_price > 0.0 else 0.0
+
+        return {
+            "close_price": round(close_price, 4),
+            "adv_30d": round(adv_30d, 2),
+            "daily_dollar_volume": daily_dollar_volume,
+            "atr_14": round(atr_14, 4),
+            "atr_pct": atr_pct,
+            "vol_adj_momentum": round(vol_adj_momentum, 4),
+            "volume_zscore": round(volume_zscore, 4),
+            "norm_relative_strength": round(norm_relative_strength, 4),
+        }
+
+    @staticmethod
+    def _build_audit_record(
+        *,
+        as_of_date: date,
+        ticker: str,
+        index_id: str,
+        data_provider: str,
+        metrics: Dict[str, float],
+        primary_score: float,
+        decision_status: str,
+        rejection_reason: str = "",
+    ) -> TickerAuditRecordSchema:
+        return TickerAuditRecordSchema(
+            as_of_date=as_of_date,
+            ticker=ticker,
+            index_id=index_id,
+            data_provider=data_provider,
+            close_price=metrics["close_price"],
+            adv_30d=metrics["adv_30d"],
+            daily_dollar_volume=metrics["daily_dollar_volume"],
+            atr_14=metrics["atr_14"],
+            atr_pct=metrics["atr_pct"],
+            vol_adj_momentum=metrics["vol_adj_momentum"],
+            volume_zscore=metrics["volume_zscore"],
+            norm_relative_strength=metrics["norm_relative_strength"],
+            primary_score=round(float(np.clip(primary_score, 0.0, 100.0)), 4),
+            historical_win_rate=None,
+            historical_ev_r=None,
+            meta_conviction_scalar=None,
+            proposed_stop_loss=None,
+            proposed_take_profit=None,
+            decision_status=decision_status,
+            rejection_reason=rejection_reason,
+        )
+
+    @staticmethod
+    def _evaluate_liquidity_gate_detail(
         row: pd.Series,
         index_cfg: IndexConfigSchema,
         relative_spread: float = 0.0,
-    ) -> bool:
+    ) -> Tuple[bool, str]:
         """
-        Step 1 — Simons Liquidity & Slippage Gates:
+        Step 1 — Simons Liquidity & Slippage Gates with diagnostic rationale:
         - close_price >= index_cfg.min_price
         - adv_30d >= index_cfg.min_adv_30d
         - relative_spread <= index_cfg.max_relative_spread
@@ -222,29 +324,67 @@ class PrimaryScreeningEngine:
             "RS_60_ratio",
             "RS_norm",
         )
-        for field in required_fields:
-            if field not in row or pd.isna(row[field]) or np.isinf(float(row[field])):
-                return False
+        missing_fields = [
+            field
+            for field in required_fields
+            if field not in row or pd.isna(row[field]) or np.isinf(float(row[field]))
+        ]
+        if missing_fields:
+            preview = ", ".join(missing_fields[:5])
+            return False, f"Missing or non-finite required indicator fields: {preview}"
 
         close_price = float(row["Close"])
         adv_30d = float(row["ADV_30"])
         atr_14 = float(row["ATR_14"])
 
         if close_price < index_cfg.min_price:
-            return False
+            return (
+                False,
+                f"Close price ${close_price:.2f} < min_price ${index_cfg.min_price:.2f}",
+            )
         if adv_30d < float(index_cfg.min_adv_30d):
-            return False
+            return (
+                False,
+                f"ADV_30 {adv_30d:,.0f} < min_adv_30d {index_cfg.min_adv_30d:,}",
+            )
         if relative_spread > index_cfg.max_relative_spread:
-            return False
+            return (
+                False,
+                f"Relative spread {relative_spread:.4%} > max_relative_spread {index_cfg.max_relative_spread:.4%}",
+            )
         if atr_14 <= 0.0:
-            return False
+            return False, "ATR_14 must be strictly positive (<= 0.0)"
 
-        return True
+        return True, ""
+
+    @classmethod
+    def _passes_liquidity_gates(
+        cls,
+        row: pd.Series,
+        index_cfg: IndexConfigSchema,
+        relative_spread: float = 0.0,
+    ) -> bool:
+        """
+        Step 1 — Simons Liquidity & Slippage Gates:
+        - close_price >= index_cfg.min_price
+        - adv_30d >= index_cfg.min_adv_30d
+        - relative_spread <= index_cfg.max_relative_spread
+        - atr_14 > 0 and no NaN in required features
+        """
+        passed, _ = cls._evaluate_liquidity_gate_detail(
+            row=row,
+            index_cfg=index_cfg,
+            relative_spread=relative_spread,
+        )
+        return passed
 
     @staticmethod
-    def _passes_index_pipeline(row: pd.Series, index_cfg: IndexConfigSchema) -> bool:
+    def _evaluate_index_pipeline_detail(
+        row: pd.Series,
+        index_cfg: IndexConfigSchema,
+    ) -> Tuple[bool, str]:
         """
-        Step 2 — Tailored Index Pipeline Rules:
+        Step 2 — Tailored Index Pipeline Rules with diagnostic rationale:
         - SMALL_CAP: Close > SMA_200 and Close > SMA_50, Close >= HIGH_20_PREV,
                      Volume >= volume_surge_multiplier * VOL_SMA_20, RS_60_ratio > 1.05.
         - MID_CAP: Close > SMA_200 and SMA_20 > SMA_50,
@@ -267,7 +407,7 @@ class PrimaryScreeningEngine:
             m_vol_adj = float(row["M_vol_adj"])
             rs_60_ratio = float(row["RS_60_ratio"])
         except (KeyError, TypeError, ValueError):
-            return False
+            return False, "Missing required OHLCV or technical indicator values"
 
         if any(
             np.isnan(val)
@@ -286,35 +426,80 @@ class PrimaryScreeningEngine:
                 rs_60_ratio,
             )
         ):
-            return False
+            return False, "NaN technical indicator detected in index pipeline"
 
         vol_threshold = index_cfg.volume_surge_multiplier * vol_sma_20
+        failures: List[str] = []
 
         if index_cfg.tier == IndexTier.SMALL_CAP:
-            trend_ok = (close_p > sma_200) and (close_p > sma_50)
-            trigger_ok = (close_p >= high_20_prev) and (vol >= vol_threshold)
-            rs_ok = rs_60_ratio > 1.05
-            return bool(trend_ok and trigger_ok and rs_ok)
+            if not (close_p > sma_200):
+                failures.append(f"Close ${close_p:.2f} <= SMA_200 ${sma_200:.2f}")
+            if not (close_p > sma_50):
+                failures.append(f"Close ${close_p:.2f} <= SMA_50 ${sma_50:.2f}")
+            if not (close_p >= high_20_prev):
+                failures.append(f"Close ${close_p:.2f} < HIGH_20_PREV ${high_20_prev:.2f}")
+            if not (vol >= vol_threshold):
+                failures.append(
+                    f"Volume {vol:,.0f} < {index_cfg.volume_surge_multiplier:.2f}x VOL_SMA_20 ({vol_threshold:,.0f})"
+                )
+            if not (rs_60_ratio > 1.05):
+                failures.append(f"RS_60_ratio {rs_60_ratio:.3f} <= 1.05")
+            if failures:
+                return False, f"Failed SMALL_CAP regime: {'; '.join(failures)}"
+            return True, ""
 
         if index_cfg.tier == IndexTier.MID_CAP:
-            trend_ok = (close_p > sma_200) and (sma_20 > sma_50)
+            if not (close_p > sma_200):
+                failures.append(f"Close ${close_p:.2f} <= SMA_200 ${sma_200:.2f}")
+            if not (sma_20 > sma_50):
+                failures.append(f"SMA_20 ${sma_20:.2f} <= SMA_50 ${sma_50:.2f}")
             breakout_cond = close_p >= high_15_prev
             pullback_cond = (
                 (low_p <= sma_20 * 1.015)
                 and (close_p > sma_20)
                 and (close_p > open_p)
             )
-            trigger_ok = (breakout_cond or pullback_cond) and (vol >= vol_threshold)
-            return bool(trend_ok and trigger_ok)
+            if not (breakout_cond or pullback_cond):
+                failures.append(
+                    f"No 15d breakout (Close ${close_p:.2f} < ${high_15_prev:.2f}) or SMA_20 pullback bounce"
+                )
+            if not (vol >= vol_threshold):
+                failures.append(
+                    f"Volume {vol:,.0f} < {index_cfg.volume_surge_multiplier:.2f}x VOL_SMA_20 ({vol_threshold:,.0f})"
+                )
+            if failures:
+                return False, f"Failed MID_CAP regime: {'; '.join(failures)}"
+            return True, ""
 
         # IndexTier.LARGE_CAP
-        trend_ok = close_p > sma_200
-        trigger_ok = (
-            (close_p > sma_20)
-            and (m_vol_adj > 0.5)
-            and (vol >= vol_threshold)
-        )
-        return bool(trend_ok and trigger_ok)
+        if not (close_p > sma_200):
+            failures.append(f"Close ${close_p:.2f} <= SMA_200 ${sma_200:.2f}")
+        if not (close_p > sma_20):
+            failures.append(f"Close ${close_p:.2f} <= SMA_20 ${sma_20:.2f}")
+        if not (m_vol_adj > 0.5):
+            failures.append(f"M_vol_adj {m_vol_adj:.3f} <= 0.50")
+        if not (vol >= vol_threshold):
+            failures.append(
+                f"Volume {vol:,.0f} < {index_cfg.volume_surge_multiplier:.2f}x VOL_SMA_20 ({vol_threshold:,.0f})"
+            )
+        if failures:
+            return False, f"Failed LARGE_CAP regime: {'; '.join(failures)}"
+        return True, ""
+
+    @classmethod
+    def _passes_index_pipeline(cls, row: pd.Series, index_cfg: IndexConfigSchema) -> bool:
+        """
+        Step 2 — Tailored Index Pipeline Rules:
+        - SMALL_CAP: Close > SMA_200 and Close > SMA_50, Close >= HIGH_20_PREV,
+                     Volume >= volume_surge_multiplier * VOL_SMA_20, RS_60_ratio > 1.05.
+        - MID_CAP: Close > SMA_200 and SMA_20 > SMA_50,
+                   (Close >= HIGH_15_PREV OR (Low <= SMA_20 * 1.015 and Close > SMA_20 and Close > Open)),
+                   Volume >= volume_surge_multiplier * VOL_SMA_20.
+        - LARGE_CAP: Close > SMA_200, Close > SMA_20, M_vol_adj > 0.5,
+                     Volume >= volume_surge_multiplier * VOL_SMA_20.
+        """
+        passed, _ = cls._evaluate_index_pipeline_detail(row=row, index_cfg=index_cfg)
+        return passed
 
     @staticmethod
     def _winsorize_and_zscore(values: np.ndarray) -> np.ndarray:
@@ -355,6 +540,7 @@ class PrimaryScreeningEngine:
         computes weighted composite Z_comp, maps to [0.0, 100.0] via standard normal CDF,
         and returns the top_n validated DirectionalSignalSchema instances sorted descending.
         """
+        self.last_all_ranked_signals = []
         if not candidate_rows:
             return []
 
@@ -396,6 +582,7 @@ class PrimaryScreeningEngine:
             )
 
         signals.sort(key=lambda s: (s.primary_score, s.vol_adj_momentum), reverse=True)
+        self.last_all_ranked_signals = list(signals)
         return signals[:limit_n]
 
     def screen_index_universe(
@@ -407,69 +594,258 @@ class PrimaryScreeningEngine:
         spread_map: Optional[Dict[str, float]] = None,
         excluded_tickers: Optional[Set[str]] = None,
         top_n: Optional[int] = None,
+        data_provider: str = "unknown",
+        audit_records: Optional[Dict[str, TickerAuditRecordSchema]] = None,
     ) -> List[DirectionalSignalSchema]:
         """
         Evaluates all constituent OHLCV DataFrames for an index strictly up to `as_of_date`,
         filtering through Liquidity Gates and Tailored Index Pipeline Rules, then scoring and ranking.
+        Populates `self.last_screen_audit_records` (and optional `audit_records`) with a
+        `TickerAuditRecordSchema` for every universe ticker inspected.
         """
         self.last_screen_evaluated_tickers = set()
         self.last_screen_passed_tickers = set()
-
-        if benchmark_df is None or benchmark_df.empty:
-            return []
+        self.last_screen_audit_records = {}
+        self.last_all_ranked_signals = []
 
         excluded = {t.strip().upper() for t in (excluded_tickers or set())}
         spreads = spread_map or {}
         as_of_ts = pd.Timestamp(as_of_date)
+        provider_label = data_provider.strip() or "unknown"
 
-        bench_truncated = benchmark_df.loc[benchmark_df.index <= as_of_ts]
-        if len(bench_truncated) < self.MIN_REQUIRED_BARS:
+        def _record(rec: TickerAuditRecordSchema) -> None:
+            self.last_screen_audit_records[rec.ticker] = rec
+            if audit_records is not None:
+                audit_records[rec.ticker] = rec
+
+        bench_truncated = (
+            benchmark_df.loc[benchmark_df.index <= as_of_ts]
+            if benchmark_df is not None and not benchmark_df.empty
+            else pd.DataFrame()
+        )
+        if bench_truncated.empty or len(bench_truncated) < self.MIN_REQUIRED_BARS:
+            bench_reason = (
+                f"Benchmark {index_cfg.benchmark_ticker} unavailable or insufficient history "
+                f"({len(bench_truncated)} < {self.MIN_REQUIRED_BARS} bars)"
+            )
+            for raw_ticker, asset_df in ohlcv_map.items():
+                ticker = raw_ticker.strip().upper()
+                metrics = self._extract_audit_metrics(None, asset_df, as_of_ts)
+                status = (
+                    "REJECTED_ALREADY_HELD"
+                    if ticker in excluded
+                    else "REJECTED_LIQUIDITY_GATE"
+                )
+                reason = (
+                    "Ticker already held across active portfolio positions"
+                    if ticker in excluded
+                    else bench_reason
+                )
+                _record(
+                    self._build_audit_record(
+                        as_of_date=as_of_date,
+                        ticker=ticker,
+                        index_id=index_cfg.index_id,
+                        data_provider=provider_label,
+                        metrics=metrics,
+                        primary_score=0.0,
+                        decision_status=status,
+                        rejection_reason=reason,
+                    )
+                )
             return []
 
         evaluated_tickers: Set[str] = set()
         passing_rows: Dict[str, pd.Series] = {}
+        passing_metrics: Dict[str, Dict[str, float]] = {}
 
         for raw_ticker, asset_df in ohlcv_map.items():
             ticker = raw_ticker.strip().upper()
-            if ticker in excluded or asset_df is None or asset_df.empty:
+            if ticker in excluded:
+                metrics = self._extract_audit_metrics(None, asset_df, as_of_ts)
+                _record(
+                    self._build_audit_record(
+                        as_of_date=as_of_date,
+                        ticker=ticker,
+                        index_id=index_cfg.index_id,
+                        data_provider=provider_label,
+                        metrics=metrics,
+                        primary_score=0.0,
+                        decision_status="REJECTED_ALREADY_HELD",
+                        rejection_reason="Ticker already held across active portfolio positions",
+                    )
+                )
+                continue
+
+            if asset_df is None or asset_df.empty:
+                metrics = self._extract_audit_metrics(None, None, as_of_ts)
+                _record(
+                    self._build_audit_record(
+                        as_of_date=as_of_date,
+                        ticker=ticker,
+                        index_id=index_cfg.index_id,
+                        data_provider=provider_label,
+                        metrics=metrics,
+                        primary_score=0.0,
+                        decision_status="REJECTED_LIQUIDITY_GATE",
+                        rejection_reason="No OHLCV market data available",
+                    )
+                )
                 continue
 
             evaluated_tickers.add(ticker)
 
             truncated = asset_df.loc[asset_df.index <= as_of_ts]
             if len(truncated) < self.MIN_REQUIRED_BARS:
+                metrics = self._extract_audit_metrics(None, truncated, as_of_ts)
+                _record(
+                    self._build_audit_record(
+                        as_of_date=as_of_date,
+                        ticker=ticker,
+                        index_id=index_cfg.index_id,
+                        data_provider=provider_label,
+                        metrics=metrics,
+                        primary_score=0.0,
+                        decision_status="REJECTED_LIQUIDITY_GATE",
+                        rejection_reason=(
+                            f"Insufficient OHLCV history ({len(truncated)} bars < "
+                            f"{self.MIN_REQUIRED_BARS} required)"
+                        ),
+                    )
+                )
                 continue
 
             latest_bar_ts = truncated.index[-1]
             if latest_bar_ts != as_of_ts:
+                metrics = self._extract_audit_metrics(None, truncated, as_of_ts)
+                _record(
+                    self._build_audit_record(
+                        as_of_date=as_of_date,
+                        ticker=ticker,
+                        index_id=index_cfg.index_id,
+                        data_provider=provider_label,
+                        metrics=metrics,
+                        primary_score=0.0,
+                        decision_status="REJECTED_LIQUIDITY_GATE",
+                        rejection_reason=(
+                            f"Stale settlement bar (latest={latest_bar_ts.date().isoformat()}, "
+                            f"expected={as_of_date.isoformat()})"
+                        ),
+                    )
+                )
                 continue
 
             ind_df = FeatureEngineer.compute_indicators(truncated, bench_truncated)
             if ind_df.empty or as_of_ts not in ind_df.index:
+                metrics = self._extract_audit_metrics(None, truncated, as_of_ts)
+                _record(
+                    self._build_audit_record(
+                        as_of_date=as_of_date,
+                        ticker=ticker,
+                        index_id=index_cfg.index_id,
+                        data_provider=provider_label,
+                        metrics=metrics,
+                        primary_score=0.0,
+                        decision_status="REJECTED_LIQUIDITY_GATE",
+                        rejection_reason=f"Indicator computation missing bar for {as_of_date.isoformat()}",
+                    )
+                )
                 continue
 
             row = ind_df.loc[as_of_ts]
             if isinstance(row, pd.DataFrame):
                 row = row.iloc[-1]
 
+            metrics = self._extract_audit_metrics(row, truncated, as_of_ts)
             rel_spread = float(spreads.get(ticker, 0.0))
-            if not self._passes_liquidity_gates(row, index_cfg, relative_spread=rel_spread):
+
+            liq_ok, liq_reason = self._evaluate_liquidity_gate_detail(
+                row=row,
+                index_cfg=index_cfg,
+                relative_spread=rel_spread,
+            )
+            if not liq_ok:
+                _record(
+                    self._build_audit_record(
+                        as_of_date=as_of_date,
+                        ticker=ticker,
+                        index_id=index_cfg.index_id,
+                        data_provider=provider_label,
+                        metrics=metrics,
+                        primary_score=0.0,
+                        decision_status="REJECTED_LIQUIDITY_GATE",
+                        rejection_reason=liq_reason,
+                    )
+                )
                 continue
 
-            if not self._passes_index_pipeline(row, index_cfg):
+            pipe_ok, pipe_reason = self._evaluate_index_pipeline_detail(
+                row=row,
+                index_cfg=index_cfg,
+            )
+            if not pipe_ok:
+                _record(
+                    self._build_audit_record(
+                        as_of_date=as_of_date,
+                        ticker=ticker,
+                        index_id=index_cfg.index_id,
+                        data_provider=provider_label,
+                        metrics=metrics,
+                        primary_score=0.0,
+                        decision_status="REJECTED_PRIMARY_SCORE",
+                        rejection_reason=pipe_reason,
+                    )
+                )
                 continue
 
             passing_rows[ticker] = row
+            passing_metrics[ticker] = metrics
 
         self.last_screen_evaluated_tickers = evaluated_tickers
         self.last_screen_passed_tickers = set(passing_rows.keys())
 
-        return self.score_and_rank_candidates(
+        limit_n = top_n if top_n is not None else self.settings.top_n_candidates_per_index
+        shortlisted = self.score_and_rank_candidates(
             candidate_rows=passing_rows,
             index_cfg=index_cfg,
             as_of_date=as_of_date,
-            top_n=top_n,
+            top_n=limit_n,
         )
+        shortlisted_set = {sig.ticker for sig in shortlisted}
+
+        for rank_idx, ranked_sig in enumerate(self.last_all_ranked_signals, start=1):
+            t_metrics = passing_metrics[ranked_sig.ticker]
+            if ranked_sig.ticker in shortlisted_set:
+                _record(
+                    self._build_audit_record(
+                        as_of_date=as_of_date,
+                        ticker=ranked_sig.ticker,
+                        index_id=index_cfg.index_id,
+                        data_provider=provider_label,
+                        metrics=t_metrics,
+                        primary_score=ranked_sig.primary_score,
+                        decision_status="PASSED_PRIMARY_SCREEN",
+                        rejection_reason="",
+                    )
+                )
+            else:
+                _record(
+                    self._build_audit_record(
+                        as_of_date=as_of_date,
+                        ticker=ranked_sig.ticker,
+                        index_id=index_cfg.index_id,
+                        data_provider=provider_label,
+                        metrics=t_metrics,
+                        primary_score=ranked_sig.primary_score,
+                        decision_status="REJECTED_PRIMARY_SCORE",
+                        rejection_reason=(
+                            f"Ranked #{rank_idx} outside top_{limit_n} primary score cutoff "
+                            f"(score={ranked_sig.primary_score:.2f})"
+                        ),
+                    )
+                )
+
+        return shortlisted
 
 
 # =============================================================================
@@ -491,12 +867,96 @@ class MetaLabelingBacktestEngine:
     def __init__(self, settings: Optional[SystemSettings] = None) -> None:
         self.settings: SystemSettings = settings or get_settings()
 
+    @classmethod
+    def update_audit_record_with_meta_signal(
+        cls,
+        existing_record: Optional[TickerAuditRecordSchema],
+        meta_signal: MetaLabeledSignalSchema,
+        data_provider: str = "unknown",
+        historical_trade_count: Optional[int] = None,
+    ) -> TickerAuditRecordSchema:
+        """
+        Enriches an existing screening `TickerAuditRecordSchema` (or constructs one
+        from `meta_signal.primary_signal`) with 500-day Meta-Labeling backtest
+        telemetry and approval/rejection status.
+        """
+        prim = meta_signal.primary_signal
+        if meta_signal.is_approved:
+            decision_status = "APPROVED_PENDING_ALLOCATION"
+            rejection_reason = ""
+        else:
+            decision_status = "REJECTED_NEGATIVE_EV"
+            if (
+                historical_trade_count is not None
+                and historical_trade_count < cls.MIN_HISTORICAL_TRADES
+            ):
+                rejection_reason = (
+                    f"Insufficient 500d historical breakout trades "
+                    f"({historical_trade_count} < {cls.MIN_HISTORICAL_TRADES} required)"
+                )
+            elif meta_signal.historical_ev_r_multiple <= 0.0:
+                rejection_reason = (
+                    f"Non-positive 500d Triple-Barrier EV "
+                    f"({meta_signal.historical_ev_r_multiple:.4f}R <= 0.0R, "
+                    f"win_rate={meta_signal.historical_win_rate:.2%})"
+                )
+            else:
+                rejection_reason = (
+                    f"Historical win rate {meta_signal.historical_win_rate:.2%} < "
+                    f"{cls.MIN_WIN_RATE_THRESHOLD:.0%} minimum threshold "
+                    f"(EV={meta_signal.historical_ev_r_multiple:.4f}R)"
+                )
+
+        if existing_record is not None:
+            return existing_record.model_copy(
+                update={
+                    "primary_score": prim.primary_score,
+                    "historical_win_rate": meta_signal.historical_win_rate,
+                    "historical_ev_r": meta_signal.historical_ev_r_multiple,
+                    "meta_conviction_scalar": meta_signal.meta_conviction_scalar,
+                    "proposed_stop_loss": meta_signal.initial_stop_price,
+                    "proposed_take_profit": meta_signal.take_profit_price,
+                    "decision_status": decision_status,
+                    "rejection_reason": rejection_reason,
+                }
+            )
+
+        atr_pct = (
+            round((prim.atr_14 / prim.close_price) * 100.0, 4)
+            if prim.close_price > 0.0
+            else 0.0
+        )
+        return TickerAuditRecordSchema(
+            as_of_date=prim.as_of_date,
+            ticker=prim.ticker,
+            index_id=prim.index_id,
+            data_provider=data_provider.strip() or "unknown",
+            close_price=prim.close_price,
+            adv_30d=prim.adv_30d,
+            daily_dollar_volume=round(prim.close_price * prim.adv_30d, 2),
+            atr_14=prim.atr_14,
+            atr_pct=atr_pct,
+            vol_adj_momentum=prim.vol_adj_momentum,
+            volume_zscore=prim.volume_zscore,
+            norm_relative_strength=prim.norm_relative_strength,
+            primary_score=prim.primary_score,
+            historical_win_rate=meta_signal.historical_win_rate,
+            historical_ev_r=meta_signal.historical_ev_r_multiple,
+            meta_conviction_scalar=meta_signal.meta_conviction_scalar,
+            proposed_stop_loss=meta_signal.initial_stop_price,
+            proposed_take_profit=meta_signal.take_profit_price,
+            decision_status=decision_status,
+            rejection_reason=rejection_reason,
+        )
+
     def evaluate_candidate(
         self,
         signal: DirectionalSignalSchema,
         asset_df: pd.DataFrame,
         benchmark_df: pd.DataFrame,
         index_cfg: IndexConfigSchema,
+        audit_records: Optional[Dict[str, TickerAuditRecordSchema]] = None,
+        data_provider: str = "unknown",
     ) -> MetaLabeledSignalSchema:
         """
         Executes a 500-day walk-forward Triple-Barrier simulation on `asset_df` strictly
@@ -545,7 +1005,7 @@ class MetaLabelingBacktestEngine:
         )
         lookback_used = int(np.clip(len(ind_df), 250, max(250, max_lookback)))
 
-        return MetaLabeledSignalSchema(
+        meta_signal = MetaLabeledSignalSchema(
             primary_signal=signal,
             backtest_lookback_days=lookback_used,
             historical_win_rate=historical_win_rate,
@@ -556,6 +1016,16 @@ class MetaLabelingBacktestEngine:
             take_profit_price=take_profit_price,
             max_holding_bars=index_cfg.max_holding_bars,
         )
+
+        if audit_records is not None:
+            audit_records[signal.ticker] = self.update_audit_record_with_meta_signal(
+                existing_record=audit_records.get(signal.ticker),
+                meta_signal=meta_signal,
+                data_provider=data_provider,
+                historical_trade_count=len(r_multiples),
+            )
+
+        return meta_signal
 
     def _simulate_historical_triple_barrier_trades(
         self,
@@ -657,6 +1127,7 @@ class TenantPortfolioReconciler:
 
     def __init__(self, settings: Optional[SystemSettings] = None) -> None:
         self.settings: SystemSettings = settings or get_settings()
+        self.last_allocation_decisions: Dict[str, Tuple[str, str]] = {}
 
     def reconcile_open_positions(
         self,
@@ -797,20 +1268,79 @@ class TenantPortfolioReconciler:
         ledger: VirtualPortfolioLedgerSchema,
         approved_signals: Sequence[MetaLabeledSignalSchema],
         as_of_date: date,
+        audit_records: Optional[Dict[str, TickerAuditRecordSchema]] = None,
+        data_provider: str = "unknown",
     ) -> List[TripleBarrierPositionSchema]:
         """
         Step 2 — Meta-Labeled Entry Sizing & Portfolio Heat Gate:
         Filters approved signals for subscribed indices and unheld tickers,
         ranks by `(meta_conviction_scalar * primary_score)`, sizes shares under
         Volatility-Parity and remaining Portfolio Heat budget, and allocates positions.
+        Updates `audit_records` (when provided) with `EXECUTED_BUY`,
+        `REJECTED_ALREADY_HELD`, or `REJECTED_HEAT_OR_CAPACITY_CAP`.
         """
-        eligible_candidates: List[MetaLabeledSignalSchema] = [
-            sig
-            for sig in approved_signals
-            if sig.is_approved
-            and sig.primary_signal.index_id in ledger.subscribed_indices
-            and sig.primary_signal.ticker not in ledger.open_positions
-        ]
+        self.last_allocation_decisions = {}
+
+        def _record_decision(
+            sig: MetaLabeledSignalSchema,
+            decision_status: str,
+            rejection_reason: str,
+        ) -> None:
+            ticker_key = sig.primary_signal.ticker
+            self.last_allocation_decisions[ticker_key] = (decision_status, rejection_reason)
+            if audit_records is None:
+                return
+            existing = audit_records.get(ticker_key)
+            # Never downgrade an EXECUTED_BUY allocated by another tenant portfolio
+            if (
+                existing is not None
+                and existing.decision_status == "EXECUTED_BUY"
+                and decision_status != "EXECUTED_BUY"
+            ):
+                return
+            base_rec = (
+                existing
+                if existing is not None
+                else MetaLabelingBacktestEngine.update_audit_record_with_meta_signal(
+                    existing_record=None,
+                    meta_signal=sig,
+                    data_provider=data_provider,
+                )
+            )
+            audit_records[ticker_key] = base_rec.model_copy(
+                update={
+                    "historical_win_rate": sig.historical_win_rate,
+                    "historical_ev_r": sig.historical_ev_r_multiple,
+                    "meta_conviction_scalar": sig.meta_conviction_scalar,
+                    "proposed_stop_loss": sig.initial_stop_price,
+                    "proposed_take_profit": sig.take_profit_price,
+                    "decision_status": decision_status,
+                    "rejection_reason": rejection_reason,
+                }
+            )
+
+        eligible_candidates: List[MetaLabeledSignalSchema] = []
+        for sig in approved_signals:
+            if not sig.is_approved:
+                continue
+            if sig.primary_signal.ticker in ledger.open_positions:
+                _record_decision(
+                    sig,
+                    "REJECTED_ALREADY_HELD",
+                    f"Ticker already held in portfolio '{ledger.portfolio_name}'",
+                )
+                continue
+            if sig.primary_signal.index_id not in ledger.subscribed_indices:
+                _record_decision(
+                    sig,
+                    "REJECTED_HEAT_OR_CAPACITY_CAP",
+                    (
+                        f"Index '{sig.primary_signal.index_id}' not subscribed by "
+                        f"portfolio '{ledger.portfolio_name}'"
+                    ),
+                )
+                continue
+            eligible_candidates.append(sig)
 
         eligible_candidates.sort(
             key=lambda s: (
@@ -824,10 +1354,23 @@ class TenantPortfolioReconciler:
 
         for sig in eligible_candidates:
             if len(ledger.open_positions) >= ledger.max_concurrent_positions:
-                break
+                _record_decision(
+                    sig,
+                    "REJECTED_HEAT_OR_CAPACITY_CAP",
+                    (
+                        f"Max concurrent positions reached "
+                        f"({len(ledger.open_positions)}/{ledger.max_concurrent_positions})"
+                    ),
+                )
+                continue
 
             ticker = sig.primary_signal.ticker
             if ticker in ledger.open_positions:
+                _record_decision(
+                    sig,
+                    "REJECTED_ALREADY_HELD",
+                    f"Ticker already held in portfolio '{ledger.portfolio_name}'",
+                )
                 continue
 
             current_open_risk_dollars = sum(
@@ -837,7 +1380,15 @@ class TenantPortfolioReconciler:
             remaining_heat_dollars = max_heat_dollars - current_open_risk_dollars
 
             if remaining_heat_dollars <= 0.0:
-                break
+                _record_decision(
+                    sig,
+                    "REJECTED_HEAT_OR_CAPACITY_CAP",
+                    (
+                        f"Portfolio heat cap exhausted "
+                        f"({ledger.current_portfolio_heat_pct:.2%}/{ledger.max_portfolio_heat_pct:.2%})"
+                    ),
+                )
+                continue
 
             target_risk_dollars = min(
                 ledger.total_equity
@@ -849,6 +1400,11 @@ class TenantPortfolioReconciler:
             entry_price = sig.primary_signal.close_price
             risk_per_share = entry_price - sig.initial_stop_price
             if risk_per_share <= 0.0:
+                _record_decision(
+                    sig,
+                    "REJECTED_HEAT_OR_CAPACITY_CAP",
+                    f"Non-positive per-share stop distance (${risk_per_share:.4f})",
+                )
                 continue
 
             shares = int(math.floor(target_risk_dollars / risk_per_share))
@@ -856,10 +1412,26 @@ class TenantPortfolioReconciler:
             shares = min(shares, max_affordable_shares)
 
             if shares <= 0:
+                _record_decision(
+                    sig,
+                    "REJECTED_HEAT_OR_CAPACITY_CAP",
+                    (
+                        f"Insufficient remaining heat budget or cash for 1 share "
+                        f"(remaining_heat=${remaining_heat_dollars:,.2f}, cash=${ledger.cash_balance:,.2f})"
+                    ),
+                )
                 continue
 
             cost_dollars = round(shares * entry_price, 2)
             if cost_dollars > ledger.cash_balance:
+                _record_decision(
+                    sig,
+                    "REJECTED_HEAT_OR_CAPACITY_CAP",
+                    (
+                        f"Order notional ${cost_dollars:,.2f} exceeds available cash "
+                        f"${ledger.cash_balance:,.2f}"
+                    ),
+                )
                 continue
 
             ledger.cash_balance = round(ledger.cash_balance - cost_dollars, 2)
@@ -884,6 +1456,7 @@ class TenantPortfolioReconciler:
 
             ledger.open_positions[ticker] = new_position
             newly_opened.append(new_position)
+            _record_decision(sig, "EXECUTED_BUY", "")
 
         VirtualPortfolioLedgerSchema.model_validate(ledger.model_dump())
         return newly_opened

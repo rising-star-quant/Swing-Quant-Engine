@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
+import csv
 from datetime import date, datetime, timezone
 import json
 import logging
@@ -34,6 +35,7 @@ try:
         IndexConfigSchema,
         JWTTokenPayload,
         MultiTenantStateStoreSchema,
+        TickerAuditRecordSchema,
         VirtualPortfolioLedgerSchema,
     )
     from src.security import MultiTenantSecurityService
@@ -44,6 +46,7 @@ except ImportError:
         IndexConfigSchema,
         JWTTokenPayload,
         MultiTenantStateStoreSchema,
+        TickerAuditRecordSchema,
         VirtualPortfolioLedgerSchema,
     )
     from security import MultiTenantSecurityService  # type: ignore[no-redef]
@@ -696,6 +699,118 @@ class JsonPortfolioStateRepository(PortfolioStateRepository):
     def save_state_atomically(self, state: MultiTenantStateStoreSchema) -> None:
         """Alias for `save_state`."""
         self.save_state(state)
+
+    def save_screening_audit_csv(
+        self,
+        records: Sequence[TickerAuditRecordSchema],
+        output_path: Path,
+    ) -> Path:
+        """
+        Atomically exports daily ticker screening & decision audit records to CSV
+        sorted by decision priority and descending primary score.
+        """
+        return save_screening_audit_csv(records=records, output_path=output_path)
+
+
+AUDIT_DECISION_STATUS_PRIORITY: Dict[str, int] = {
+    "EXECUTED_BUY": 0,
+    "APPROVED_PENDING_ALLOCATION": 1,
+    "REJECTED_HEAT_OR_CAPACITY_CAP": 2,
+    "REJECTED_NEGATIVE_EV": 3,
+    "REJECTED_PRIMARY_SCORE": 4,
+    "REJECTED_ALREADY_HELD": 5,
+    "REJECTED_LIQUIDITY_GATE": 6,
+}
+
+AUDIT_CSV_FIELDNAMES: tuple[str, ...] = (
+    "as_of_date",
+    "ticker",
+    "index_id",
+    "data_provider",
+    "close_price",
+    "adv_30d",
+    "daily_dollar_volume",
+    "atr_14",
+    "atr_pct",
+    "vol_adj_momentum",
+    "volume_zscore",
+    "norm_relative_strength",
+    "primary_score",
+    "historical_win_rate",
+    "historical_ev_r",
+    "meta_conviction_scalar",
+    "proposed_stop_loss",
+    "proposed_take_profit",
+    "decision_status",
+    "rejection_reason",
+)
+
+
+def save_screening_audit_csv(
+    records: Sequence[TickerAuditRecordSchema],
+    output_path: Path,
+) -> Path:
+    """
+    Atomically writes daily screening & decision audit records to `output_path`
+    using a temp-file + flush + fsync + POSIX `os.replace()` swap.
+    Rows are deterministically sorted by `decision_status` priority (EXECUTED_BUY
+    first) and descending `primary_score`, then ascending `ticker`.
+    """
+    target_path = Path(output_path)
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+
+    sorted_records = sorted(
+        records,
+        key=lambda rec: (
+            AUDIT_DECISION_STATUS_PRIORITY.get(rec.decision_status, 99),
+            -float(rec.primary_score),
+            rec.ticker,
+        ),
+    )
+
+    tmp_file_path: Optional[Path] = None
+    try:
+        with NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            dir=str(target_path.parent),
+            prefix=f".{target_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_file:
+            tmp_file_path = Path(tmp_file.name)
+            writer = csv.DictWriter(
+                tmp_file,
+                fieldnames=list(AUDIT_CSV_FIELDNAMES),
+                extrasaction="ignore",
+                lineterminator="\n",
+            )
+            writer.writeheader()
+            for rec in sorted_records:
+                row_dict = rec.model_dump(mode="json")
+                writer.writerow(
+                    {
+                        col: ("" if row_dict.get(col) is None else row_dict.get(col))
+                        for col in AUDIT_CSV_FIELDNAMES
+                    }
+                )
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+
+        os.replace(tmp_file_path, target_path)
+        return target_path
+    except Exception as exc:
+        if tmp_file_path is not None and tmp_file_path.exists():
+            try:
+                tmp_file_path.unlink()
+            except OSError as cleanup_err:
+                logger.debug(
+                    f"Temporary audit CSV cleanup warning for {tmp_file_path}: {cleanup_err}"
+                )
+        raise StorageError(
+            f"Atomic screening audit CSV write failed for '{target_path}': {exc}"
+        ) from exc
 
 
 # =============================================================================

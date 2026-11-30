@@ -400,6 +400,134 @@ class MetaLabeledSignalSchema(BaseModel):
         return self
 
 
+class TickerAuditRecordSchema(BaseModel):
+    """
+    Immutable daily screening & decision audit record emitted for every universe
+    ticker evaluated during Stage 4 (QUANT_EVALUATION). Exported atomically to
+    `data/state/latest_screening_audit.csv` (or `dry_run_screening_audit.csv`).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    as_of_date: date = Field(
+        ...,
+        description="Strict Point-in-Time EOD settlement date.",
+    )
+    ticker: str = Field(
+        ...,
+        min_length=1,
+        max_length=12,
+        description="Normalized equity ticker symbol.",
+    )
+    index_id: str = Field(
+        ...,
+        min_length=2,
+        max_length=30,
+        description="Originating index registry identifier (e.g., 'RUT_2000', 'SP_400').",
+    )
+    data_provider: str = Field(
+        ...,
+        min_length=1,
+        max_length=50,
+        description="Active market data provider used during ingestion/evaluation.",
+    )
+    close_price: float = Field(
+        ...,
+        ge=0.0,
+        description="Closing price on as_of_date (0.0 if unavailable).",
+    )
+    adv_30d: float = Field(
+        ...,
+        ge=0.0,
+        description="30-day Average Daily Volume in shares (0.0 if unavailable).",
+    )
+    daily_dollar_volume: float = Field(
+        ...,
+        ge=0.0,
+        description="Settlement session dollar volume (close_price * volume).",
+    )
+    atr_14: float = Field(
+        ...,
+        ge=0.0,
+        description="Wilder's 14-period Average True Range in price units.",
+    )
+    atr_pct: float = Field(
+        ...,
+        ge=0.0,
+        description="Normalized ATR as percentage of close price: (atr_14 / close_price) * 100.",
+    )
+    vol_adj_momentum: float = Field(
+        ...,
+        description="Stationary volatility-adjusted 20-day momentum.",
+    )
+    volume_zscore: float = Field(
+        ...,
+        description="20-day standardized volume surge Z-score.",
+    )
+    norm_relative_strength: float = Field(
+        ...,
+        description="Normalized 60-day excess return over benchmark divided by tracking error.",
+    )
+    primary_score: float = Field(
+        ...,
+        ge=0.0,
+        le=100.0,
+        description="Cross-sectional weighted composite primary score in [0.0, 100.0].",
+    )
+    historical_win_rate: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Empirical 500-day Triple-Barrier win rate (None if not backtested).",
+    )
+    historical_ev_r: Optional[float] = Field(
+        default=None,
+        description="Empirical 500-day Expected Value in R-multiples (None if not backtested).",
+    )
+    meta_conviction_scalar: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=1.25,
+        description="Meta-Labeling sizing conviction multiplier phi_meta in [0.0, 1.25].",
+    )
+    proposed_stop_loss: Optional[float] = Field(
+        default=None,
+        gt=0.0,
+        description="Proposed initial lower stop-loss barrier price (None if not backtested).",
+    )
+    proposed_take_profit: Optional[float] = Field(
+        default=None,
+        gt=0.0,
+        description="Proposed upper take-profit barrier price (None if not backtested).",
+    )
+    decision_status: str = Field(
+        ...,
+        min_length=1,
+        max_length=64,
+        description=(
+            "Final decision classification (e.g., EXECUTED_BUY, REJECTED_ALREADY_HELD, "
+            "REJECTED_LIQUIDITY_GATE, REJECTED_PRIMARY_SCORE, REJECTED_NEGATIVE_EV, "
+            "REJECTED_HEAT_OR_CAPACITY_CAP)."
+        ),
+    )
+    rejection_reason: str = Field(
+        default="",
+        description="Detailed gate rationale explaining rejection (empty string for EXECUTED_BUY).",
+    )
+
+    @field_validator("ticker", "index_id")
+    @classmethod
+    def sanitize_symbol_and_index(cls, value: str) -> str:
+        """Normalizes ticker and index identifiers to uppercase stripped strings."""
+        return value.strip().upper()
+
+    @field_validator("data_provider", "decision_status")
+    @classmethod
+    def strip_labels(cls, value: str) -> str:
+        """Strips leading/trailing whitespace from provider and status labels."""
+        return value.strip()
+
+
 # =============================================================================
 # 4. TENANT-SCOPED TRIPLE-BARRIER POSITION & AUDIT CONTRACTS
 # =============================================================================

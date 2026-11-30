@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import date, timedelta
+import csv
+from datetime import date
 from pathlib import Path
 from typing import Dict
 from uuid import uuid4
@@ -25,6 +26,7 @@ try:
         IndexConfigSchema,
         IndexTier,
         MetaLabeledSignalSchema,
+        TickerAuditRecordSchema,
         TripleBarrierPositionSchema,
         UserIdentitySchema,
         UserRole,
@@ -40,6 +42,7 @@ try:
     from src.storage import (
         CorporateActionSplitDetectedError,
         ParquetMarketDataRepository,
+        save_screening_audit_csv,
     )
 except ImportError:
     from config import SystemSettings  # type: ignore[no-redef]
@@ -56,6 +59,7 @@ except ImportError:
         IndexConfigSchema,
         IndexTier,
         MetaLabeledSignalSchema,
+        TickerAuditRecordSchema,
         TripleBarrierPositionSchema,
         UserIdentitySchema,
         UserRole,
@@ -71,6 +75,7 @@ except ImportError:
     from storage import (  # type: ignore[no-redef]
         CorporateActionSplitDetectedError,
         ParquetMarketDataRepository,
+        save_screening_audit_csv,
     )
 
 
@@ -906,3 +911,241 @@ def test_end_to_end_sandbox_dry_run() -> None:
     """
     harness = SandboxDryRunHarness(seed=42)
     assert harness.run() is True
+
+
+def test_daily_screening_audit_csv_export_captures_executed_and_rejected_candidates(
+    tmp_path: Path,
+    sample_index_config: IndexConfigSchema,
+) -> None:
+    """
+    Verifies end-to-end TickerAuditRecordSchema collection across PrimaryScreeningEngine,
+    MetaLabelingBacktestEngine, and TenantPortfolioReconciler, plus atomic CSV export via
+    save_screening_audit_csv() with strict priority/score sorting and accurate rationale.
+    """
+    as_of = date(2026, 11, 10)
+    benchmark_df = _build_ohlcv_dataframe(
+        num_days=250,
+        end_date=as_of,
+        base_price=100.0,
+        daily_drift=0.0002,
+        base_volume=5_000_000.0,
+    )
+    penny_df = _build_ohlcv_dataframe(
+        num_days=250,
+        end_date=as_of,
+        base_price=1.80,
+        daily_drift=0.001,
+        base_volume=2_000_000.0,
+        trigger_breakout_on_last_bar=True,
+    )
+    no_breakout_df = _build_ohlcv_dataframe(
+        num_days=250,
+        end_date=as_of,
+        base_price=40.0,
+        daily_drift=-0.0005,
+        base_volume=1_500_000.0,
+        trigger_breakout_on_last_bar=False,
+    )
+    held_df = _build_ohlcv_dataframe(
+        num_days=250,
+        end_date=as_of,
+        base_price=60.0,
+        daily_drift=0.002,
+        base_volume=2_000_000.0,
+        trigger_breakout_on_last_bar=True,
+    )
+    leader_buy_df = _build_ohlcv_dataframe(
+        num_days=250,
+        end_date=as_of,
+        base_price=55.0,
+        daily_drift=0.0025,
+        base_volume=2_200_000.0,
+        trigger_breakout_on_last_bar=True,
+    )
+    leader_cap_df = _build_ohlcv_dataframe(
+        num_days=250,
+        end_date=as_of,
+        base_price=52.0,
+        daily_drift=0.0022,
+        base_volume=2_000_000.0,
+        trigger_breakout_on_last_bar=True,
+    )
+    leader_veto_df = _build_ohlcv_dataframe(
+        num_days=250,
+        end_date=as_of,
+        base_price=48.0,
+        daily_drift=0.0020,
+        base_volume=1_900_000.0,
+        trigger_breakout_on_last_bar=True,
+    )
+
+    audit_records: Dict[str, TickerAuditRecordSchema] = {}
+    screening_engine = PrimaryScreeningEngine()
+    shortlisted = screening_engine.screen_index_universe(
+        ohlcv_map={
+            "PENNY": penny_df,
+            "FLAT": no_breakout_df,
+            "HELD": held_df,
+            "BUY_OK": leader_buy_df,
+            "CAP_HIT": leader_cap_df,
+            "EV_VETO": leader_veto_df,
+        },
+        benchmark_df=benchmark_df,
+        index_cfg=sample_index_config,
+        as_of_date=as_of,
+        excluded_tickers={"HELD"},
+        data_provider="alpaca",
+        audit_records=audit_records,
+    )
+
+    assert audit_records["HELD"].decision_status == "REJECTED_ALREADY_HELD"
+    assert audit_records["PENNY"].decision_status == "REJECTED_LIQUIDITY_GATE"
+    assert "min_price" in audit_records["PENNY"].rejection_reason
+    assert audit_records["FLAT"].decision_status == "REJECTED_PRIMARY_SCORE"
+    assert audit_records["FLAT"].rejection_reason != ""
+
+    sig_by_ticker = {sig.ticker: sig for sig in shortlisted}
+    assert {"BUY_OK", "CAP_HIT", "EV_VETO"}.issubset(sig_by_ticker.keys())
+
+    # Simulate Meta-Labeling outcomes: 2 approved (BUY_OK, CAP_HIT) + 1 negative-EV veto (EV_VETO)
+    approved_buy = MetaLabeledSignalSchema(
+        primary_signal=sig_by_ticker["BUY_OK"].model_copy(update={"primary_score": 92.5}),
+        backtest_lookback_days=500,
+        historical_win_rate=0.64,
+        historical_ev_r_multiple=0.95,
+        meta_conviction_scalar=1.10,
+        is_approved=True,
+        initial_stop_price=round(sig_by_ticker["BUY_OK"].close_price - 2.0 * sig_by_ticker["BUY_OK"].atr_14, 4),
+        take_profit_price=round(sig_by_ticker["BUY_OK"].close_price + 4.5 * sig_by_ticker["BUY_OK"].atr_14, 4),
+        max_holding_bars=14,
+    )
+    approved_cap = MetaLabeledSignalSchema(
+        primary_signal=sig_by_ticker["CAP_HIT"].model_copy(update={"primary_score": 81.0}),
+        backtest_lookback_days=500,
+        historical_win_rate=0.58,
+        historical_ev_r_multiple=0.60,
+        meta_conviction_scalar=0.90,
+        is_approved=True,
+        initial_stop_price=round(sig_by_ticker["CAP_HIT"].close_price - 2.0 * sig_by_ticker["CAP_HIT"].atr_14, 4),
+        take_profit_price=round(sig_by_ticker["CAP_HIT"].close_price + 4.5 * sig_by_ticker["CAP_HIT"].atr_14, 4),
+        max_holding_bars=14,
+    )
+    vetoed_ev = MetaLabeledSignalSchema(
+        primary_signal=sig_by_ticker["EV_VETO"],
+        backtest_lookback_days=500,
+        historical_win_rate=0.25,
+        historical_ev_r_multiple=-0.42,
+        meta_conviction_scalar=0.0,
+        is_approved=False,
+        initial_stop_price=round(sig_by_ticker["EV_VETO"].close_price - 2.0 * sig_by_ticker["EV_VETO"].atr_14, 4),
+        take_profit_price=round(sig_by_ticker["EV_VETO"].close_price + 4.5 * sig_by_ticker["EV_VETO"].atr_14, 4),
+        max_holding_bars=14,
+    )
+
+    for meta_sig in (approved_buy, approved_cap, vetoed_ev):
+        audit_records[meta_sig.primary_signal.ticker] = (
+            MetaLabelingBacktestEngine.update_audit_record_with_meta_signal(
+                existing_record=audit_records[meta_sig.primary_signal.ticker],
+                meta_signal=meta_sig,
+                data_provider="alpaca",
+            )
+        )
+
+    assert audit_records["EV_VETO"].decision_status == "REJECTED_NEGATIVE_EV"
+    assert audit_records["EV_VETO"].historical_ev_r == pytest.approx(-0.42)
+
+    # Portfolio with max_concurrent_positions=1 allocates BUY_OK and rejects CAP_HIT at capacity cap
+    ledger = VirtualPortfolioLedgerSchema(
+        portfolio_id=uuid4(),
+        user_id=uuid4(),
+        as_of_date=as_of,
+        cash_balance=100_000.0,
+        total_equity=100_000.0,
+        max_portfolio_heat_pct=0.06,
+        max_concurrent_positions=1,
+        subscribed_indices=["RUT"],
+    )
+    reconciler = TenantPortfolioReconciler()
+    opened = reconciler.allocate_new_signals(
+        ledger=ledger,
+        approved_signals=[approved_buy, approved_cap],
+        as_of_date=as_of,
+        audit_records=audit_records,
+        data_provider="alpaca",
+    )
+
+    assert [p.ticker for p in opened] == ["BUY_OK"]
+    assert audit_records["BUY_OK"].decision_status == "EXECUTED_BUY"
+    assert audit_records["BUY_OK"].rejection_reason == ""
+    assert audit_records["CAP_HIT"].decision_status == "REJECTED_HEAT_OR_CAPACITY_CAP"
+    assert "Max concurrent positions reached" in audit_records["CAP_HIT"].rejection_reason
+
+    # Export atomically to CSV and verify schema, values, sorting, and temp-file cleanup
+    csv_path = tmp_path / "state" / "latest_screening_audit.csv"
+    written_path = save_screening_audit_csv(
+        records=list(audit_records.values()),
+        output_path=csv_path,
+    )
+    assert written_path == csv_path
+    assert csv_path.is_file()
+    assert not list(csv_path.parent.glob("*.tmp"))
+
+    with csv_path.open("r", encoding="utf-8", newline="") as fh:
+        reader = csv.DictReader(fh)
+        rows = list(reader)
+
+    expected_columns = [
+        "as_of_date",
+        "ticker",
+        "index_id",
+        "data_provider",
+        "close_price",
+        "adv_30d",
+        "daily_dollar_volume",
+        "atr_14",
+        "atr_pct",
+        "vol_adj_momentum",
+        "volume_zscore",
+        "norm_relative_strength",
+        "primary_score",
+        "historical_win_rate",
+        "historical_ev_r",
+        "meta_conviction_scalar",
+        "proposed_stop_loss",
+        "proposed_take_profit",
+        "decision_status",
+        "rejection_reason",
+    ]
+    assert reader.fieldnames == expected_columns
+    assert len(rows) == 6
+
+    # Priority sorting: EXECUTED_BUY -> REJECTED_HEAT_OR_CAPACITY_CAP -> REJECTED_NEGATIVE_EV
+    # -> REJECTED_PRIMARY_SCORE -> REJECTED_ALREADY_HELD -> REJECTED_LIQUIDITY_GATE
+    assert [r["ticker"] for r in rows] == [
+        "BUY_OK",
+        "CAP_HIT",
+        "EV_VETO",
+        "FLAT",
+        "HELD",
+        "PENNY",
+    ]
+
+    row_by_ticker = {r["ticker"]: r for r in rows}
+    assert row_by_ticker["BUY_OK"]["decision_status"] == "EXECUTED_BUY"
+    assert row_by_ticker["BUY_OK"]["rejection_reason"] == ""
+    assert float(row_by_ticker["BUY_OK"]["primary_score"]) == pytest.approx(92.5)
+    assert float(row_by_ticker["BUY_OK"]["historical_win_rate"]) == pytest.approx(0.64)
+    assert float(row_by_ticker["BUY_OK"]["historical_ev_r"]) == pytest.approx(0.95)
+    assert float(row_by_ticker["BUY_OK"]["meta_conviction_scalar"]) == pytest.approx(1.10)
+    assert float(row_by_ticker["BUY_OK"]["proposed_stop_loss"]) < float(row_by_ticker["BUY_OK"]["close_price"])
+    assert float(row_by_ticker["BUY_OK"]["proposed_take_profit"]) > float(row_by_ticker["BUY_OK"]["close_price"])
+    assert row_by_ticker["BUY_OK"]["data_provider"] == "alpaca"
+
+    assert row_by_ticker["CAP_HIT"]["decision_status"] == "REJECTED_HEAT_OR_CAPACITY_CAP"
+    assert "Max concurrent positions" in row_by_ticker["CAP_HIT"]["rejection_reason"]
+    assert row_by_ticker["EV_VETO"]["decision_status"] == "REJECTED_NEGATIVE_EV"
+    assert float(row_by_ticker["EV_VETO"]["historical_ev_r"]) == pytest.approx(-0.42)
+    assert row_by_ticker["PENNY"]["decision_status"] == "REJECTED_LIQUIDITY_GATE"
+    assert row_by_ticker["PENNY"]["historical_win_rate"] == ""
+    assert "min_price" in row_by_ticker["PENNY"]["rejection_reason"]
+

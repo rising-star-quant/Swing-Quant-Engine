@@ -57,6 +57,7 @@ try:
         IndexConfigSchema,
         MetaLabeledSignalSchema,
         MultiTenantStateStoreSchema,
+        TickerAuditRecordSchema,
         TripleBarrierPositionSchema,
         VirtualPortfolioLedgerSchema,
     )
@@ -68,6 +69,7 @@ try:
         ParquetMarketDataRepository,
         PortfolioStateRepository,
         StatelessGCSStateReader,
+        save_screening_audit_csv,
     )
     from src.api_exporter import (
         PRIMARY_SIRIX_USER_ID,
@@ -108,6 +110,7 @@ except ImportError:
         IndexConfigSchema,
         MetaLabeledSignalSchema,
         MultiTenantStateStoreSchema,
+        TickerAuditRecordSchema,
         TripleBarrierPositionSchema,
         VirtualPortfolioLedgerSchema,
     )
@@ -119,6 +122,7 @@ except ImportError:
         ParquetMarketDataRepository,
         PortfolioStateRepository,
         StatelessGCSStateReader,
+        save_screening_audit_csv,
     )
     from api_exporter import (  # type: ignore[no-redef]
         PRIMARY_SIRIX_USER_ID,
@@ -1265,35 +1269,75 @@ class QuantPipelineOrchestrator:
                 if bench_df is not None and not bench_df.empty:
                     benchmark_frames[bench_symbol] = bench_df
 
+        active_data_provider = self._resolve_active_data_provider_name()
+        alpaca_feed_tier = str(
+            getattr(self.settings, "alpaca_data_feed", "iex") or "iex"
+        ).strip().lower()
+
         primary_signals_by_index: Dict[str, List[DirectionalSignalSchema]] = {}
         approved_signals: List[MetaLabeledSignalSchema] = []
         vetoed_signals: List[MetaLabeledSignalSchema] = []
         evaluated_tickers: Set[str] = set()
         passed_tests_tickers: Set[str] = set()
+        audit_records: Dict[str, TickerAuditRecordSchema] = {}
 
         for idx_id, idx_cfg in active_indices.items():
             bench_symbol = idx_cfg.benchmark_ticker.strip().upper()
             bench_df = benchmark_frames.get(bench_symbol)
+            constituent_tickers = synced_constituents_map.get(idx_id, [])
+
             if bench_df is None or bench_df.empty:
                 self.logger.warning(
                     f"Benchmark '{bench_symbol}' unavailable for index '{idx_id}'; skipping screening."
                 )
+                as_of_ts = pd.Timestamp(target_date)
+                for raw_ticker in constituent_tickers:
+                    ticker = raw_ticker.strip().upper()
+                    t_df = self.market_repo.load_ohlcv(
+                        ticker,
+                        lookback_days=self.settings.backtest_lookback_days,
+                    )
+                    metrics = PrimaryScreeningEngine._extract_audit_metrics(
+                        None, t_df, as_of_ts
+                    )
+                    is_held = ticker in universally_held_tickers
+                    audit_records[ticker] = PrimaryScreeningEngine._build_audit_record(
+                        as_of_date=target_date,
+                        ticker=ticker,
+                        index_id=idx_id,
+                        data_provider=active_data_provider,
+                        metrics=metrics,
+                        primary_score=0.0,
+                        decision_status=(
+                            "REJECTED_ALREADY_HELD" if is_held else "REJECTED_LIQUIDITY_GATE"
+                        ),
+                        rejection_reason=(
+                            "Ticker already held across active portfolio positions"
+                            if is_held
+                            else f"Benchmark '{bench_symbol}' unavailable for index '{idx_id}'"
+                        ),
+                    )
                 continue
 
-            constituent_tickers = synced_constituents_map.get(idx_id, [])
             ohlcv_index_map: Dict[str, pd.DataFrame] = {}
-            for ticker in constituent_tickers:
-                if ticker in universally_held_tickers:
-                    continue
+            spread_query_tickers: List[str] = []
+            for raw_ticker in constituent_tickers:
+                ticker = raw_ticker.strip().upper()
                 t_df = self.market_repo.load_ohlcv(
                     ticker,
                     lookback_days=self.settings.backtest_lookback_days,
                 )
                 if t_df is not None and not t_df.empty:
                     ohlcv_index_map[ticker] = t_df
+                    if ticker not in universally_held_tickers:
+                        spread_query_tickers.append(ticker)
+                else:
+                    ohlcv_index_map[ticker] = pd.DataFrame()
 
-            spread_map = self.provider.fetch_current_quotes_spread_proxy(
-                list(ohlcv_index_map.keys())
+            spread_map = (
+                self.provider.fetch_current_quotes_spread_proxy(spread_query_tickers)
+                if spread_query_tickers
+                else {}
             )
 
             shortlisted_primary = self.screening_engine.screen_index_universe(
@@ -1304,10 +1348,12 @@ class QuantPipelineOrchestrator:
                 spread_map=spread_map,
                 excluded_tickers=universally_held_tickers,
                 top_n=self.settings.top_n_candidates_per_index,
+                data_provider=active_data_provider,
+                audit_records=audit_records,
             )
             evaluated_tickers.update(
                 getattr(self.screening_engine, "last_screen_evaluated_tickers", None)
-                or ohlcv_index_map.keys()
+                or set(spread_query_tickers)
             )
             passed_tests_tickers.update(
                 getattr(self.screening_engine, "last_screen_passed_tickers", None)
@@ -1325,6 +1371,8 @@ class QuantPipelineOrchestrator:
                     asset_df=asset_df,
                     benchmark_df=bench_df,
                     index_cfg=idx_cfg,
+                    audit_records=audit_records,
+                    data_provider=active_data_provider,
                 )
                 if meta_sig.is_approved:
                     approved_signals.append(meta_sig)
@@ -1345,7 +1393,7 @@ class QuantPipelineOrchestrator:
             ]
         ] = []
 
-        for portfolio_id, ledger in state.tenant_portfolios.items():
+        for ledger in state.tenant_portfolios.values():
             tenant_open_ohlcv: Dict[str, pd.DataFrame] = {}
             for held_ticker in list(ledger.open_positions.keys()):
                 held_df = self.market_repo.load_ohlcv(
@@ -1372,6 +1420,8 @@ class QuantPipelineOrchestrator:
                     ledger=ledger,
                     approved_signals=effective_signals,
                     as_of_date=target_date,
+                    audit_records=audit_records,
+                    data_provider=active_data_provider,
                 )
             )
 
@@ -1379,10 +1429,45 @@ class QuantPipelineOrchestrator:
             total_opened_count += len(opened_positions)
             per_tenant_actions.append((ledger, opened_positions, closed_trades))
 
+        if kill_switch_active:
+            for sig in approved_signals:
+                existing_rec = audit_records.get(sig.primary_signal.ticker)
+                if (
+                    existing_rec is not None
+                    and existing_rec.decision_status != "EXECUTED_BUY"
+                ):
+                    audit_records[sig.primary_signal.ticker] = existing_rec.model_copy(
+                        update={
+                            "decision_status": "REJECTED_HEAT_OR_CAPACITY_CAP",
+                            "rejection_reason": (
+                                "Kill-Switch active: new buy allocations paused by operator guardrail"
+                            ),
+                        }
+                    )
+
+        for ticker_key, rec in list(audit_records.items()):
+            if rec.decision_status == "APPROVED_PENDING_ALLOCATION":
+                audit_records[ticker_key] = rec.model_copy(
+                    update={
+                        "decision_status": "REJECTED_HEAT_OR_CAPACITY_CAP",
+                        "rejection_reason": "No eligible tenant portfolio allocated signal",
+                    }
+                )
+
         active_data_provider = self._resolve_active_data_provider_name()
-        alpaca_feed_tier = str(
-            getattr(self.settings, "alpaca_data_feed", "iex") or "iex"
-        ).strip().lower()
+        audit_state_dir = self.settings.virtual_portfolio_path.parent / "state"
+        audit_csv_filename = (
+            "dry_run_screening_audit.csv"
+            if effective_dry_run
+            else "latest_screening_audit.csv"
+        )
+        audit_csv_path = audit_state_dir / audit_csv_filename
+        audit_records_list = list(audit_records.values())
+        save_screening_audit_csv(records=audit_records_list, output_path=audit_csv_path)
+        self.logger.info(
+            f"[Stage 4: QUANT_EVALUATION] Persisted {len(audit_records_list)} daily screening "
+            f"audit records to {audit_csv_path}."
+        )
 
         funnel_metrics = {
             "evaluated_count": evaluated_count,
@@ -1429,6 +1514,8 @@ class QuantPipelineOrchestrator:
             "per_tenant_actions": per_tenant_actions,
             "total_opened_count": total_opened_count,
             "total_closed_count": total_closed_count,
+            "audit_records": audit_records_list,
+            "audit_csv_path": str(audit_csv_path),
         }
 
     def run_notify_stage(
