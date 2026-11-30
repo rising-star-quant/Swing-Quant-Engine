@@ -1234,6 +1234,33 @@ def test_modular_cli_stages_execute_independently_from_persisted_artifacts(
                 frames.index.get_level_values("ticker").isin(tickers)
             ].copy()
 
+    monkeypatch.setenv("DRY_RUN", "false")
+
+    registry_path = tmp_path / "config" / "index_registry.json"
+    registry_path.parent.mkdir(parents=True, exist_ok=True)
+    registry_payload = {
+        "RUT_2000": IndexConfigSchema(
+            index_id="RUT_2000",
+            display_name="Russell 2000 Small-Cap Index",
+            benchmark_ticker="IWM",
+            tier=IndexTier.SMALL_CAP,
+            is_active=True,
+            k_stop_atr=2.0,
+            k_profit_atr=6.0,
+        ).model_dump(mode="json"),
+        "SP_400": IndexConfigSchema(
+            index_id="SP_400",
+            display_name="S&P MidCap 400 Index",
+            benchmark_ticker="MDY",
+            tier=IndexTier.MID_CAP,
+            is_active=True,
+            k_stop_atr=1.75,
+            k_profit_atr=5.25,
+        ).model_dump(mode="json"),
+    }
+    registry_path.write_text(json.dumps(registry_payload, indent=2), encoding="utf-8")
+    monkeypatch.setenv("INDEX_REGISTRY_PATH", str(registry_path))
+
     stage_provider = _StageTestProvider()
     composite = CompositeMarketDataProvider(primary=stage_provider, fallback=stage_provider)
 
@@ -1241,7 +1268,7 @@ def test_modular_cli_stages_execute_independently_from_persisted_artifacts(
         base_dir=tmp_path,
         environment="sandbox",
         dry_run=False,
-        index_registry_path=tmp_path / "missing_registry.json",
+        index_registry_path=registry_path,
         virtual_portfolio_path=tmp_path / "data" / "virtual_portfolio.json",
         parquet_data_dir=tmp_path / "data" / "ohlcv_parquet",
         alpaca_api_key="PKTEST1234567890ABCD",
