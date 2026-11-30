@@ -1,6 +1,6 @@
 {
-  "last_successful_eod_timestamp": "2026-11-30T03:37:55.056319Z",
-  "last_updated_utc": "2026-11-30T03:37:55.056319Z",
+  "last_successful_eod_timestamp": "2026-11-30T17:11:17.355569Z",
+  "last_updated_utc": "2026-11-30T17:11:17.355569Z",
   "eod_status": "HEALTHY",
   "trading_date": "2026-11-25",
   "last_trading_date_processed": "2026-11-25",
@@ -9,5 +9,10 @@
   "current_portfolio_heat_pct": 0.0,
   "portfolio_heat_pct": 0.0,
   "open_positions_count": 0,
-  "total_equity": 100000.0
+  "total_equity": 100000.0,
+  "evaluated_count": 838,
+  "passed_tests_count": 0,
+  "final_stage_count": 0,
+  "opened_count": 0,
+  "closed_count": 0
 }
