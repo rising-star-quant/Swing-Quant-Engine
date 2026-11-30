@@ -1269,11 +1269,33 @@ class DataIngestionPipeline:
             logger.warning(f"Unable to read ticker exclusion denylist '{denylist_path}': {exc}")
         return excluded
 
+    def _load_active_universe_cache(self) -> Optional[Dict[str, List[str]]]:
+        """
+        Loads `data/cache/active_universe.json` if present, supporting both
+        `{"SP_400": [...], "RUT_2000": [...]}` and `{ticker: index_id}` JSON layouts.
+        """
+        candidates = [
+            self.settings.base_dir / "data" / "cache" / "active_universe.json",
+            Path("data/cache/active_universe.json"),
+        ]
+        for cache_path in candidates:
+            if not cache_path.is_file():
+                continue
+            try:
+                raw_payload = json.loads(cache_path.read_text(encoding="utf-8"))
+                normalized = SmartSlidingWindowOrchestrator.normalize_universe_tiers(raw_payload)
+                if any(normalized.values()):
+                    return normalized
+            except Exception as exc:
+                logger.warning(f"Failed reading cached active universe '{cache_path}': {exc}")
+        return None
+
     def sync_universe_ohlcv(
         self,
         active_indices: Dict[str, IndexConfigSchema],
         excluded_tickers: Set[str],
         as_of_date: date,
+        precomputed_universe: Optional[Dict[str, List[str]]] = None,
     ) -> Dict[str, List[str]]:
         """
         Synchronizes rolling Parquet caches for all eligible constituents and benchmarks up to `as_of_date`.
@@ -1297,13 +1319,22 @@ class DataIngestionPipeline:
             if cfg.is_active
         }
 
+        cached_universe = (
+            SmartSlidingWindowOrchestrator.normalize_universe_tiers(precomputed_universe)
+            if precomputed_universe is not None
+            else self._load_active_universe_cache()
+        )
+
         index_to_candidate_tickers: Dict[str, List[str]] = {}
         all_required_tickers: Set[str] = set(benchmark_tickers)
 
         for idx_id, cfg in active_indices.items():
             if not cfg.is_active:
                 continue
-            raw_constituents = self.provider.fetch_index_constituents(cfg)
+            if cached_universe is not None and cached_universe.get(idx_id):
+                raw_constituents = list(cached_universe[idx_id])
+            else:
+                raw_constituents = self.provider.fetch_index_constituents(cfg)
             filtered_constituents = [
                 t.strip().upper()
                 for t in raw_constituents
@@ -1441,6 +1472,13 @@ class DataIngestionPipeline:
 # =============================================================================
 
 
+class DataSettlementIncompleteError(DataIngestionError):
+    """
+    Raised when Stage 2 settlement completeness across the active universe falls
+    below the mandatory 98.0% T_0 bar coverage threshold.
+    """
+
+
 class BaseMarketDataProvider(ABC):
     """
     Abstract contract for market data vendors (Alpaca Data API v2, yfinance).
@@ -1463,19 +1501,77 @@ class BaseMarketDataProvider(ABC):
     def fetch_index_constituents(self, index_id: str) -> List[str]:
         """Returns constituent symbols for the given index identifier."""
 
+    def discover_liquid_universe(
+        self,
+        excluded_tickers: Optional[Set[str]] = None,
+        min_price: float = 5.0,
+        min_dollar_vol: float = 3_000_000.0,
+    ) -> Dict[str, List[str]]:
+        """
+        Discovers the daily dynamic liquid universe partitioned into tier buckets
+        `{"SP_400": [...], "RUT_2000": [...]}`. Default implementation falls back
+        to `fetch_index_constituents("SP_400")` and `fetch_index_constituents("RUT_2000")`.
+        """
+        excluded_norm = {
+            t.strip().upper().replace(".", "-").replace("/", "-")
+            for t in (excluded_tickers or set())
+            if isinstance(t, str) and t.strip()
+        }
+        sp400_raw = self.fetch_index_constituents("SP_400")
+        rut_raw = self.fetch_index_constituents("RUT_2000")
+        sp400 = [
+            t.strip().upper().replace(".", "-").replace("/", "-")
+            for t in sp400_raw
+            if t.strip()
+            and t.strip().upper().replace(".", "-").replace("/", "-") not in excluded_norm
+        ]
+        sp400_set = set(sp400)
+        rut2000 = [
+            t.strip().upper().replace(".", "-").replace("/", "-")
+            for t in rut_raw
+            if t.strip()
+            and t.strip().upper().replace(".", "-").replace("/", "-") not in excluded_norm
+            and t.strip().upper().replace(".", "-").replace("/", "-") not in sp400_set
+        ]
+        return {
+            "SP_400": list(dict.fromkeys(sp400)),
+            "RUT_2000": list(dict.fromkeys(rut2000)),
+        }
+
 
 class AlpacaDataProvider(BaseMarketDataProvider):
     """
-    Institutional-grade Market Data provider using Alpaca Data API v2 (`/v2/stocks/bars`).
-    Supports multi-symbol chunking (up to 200 symbols/request), cursor pagination
-    (`next_page_token`), symbol format normalization (`BRK-B` <-> `BRK.B`),
+    Institutional-grade Market Data & Dynamic Liquidity Universe provider using:
+    - Alpaca Trading API v2 (`GET /v2/assets`) for Stage 1A Asset Catalog Discovery
+    - Alpaca Market Data API v2 (`GET /v2/stocks/snapshots`) for Stage 1B Liquidity Filtering
+    - Alpaca Market Data API v2 (`GET /v2/stocks/bars`) for Stage 2 Incremental OHLCV Sync
+    Supports multi-symbol chunking (1,000 symbols/request for snapshots, 200 symbols/request for bars),
+    cursor pagination (`next_page_token`), symbol format normalization (`BRK-B` <-> `BRK.B`),
     America/New_York market-date conversion, and jittered backoff on HTTP 429/5xx.
     """
 
     provider_name: str = "alpaca"
     BASE_URL: str = "https://data.alpaca.markets/v2/stocks/bars"
+    ASSETS_URL: str = "https://paper-api.alpaca.markets/v2/assets"
+    SNAPSHOTS_URL: str = "https://data.alpaca.markets/v2/stocks/snapshots"
     MAX_CHUNK_SIZE: int = 200
+    SNAPSHOT_CHUNK_SIZE: int = 1000
+    MID_CAP_DOLLAR_VOL_THRESHOLD: float = 25_000_000.0
     VALID_FEEDS: Tuple[str, str] = ("iex", "sip")
+    VALID_EXCHANGES: Set[str] = {"NYSE", "NASDAQ", "AMEX", "ARCA", "BATS", "IEXG"}
+    _NON_COMMON_NAME_TOKENS: Tuple[str, ...] = (
+        " WARRANT",
+        " WARRANTS",
+        " RIGHT",
+        " RIGHTS",
+        " UNIT",
+        " UNITS",
+        " PREFERRED",
+        " PFD",
+        " DEPOSITARY",
+        " DEBENTURE",
+        " NOTES ",
+    )
 
     def __init__(
         self,
@@ -1536,6 +1632,7 @@ class AlpacaDataProvider(BaseMarketDataProvider):
         self.timeout_sec: float = float(timeout_sec)
         self._settings: Optional[SystemSettings] = settings
         self.constituent_fetcher: Optional[BaseMarketDataProvider] = constituent_fetcher
+        self._discovered_universe_cache: Optional[Dict[str, List[str]]] = None
 
         self.session: requests.Session = requests.Session()
         self.session.headers.update(
@@ -1546,7 +1643,249 @@ class AlpacaDataProvider(BaseMarketDataProvider):
             }
         )
 
+    @classmethod
+    def _is_eligible_common_equity_asset(
+        cls,
+        asset: Dict[str, Any],
+        excluded_canonical: Set[str],
+    ) -> Optional[str]:
+        """
+        Evaluates an Alpaca `/v2/assets` record and returns its canonical symbol (`BRK-B`)
+        if it is an active, tradable, non-OTC common US equity not in `excluded_canonical`.
+        """
+        if not isinstance(asset, dict):
+            return None
+        if not bool(asset.get("tradable", False)):
+            return None
+
+        status = str(asset.get("status", "active") or "active").strip().lower()
+        if status != "active":
+            return None
+
+        asset_class = str(asset.get("class", asset.get("asset_class", "us_equity")) or "us_equity").strip().lower()
+        if asset_class and asset_class != "us_equity":
+            return None
+
+        exchange = str(asset.get("exchange", "") or "").strip().upper()
+        if not exchange or exchange == "OTC" or exchange.startswith("OTC") or exchange not in cls.VALID_EXCHANGES:
+            return None
+
+        raw_symbol = str(asset.get("symbol", "") or "").strip().upper()
+        if not raw_symbol:
+            return None
+
+        canonical = cls._to_canonical_symbol(raw_symbol)
+        if not canonical or canonical in excluded_canonical:
+            return None
+        if not YFinanceMarketDataProvider._is_valid_equity_symbol(canonical):
+            return None
+
+        # Filter out non-common tickers:
+        # 1. Hyphenated symbols where suffix is not a single-letter share class (e.g. -WT, -WS, -U, -RT, -PR)
+        if "-" in canonical:
+            parts = canonical.split("-")
+            if len(parts) != 2 or len(parts[1]) != 1 or not parts[1].isalpha():
+                return None
+            if len(parts[0]) == 0 or len(parts[0]) > 4:
+                return None
+        else:
+            # 2. 5+ letter tickers ending in W (warrants), R (rights), U (units), or P (preferreds)
+            if len(canonical) >= 5 and canonical[-1] in ("W", "R", "U", "P"):
+                return None
+
+        asset_name = f" {str(asset.get('name', '') or '').upper()} "
+        if any(tok in asset_name for tok in cls._NON_COMMON_NAME_TOKENS):
+            return None
+
+        return canonical
+
+    @staticmethod
+    def _extract_snapshot_price_and_dollar_volume(
+        snapshot: Dict[str, Any],
+    ) -> Optional[Tuple[float, float]]:
+        """
+        Extracts `(close_price, daily_dollar_volume)` from an Alpaca `/v2/stocks/snapshots`
+        entry, preferring `dailyBar` and falling back to `prevDailyBar` when needed.
+        """
+        if not isinstance(snapshot, dict):
+            return None
+
+        bar = snapshot.get("dailyBar")
+        prev_bar = snapshot.get("prevDailyBar")
+        chosen_bar: Optional[Dict[str, Any]] = None
+
+        if isinstance(bar, dict) and bar.get("c") is not None and bar.get("v") is not None:
+            try:
+                if float(bar["c"]) > 0.0 and float(bar["v"]) > 0.0:
+                    chosen_bar = bar
+            except (TypeError, ValueError):
+                chosen_bar = None
+
+        if chosen_bar is None and isinstance(prev_bar, dict):
+            if prev_bar.get("c") is not None and prev_bar.get("v") is not None:
+                chosen_bar = prev_bar
+
+        if chosen_bar is None:
+            return None
+
+        try:
+            close_price = float(chosen_bar["c"])
+            volume = float(chosen_bar["v"])
+        except (KeyError, TypeError, ValueError):
+            return None
+
+        if not np.isfinite(close_price) or not np.isfinite(volume) or close_price <= 0.0 or volume < 0.0:
+            return None
+
+        return close_price, close_price * volume
+
+    def discover_liquid_universe(
+        self,
+        excluded_tickers: Optional[Set[str]] = None,
+        min_price: float = 5.0,
+        min_dollar_vol: float = 3_000_000.0,
+    ) -> Dict[str, List[str]]:
+        """
+        Executes the Step A.2 / Step C.1 Two-Stage Dynamic Liquidity Funnel:
+        - Stage 1A (Assets Catalog): Queries `GET https://paper-api.alpaca.markets/v2/assets?status=active&asset_class=us_equity`,
+          filtering out `tradable == False`, OTC exchanges, warrants/units/preferreds, and `excluded_tickers`.
+        - Stage 1B (Snapshots Liquidity Filter): Batches surviving symbols into chunks of 1,000 and queries
+          `GET https://data.alpaca.markets/v2/stocks/snapshots`, retaining symbols with
+          `close >= min_price` and `daily_dollar_volume >= min_dollar_vol`.
+        - Dynamic Tier Routing: Partitions surviving liquid equities into:
+          * `"SP_400"`: `daily_dollar_volume >= 25_000_000.0` (`LIQUID_MID`)
+          * `"RUT_2000"`: `min_dollar_vol <= daily_dollar_volume < 25_000_000.0` (`LIQUID_SMALL`)
+        - Falls back cleanly to `YFinanceDataProvider` if Alpaca endpoints are unreachable.
+        """
+        excluded_canonical: Set[str] = {
+            self._to_canonical_symbol(t)
+            for t in (excluded_tickers or set())
+            if isinstance(t, str) and t.strip()
+        }
+
+        try:
+            assets_payload = self._request_json_with_backoff(
+                url=self.ASSETS_URL,
+                params={"status": "active", "asset_class": "us_equity"},
+                context_label="Alpaca Assets Discovery",
+            )
+            if not isinstance(assets_payload, list):
+                raise DataIngestionError(
+                    "Alpaca /v2/assets endpoint did not return a JSON list of asset objects."
+                )
+
+            candidate_canonical: List[str] = []
+            seen_candidates: Set[str] = set()
+            for asset_obj in assets_payload:
+                canonical_sym = self._is_eligible_common_equity_asset(asset_obj, excluded_canonical)
+                if canonical_sym and canonical_sym not in seen_candidates:
+                    seen_candidates.add(canonical_sym)
+                    candidate_canonical.append(canonical_sym)
+
+            if not candidate_canonical:
+                raise DataIngestionError(
+                    "Stage 1A Alpaca /v2/assets filtering yielded 0 eligible US common equities."
+                )
+
+            canonical_to_alpaca: Dict[str, str] = {
+                sym: self._to_alpaca_symbol(sym) for sym in candidate_canonical
+            }
+            alpaca_to_canonical: Dict[str, str] = {
+                v: k for k, v in canonical_to_alpaca.items()
+            }
+            alpaca_symbols: List[str] = list(canonical_to_alpaca.values())
+
+            snapshot_chunks: List[List[str]] = [
+                alpaca_symbols[i : i + self.SNAPSHOT_CHUNK_SIZE]
+                for i in range(0, len(alpaca_symbols), self.SNAPSHOT_CHUNK_SIZE)
+            ]
+
+            mid_cap_scored: List[Tuple[float, str]] = []
+            small_cap_scored: List[Tuple[float, str]] = []
+
+            for chunk_idx, chunk_syms in enumerate(snapshot_chunks, start=1):
+                snap_payload = self._request_json_with_backoff(
+                    url=self.SNAPSHOTS_URL,
+                    params={
+                        "symbols": ",".join(chunk_syms),
+                        "feed": self.feed,
+                    },
+                    context_label=f"Alpaca Snapshots Batch {chunk_idx}/{len(snapshot_chunks)}",
+                )
+                if not isinstance(snap_payload, dict):
+                    raise DataIngestionError(
+                        f"Alpaca /v2/stocks/snapshots batch {chunk_idx}/{len(snapshot_chunks)} "
+                        f"did not return a valid JSON dictionary."
+                    )
+
+                # Support both direct `{SYM: {...}}` and wrapped `{"snapshots": {SYM: {...}}}`
+                snapshots_map: Dict[str, Any] = (
+                    snap_payload.get("snapshots")
+                    if isinstance(snap_payload.get("snapshots"), dict)
+                    else snap_payload
+                )
+
+                for alpaca_sym, snap_obj in snapshots_map.items():
+                    canonical_sym = alpaca_to_canonical.get(
+                        alpaca_sym, self._to_canonical_symbol(alpaca_sym)
+                    )
+                    if canonical_sym in excluded_canonical:
+                        continue
+                    extracted = self._extract_snapshot_price_and_dollar_volume(snap_obj)
+                    if extracted is None:
+                        continue
+                    close_price, dollar_vol = extracted
+                    if close_price < min_price or dollar_vol < min_dollar_vol:
+                        continue
+
+                    if dollar_vol >= self.MID_CAP_DOLLAR_VOL_THRESHOLD:
+                        mid_cap_scored.append((dollar_vol, canonical_sym))
+                    else:
+                        small_cap_scored.append((dollar_vol, canonical_sym))
+
+            # Sort deterministically by descending daily dollar volume then symbol
+            mid_cap_scored.sort(key=lambda item: (-item[0], item[1]))
+            small_cap_scored.sort(key=lambda item: (-item[0], item[1]))
+
+            sp400_tickers = [sym for _, sym in mid_cap_scored]
+            rut2000_tickers = [sym for _, sym in small_cap_scored]
+
+            if not sp400_tickers and not rut2000_tickers:
+                raise DataIngestionError(
+                    "Stage 1B Alpaca /v2/stocks/snapshots liquidity gate yielded 0 surviving tickers."
+                )
+
+            discovered = {
+                "SP_400": sp400_tickers,
+                "RUT_2000": rut2000_tickers,
+            }
+            self._discovered_universe_cache = discovered
+            logger.info(
+                f"Alpaca Two-Stage Liquidity Funnel complete: assets={len(candidate_canonical)} -> "
+                f"liquid={len(sp400_tickers) + len(rut2000_tickers)} "
+                f"(SP_400={len(sp400_tickers)}, RUT_2000={len(rut2000_tickers)})."
+            )
+            return discovered
+
+        except Exception as exc:
+            logger.warning(
+                f"Alpaca dynamic liquidity discovery failed ({exc}); "
+                f"falling back to YFinanceDataProvider constituent discovery."
+            )
+            if self.constituent_fetcher is None:
+                self.constituent_fetcher = YFinanceDataProvider(settings=self._settings)
+            return self.constituent_fetcher.discover_liquid_universe(
+                excluded_tickers=excluded_canonical,
+                min_price=min_price,
+                min_dollar_vol=min_dollar_vol,
+            )
+
     def fetch_index_constituents(self, index_id: str) -> List[str]:
+        idx_upper = index_id.strip().upper()
+        if self._discovered_universe_cache and idx_upper in self._discovered_universe_cache:
+            cached_tier = self._discovered_universe_cache[idx_upper]
+            if cached_tier:
+                return list(cached_tier)
         if self.constituent_fetcher is None:
             self.constituent_fetcher = YFinanceDataProvider(settings=self._settings)
         return self.constituent_fetcher.fetch_index_constituents(index_id)
@@ -1714,22 +2053,21 @@ class AlpacaDataProvider(BaseMarketDataProvider):
 
         return records
 
-    def _get_with_backoff(
+    def _request_json_with_backoff(
         self,
+        url: str,
         params: Dict[str, Any],
-        chunk_index: int,
-        total_chunks: int,
-    ) -> Optional[Dict[str, Any]]:
+        context_label: str,
+    ) -> Any:
         for attempt in range(1, self.max_retries + 1):
             try:
                 resp = self.session.get(
-                    self.BASE_URL,
+                    url,
                     params=params,
                     timeout=self.timeout_sec,
                 )
                 if resp.status_code == 200:
-                    data = resp.json()
-                    return data if isinstance(data, dict) else None
+                    return resp.json()
                 if resp.status_code in (401, 403):
                     raise PermissionError(
                         f"Alpaca API authentication/permission error ({resp.status_code}): {resp.text[:200]}"
@@ -1739,8 +2077,7 @@ class AlpacaDataProvider(BaseMarketDataProvider):
                         f"Transient HTTP {resp.status_code}: {resp.text[:200]}"
                     )
                 logger.error(
-                    f"[Alpaca Chunk {chunk_index}/{total_chunks}] Non-retryable HTTP "
-                    f"{resp.status_code}: {resp.text[:200]}"
+                    f"[{context_label}] Non-retryable HTTP {resp.status_code}: {resp.text[:200]}"
                 )
                 return None
             except PermissionError:
@@ -1748,16 +2085,29 @@ class AlpacaDataProvider(BaseMarketDataProvider):
             except Exception as exc:
                 wait_time = (self.base_backoff_sec**attempt) + random.uniform(0.1, 0.7)
                 logger.warning(
-                    f"[Alpaca Chunk {chunk_index}/{total_chunks}] Attempt {attempt}/{self.max_retries} "
+                    f"[{context_label}] Attempt {attempt}/{self.max_retries} "
                     f"failed ({exc}). Retrying in {wait_time:.2f}s..."
                 )
                 if attempt < self.max_retries:
                     time.sleep(wait_time)
 
         logger.error(
-            f"[Alpaca Chunk {chunk_index}/{total_chunks}] Exhausted all {self.max_retries} retries."
+            f"[{context_label}] Exhausted all {self.max_retries} retries."
         )
         return None
+
+    def _get_with_backoff(
+        self,
+        params: Dict[str, Any],
+        chunk_index: int,
+        total_chunks: int,
+    ) -> Optional[Dict[str, Any]]:
+        data = self._request_json_with_backoff(
+            url=self.BASE_URL,
+            params=params,
+            context_label=f"Alpaca Chunk {chunk_index}/{total_chunks}",
+        )
+        return data if isinstance(data, dict) else None
 
 
 class YFinanceProvider(BaseMarketDataProvider):
@@ -1854,9 +2204,10 @@ YFinanceDataProvider = YFinanceProvider
 class CompositeMarketDataProvider(BaseMarketDataProvider):
     """
     Fault-tolerant composite market data provider per Step C.1:
-    Routes OHLCV requests to `AlpacaDataProvider` (primary) when configured and healthy,
-    seamlessly failing over to `YFinanceDataProvider` (fallback) when credentials are
-    missing, primary raises an exception, or primary returns an empty DataFrame.
+    Routes dynamic liquidity discovery and OHLCV requests to `AlpacaDataProvider`
+    (primary) when configured and healthy, seamlessly failing over to
+    `YFinanceDataProvider` (fallback) when credentials are missing, primary raises
+    an exception, or primary returns an empty payload.
     """
 
     provider_name: str = "composite"
@@ -1872,7 +2223,45 @@ class CompositeMarketDataProvider(BaseMarketDataProvider):
             primary.provider_name if primary is not None else fallback.provider_name
         )
 
+    def discover_liquid_universe(
+        self,
+        excluded_tickers: Optional[Set[str]] = None,
+        min_price: float = 5.0,
+        min_dollar_vol: float = 3_000_000.0,
+    ) -> Dict[str, List[str]]:
+        if self.primary is not None and hasattr(self.primary, "discover_liquid_universe"):
+            try:
+                discovered = self.primary.discover_liquid_universe(
+                    excluded_tickers=excluded_tickers,
+                    min_price=min_price,
+                    min_dollar_vol=min_dollar_vol,
+                )
+                if discovered and any(discovered.values()):
+                    self.active_provider_name = self.primary.provider_name
+                    return discovered
+                logger.warning(
+                    f"Primary provider ({self.primary.provider_name}) returned empty liquid universe; "
+                    f"failing over to fallback provider ({self.fallback.provider_name})."
+                )
+            except Exception as exc:
+                logger.error(
+                    f"Primary provider ({self.primary.provider_name}) universe discovery failed: {exc}. "
+                    f"Falling over to {self.fallback.provider_name}."
+                )
+
+        self.active_provider_name = self.fallback.provider_name
+        return self.fallback.discover_liquid_universe(
+            excluded_tickers=excluded_tickers,
+            min_price=min_price,
+            min_dollar_vol=min_dollar_vol,
+        )
+
     def fetch_index_constituents(self, index_id: str) -> List[str]:
+        if self.primary is not None:
+            cached = getattr(self.primary, "_discovered_universe_cache", None)
+            idx_upper = index_id.strip().upper()
+            if isinstance(cached, dict) and cached.get(idx_upper):
+                return list(cached[idx_upper])
         constituents = self.fallback.fetch_index_constituents(index_id)
         if not constituents:
             error_msg = (
@@ -1913,8 +2302,8 @@ class AlpacaCompositeMarketDataAdapter(MarketDataProvider):
     """
     Production `MarketDataProvider` adapter wrapping `CompositeMarketDataProvider`
     (`AlpacaDataProvider` -> `YFinanceDataProvider`) so `DataIngestionPipeline` and
-    `QuantPipelineOrchestrator` execute sub-15-second Alpaca v2 OHLCV syncs while
-    preserving live StockAnalysis/Wikipedia constituent resolution and yfinance failover.
+    `QuantPipelineOrchestrator` execute sub-15-second Alpaca v2 OHLCV syncs and
+    Two-Stage Dynamic Liquidity Discovery while preserving yfinance failover.
     """
 
     def __init__(
@@ -1935,6 +2324,18 @@ class AlpacaCompositeMarketDataAdapter(MarketDataProvider):
     @property
     def active_provider_name(self) -> str:
         return self.composite.active_provider_name
+
+    def discover_liquid_universe(
+        self,
+        excluded_tickers: Optional[Set[str]] = None,
+        min_price: float = 5.0,
+        min_dollar_vol: float = 3_000_000.0,
+    ) -> Dict[str, List[str]]:
+        return self.composite.discover_liquid_universe(
+            excluded_tickers=excluded_tickers,
+            min_price=min_price,
+            min_dollar_vol=min_dollar_vol,
+        )
 
     @staticmethod
     def _split_multiindex_to_ticker_frames(
@@ -2030,6 +2431,11 @@ class AlpacaCompositeMarketDataAdapter(MarketDataProvider):
         )
 
     def fetch_index_constituents(self, index_config: IndexConfigSchema) -> List[str]:
+        idx_upper = index_config.index_id.strip().upper()
+        if self.composite.primary is not None:
+            cached = getattr(self.composite.primary, "_discovered_universe_cache", None)
+            if isinstance(cached, dict) and cached.get(idx_upper):
+                return list(cached[idx_upper])
         return self.yfinance_provider.fetch_index_constituents(index_config)
 
     def fetch_current_quotes_spread_proxy(self, tickers: Sequence[str]) -> Dict[str, float]:
@@ -2086,16 +2492,27 @@ def build_market_data_provider(
 
 class SmartSlidingWindowOrchestrator:
     """
-    Maintains a rolling W-day historical OHLCV window (default 500 trading days)
-    stored in Apache Parquet with daily 2-day Delta Fetches, `t-1` Corporate Action
-    Overlap Guard (`|C_delta(i, t-1) - C_cache(i, t-1)| / C_cache(i, t-1) > 1e-4`),
+    Maintains the dynamic liquid universe snapshot (`data/cache/active_universe.json`)
+    and the rolling W-day historical OHLCV window (default 500 trading days) stored in
+    Apache Parquet (`data/cache/market_data_window.parquet`) with daily 2-day Delta Fetches,
+    `t-1` Corporate Action Overlap Guard (`|C_delta(i, t-1) - C_cache(i, t-1)| / C_cache(i, t-1) > 1e-4`),
     and `config/excluded_tickers.txt` hygiene denylist filtering.
+
+    Decoupled into two independent stage methods:
+    - `refresh_dynamic_universe()`: Executes Stage 1 (`--stage universe`) discovery and atomically
+      persists `data/cache/active_universe.json`.
+    - `sync_market_data_window()`: Executes Stage 2 (`--stage ingest`) loading `active_universe.json`
+      (refreshing if missing/stale), unioning with benchmarks (`IWM`, `MDY`) and open positions,
+      and synchronizing the 500-day Parquet sliding window with `t-1` corporate action reconciliation.
     """
+
+    DEFAULT_BENCHMARKS: Tuple[str, ...] = ("IWM", "MDY")
 
     def __init__(
         self,
         provider: BaseMarketDataProvider,
         cache_path: Path = Path("data/cache/market_data_window.parquet"),
+        universe_path: Optional[Path] = None,
         max_window_bars: int = 500,
         min_required_bars: int = 250,
         reconciliation_tolerance: float = 1e-4,
@@ -2103,11 +2520,17 @@ class SmartSlidingWindowOrchestrator:
     ) -> None:
         self.provider = provider
         self.cache_path = cache_path
+        self.universe_path = (
+            universe_path
+            if universe_path is not None
+            else (self.cache_path.parent / "active_universe.json")
+        )
         self.max_window_bars = max_window_bars
         self.min_required_bars = min_required_bars
         self.reconciliation_tolerance = reconciliation_tolerance
         self.excluded_tickers_path = excluded_tickers_path
         self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+        self.universe_path.parent.mkdir(parents=True, exist_ok=True)
 
     @staticmethod
     def filter_candidate_universe(
@@ -2116,6 +2539,64 @@ class SmartSlidingWindowOrchestrator:
     ) -> List[str]:
         held_upper = {t.upper() for t in active_portfolio_tickers}
         return [t for t in constituent_tickers if t.upper() not in held_upper]
+
+    @staticmethod
+    def normalize_universe_tiers(raw_payload: Any) -> Dict[str, List[str]]:
+        """
+        Normalizes an `active_universe.json` payload or dictionary into canonical
+        tier lists `{"SP_400": [...], "RUT_2000": [...]}`.
+        Accepts:
+        - `{"SP_400": [...], "RUT_2000": [...]}`
+        - `{"tiers": {"SP_400": [...], "RUT_2000": [...]}}`
+        - `{ticker: "SP_400" | "RUT_2000" | "LIQUID_MID" | "LIQUID_SMALL"}`
+        """
+        tiers: Dict[str, List[str]] = {"SP_400": [], "RUT_2000": []}
+        if not isinstance(raw_payload, dict) or not raw_payload:
+            return tiers
+
+        source_dict = (
+            raw_payload["tiers"]
+            if isinstance(raw_payload.get("tiers"), dict)
+            else raw_payload
+        )
+
+        if any(isinstance(v, list) for v in source_dict.values()):
+            for raw_key, raw_list in source_dict.items():
+                if not isinstance(raw_list, list):
+                    continue
+                key_upper = str(raw_key).strip().upper()
+                target_tier = (
+                    "SP_400"
+                    if key_upper in ("SP_400", "LIQUID_MID", "MID", "MDY")
+                    else (
+                        "RUT_2000"
+                        if key_upper in ("RUT_2000", "LIQUID_SMALL", "RUT", "IWM")
+                        else None
+                    )
+                )
+                if target_tier is None:
+                    continue
+                for sym in raw_list:
+                    if isinstance(sym, str) and sym.strip():
+                        clean_sym = sym.strip().upper().replace(".", "-").replace("/", "-")
+                        tiers[target_tier].append(clean_sym)
+        else:
+            for raw_sym, raw_tier in source_dict.items():
+                if not isinstance(raw_sym, str) or not isinstance(raw_tier, str):
+                    continue
+                clean_sym = raw_sym.strip().upper().replace(".", "-").replace("/", "-")
+                tier_upper = raw_tier.strip().upper()
+                if tier_upper in ("SP_400", "LIQUID_MID", "MID", "MDY"):
+                    tiers["SP_400"].append(clean_sym)
+                elif tier_upper in ("RUT_2000", "LIQUID_SMALL", "RUT", "IWM"):
+                    tiers["RUT_2000"].append(clean_sym)
+
+        tiers["SP_400"] = list(dict.fromkeys(tiers["SP_400"]))
+        sp400_set = set(tiers["SP_400"])
+        tiers["RUT_2000"] = [
+            t for t in dict.fromkeys(tiers["RUT_2000"]) if t not in sp400_set
+        ]
+        return tiers
 
     def _load_excluded_tickers_denylist(self) -> Set[str]:
         if self.excluded_tickers_path is None or not self.excluded_tickers_path.is_file():
@@ -2131,6 +2612,166 @@ class SmartSlidingWindowOrchestrator:
                 f"Unable to read excluded tickers denylist '{self.excluded_tickers_path}': {exc}"
             )
         return excluded
+
+    @staticmethod
+    def _atomic_write_json_file(target_path: Path, payload: Dict[str, Any]) -> None:
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        serialized = json.dumps(payload, indent=2, ensure_ascii=False)
+        tmp_path: Optional[Path] = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=str(target_path.parent),
+                prefix=f".{target_path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp_file:
+                tmp_path = Path(tmp_file.name)
+                tmp_file.write(serialized)
+                tmp_file.flush()
+                os.fsync(tmp_file.fileno())
+            os.replace(tmp_path, target_path)
+        finally:
+            if tmp_path is not None and tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+
+    def refresh_dynamic_universe(
+        self,
+        universe_path: Optional[Path] = None,
+        excluded_tickers: Optional[Set[str]] = None,
+        min_price: float = 5.0,
+        min_dollar_vol: float = 3_000_000.0,
+    ) -> Dict[str, List[str]]:
+        """
+        Stage 1 (`--stage universe`):
+        Runs dynamic liquidity discovery via `provider.discover_liquid_universe()` and
+        atomically persists `data/cache/active_universe.json`.
+        """
+        target_path = universe_path or self.universe_path
+        denylist = self._load_excluded_tickers_denylist()
+        combined_excluded = denylist | {
+            t.strip().upper().replace(".", "-").replace("/", "-")
+            for t in (excluded_tickers or set())
+            if isinstance(t, str) and t.strip()
+        }
+
+        if hasattr(self.provider, "discover_liquid_universe"):
+            raw_universe = self.provider.discover_liquid_universe(
+                excluded_tickers=combined_excluded,
+                min_price=min_price,
+                min_dollar_vol=min_dollar_vol,
+            )
+        else:
+            raw_universe = {
+                "SP_400": self.provider.fetch_index_constituents("SP_400"),
+                "RUT_2000": self.provider.fetch_index_constituents("RUT_2000"),
+            }
+
+        normalized_tiers = self.normalize_universe_tiers(raw_universe)
+        for tier_id in ("SP_400", "RUT_2000"):
+            normalized_tiers[tier_id] = [
+                sym
+                for sym in normalized_tiers.get(tier_id, [])
+                if sym not in combined_excluded
+            ]
+
+        self._atomic_write_json_file(target_path, normalized_tiers)
+        logger.info(
+            f"Persisted dynamic active universe to '{target_path}' "
+            f"(SP_400={len(normalized_tiers['SP_400'])}, RUT_2000={len(normalized_tiers['RUT_2000'])})."
+        )
+        return normalized_tiers
+
+    def load_or_refresh_universe(
+        self,
+        universe_path: Optional[Path] = None,
+        excluded_tickers: Optional[Set[str]] = None,
+        max_staleness_hours: float = 24.0,
+    ) -> Dict[str, List[str]]:
+        """
+        Loads `data/cache/active_universe.json` if present and non-stale; otherwise
+        invokes `refresh_dynamic_universe()`.
+        """
+        target_path = universe_path or self.universe_path
+        denylist = self._load_excluded_tickers_denylist() | {
+            t.strip().upper().replace(".", "-").replace("/", "-")
+            for t in (excluded_tickers or set())
+            if isinstance(t, str) and t.strip()
+        }
+        if target_path.is_file():
+            try:
+                mtime_age_hours = (time.time() - target_path.stat().st_mtime) / 3600.0
+                if mtime_age_hours <= max_staleness_hours:
+                    payload = json.loads(target_path.read_text(encoding="utf-8"))
+                    tiers = self.normalize_universe_tiers(payload)
+                    for tier_id in ("SP_400", "RUT_2000"):
+                        tiers[tier_id] = [
+                            sym for sym in tiers.get(tier_id, []) if sym not in denylist
+                        ]
+                    if any(tiers.values()):
+                        return tiers
+            except Exception as exc:
+                logger.warning(
+                    f"Failed loading active universe cache '{target_path}' ({exc}); refreshing live..."
+                )
+        return self.refresh_dynamic_universe(
+            universe_path=target_path,
+            excluded_tickers=denylist,
+        )
+
+    def sync_market_data_window(
+        self,
+        universe_map: Optional[Any] = None,
+        held_tickers: Optional[Sequence[str]] = None,
+        as_of_date: Optional[date] = None,
+        benchmark_tickers: Sequence[str] = DEFAULT_BENCHMARKS,
+    ) -> pd.DataFrame:
+        """
+        Stage 2 (`--stage ingest`):
+        Loads `data/cache/active_universe.json` (refreshing if missing/stale when `universe_map`
+        is omitted), unions with benchmark ETFs (`IWM`, `MDY`) and open portfolio positions,
+        and executes the 500-day Parquet sliding-window sync with `t-1` Corporate Action reconciliation.
+        """
+        eval_date = as_of_date or date.today()
+        denylist = self._load_excluded_tickers_denylist()
+
+        if universe_map is not None:
+            tiers = self.normalize_universe_tiers(universe_map)
+            if not any(tiers.values()):
+                tiers = self.load_or_refresh_universe(excluded_tickers=denylist)
+        else:
+            tiers = self.load_or_refresh_universe(excluded_tickers=denylist)
+
+        required_symbols: Set[str] = set()
+        for bench in benchmark_tickers:
+            if isinstance(bench, str) and bench.strip():
+                required_symbols.add(bench.strip().upper().replace(".", "-").replace("/", "-"))
+
+        for held in held_tickers or ():
+            if isinstance(held, str) and held.strip():
+                required_symbols.add(held.strip().upper().replace(".", "-").replace("/", "-"))
+
+        for tier_list in tiers.values():
+            for sym in tier_list:
+                clean_sym = sym.strip().upper().replace(".", "-").replace("/", "-")
+                if clean_sym and clean_sym not in denylist:
+                    required_symbols.add(clean_sym)
+
+        sorted_universe = sorted(required_symbols)
+        cached_df = self._load_cached_window(eval_date)
+
+        if cached_df.empty:
+            updated_df = self._hydrate_full_history(sorted_universe, eval_date)
+        else:
+            updated_df = self._incremental_delta_sync(cached_df, sorted_universe, eval_date)
+
+        sanitized_df = self._sanitize_and_trim_window(updated_df, eval_date)
+        self._save_cached_window(sanitized_df)
+        return sanitized_df
 
     def sync_daily_market_window(
         self,
@@ -2149,26 +2790,24 @@ class SmartSlidingWindowOrchestrator:
         for portfolio in state_store.tenant_portfolios.values():
             held_tickers.update(t.strip().upper() for t in portfolio.open_positions.keys())
 
-        universe_tickers: Set[str] = set(held_tickers)
+        benchmarks: List[str] = []
+        tier_map: Dict[str, List[str]] = {}
         for idx_id, cfg in active_indices.items():
-            universe_tickers.add(cfg.benchmark_ticker.strip().upper())
+            benchmarks.append(cfg.benchmark_ticker.strip().upper())
             constituents = self.provider.fetch_index_constituents(idx_id)
-            for sym in constituents:
-                normalized = sym.strip().upper().replace(".", "-").replace("/", "-")
-                if normalized and normalized not in denylist:
-                    universe_tickers.add(normalized)
+            tier_map[idx_id] = [
+                sym.strip().upper().replace(".", "-").replace("/", "-")
+                for sym in constituents
+                if sym.strip()
+                and sym.strip().upper().replace(".", "-").replace("/", "-") not in denylist
+            ]
 
-        sorted_universe = sorted(universe_tickers)
-        cached_df = self._load_cached_window(as_of_date)
-
-        if cached_df.empty:
-            updated_df = self._hydrate_full_history(sorted_universe, as_of_date)
-        else:
-            updated_df = self._incremental_delta_sync(cached_df, sorted_universe, as_of_date)
-
-        sanitized_df = self._sanitize_and_trim_window(updated_df, as_of_date)
-        self._save_cached_window(sanitized_df)
-
+        sanitized_df = self.sync_market_data_window(
+            universe_map=tier_map,
+            held_tickers=sorted(held_tickers),
+            as_of_date=as_of_date,
+            benchmark_tickers=benchmarks,
+        )
         return sanitized_df, held_tickers
 
     def _hydrate_full_history(self, tickers: List[str], as_of_date: date) -> pd.DataFrame:
@@ -2287,4 +2926,6 @@ class SmartSlidingWindowOrchestrator:
 
     def _save_cached_window(self, df: pd.DataFrame) -> None:
         if not df.empty:
+            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
             df.to_parquet(self.cache_path, engine="pyarrow", compression="snappy")
+

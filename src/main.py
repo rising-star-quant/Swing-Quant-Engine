@@ -16,7 +16,6 @@ from typing import Any, Dict, IO, List, Optional, Set, Tuple
 import urllib.error
 import urllib.request
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 try:
     import fcntl
@@ -29,7 +28,6 @@ try:
     from src.config import (
         SecretRedactingFilter,
         SystemSettings,
-        get_active_indices,
         get_settings,
         load_index_registry,
     )
@@ -39,10 +37,8 @@ try:
         CompositeMarketDataProvider,
         DataIngestionPipeline,
         MarketDataProvider,
-        YFinanceDataProvider,
-        YFinanceMarketDataProvider,
+        SmartSlidingWindowOrchestrator,
         build_composite_market_data_provider,
-        build_market_data_provider,
     )
     from src.notifier import (
         TelegramDispatchService,
@@ -83,7 +79,6 @@ except ImportError:
     from config import (  # type: ignore[no-redef]
         SecretRedactingFilter,
         SystemSettings,
-        get_active_indices,
         get_settings,
         load_index_registry,
     )
@@ -93,10 +88,8 @@ except ImportError:
         CompositeMarketDataProvider,
         DataIngestionPipeline,
         MarketDataProvider,
-        YFinanceDataProvider,
-        YFinanceMarketDataProvider,
+        SmartSlidingWindowOrchestrator,
         build_composite_market_data_provider,
-        build_market_data_provider,
     )
     from notifier import (  # type: ignore[no-redef]
         TelegramDispatchService,
@@ -512,10 +505,136 @@ class QuantPipelineOrchestrator:
             repository=self.market_repo,
             settings=self.settings,
         )
+        self.sliding_window_orchestrator = SmartSlidingWindowOrchestrator(
+            provider=self.data_provider,
+            cache_path=self.settings.base_dir / "data" / "cache" / "market_data_window.parquet",
+            universe_path=self.settings.base_dir / "data" / "cache" / "active_universe.json",
+            max_window_bars=self.settings.backtest_lookback_days,
+            min_required_bars=self.settings.screening_lookback_days,
+            excluded_tickers_path=self.settings.base_dir / "config" / "excluded_tickers.txt",
+        )
         self.screening_engine = PrimaryScreeningEngine(settings=self.settings)
         self.backtest_engine = MetaLabelingBacktestEngine(settings=self.settings)
         self.reconciler = TenantPortfolioReconciler(settings=self.settings)
         self.cloud_exporter = SirixCloudExporter(market_repo=self.market_repo)
+
+    @property
+    def active_universe_cache_path(self) -> Path:
+        return self.settings.base_dir / "data" / "cache" / "active_universe.json"
+
+    @property
+    def market_window_parquet_path(self) -> Path:
+        return self.settings.base_dir / "data" / "cache" / "market_data_window.parquet"
+
+    def _hydrate_market_repo_from_parquet_window(self) -> int:
+        """
+        Loads `data/cache/market_data_window.parquet` (MultiIndex `(date, ticker)`) into
+        `self.market_repo` when running `--stage evaluate` standalone if per-ticker
+        Parquet caches are not already populated.
+        """
+        parquet_path = self.market_window_parquet_path
+        if not parquet_path.is_file():
+            fallback_path = Path("data/cache/market_data_window.parquet")
+            if fallback_path.is_file():
+                parquet_path = fallback_path
+            else:
+                return 0
+
+        try:
+            multi_df = pd.read_parquet(parquet_path)
+        except Exception as exc:
+            self.logger.warning(f"Unable to read Parquet sliding window '{parquet_path}': {exc}")
+            return 0
+
+        if multi_df is None or multi_df.empty or not isinstance(multi_df.index, pd.MultiIndex):
+            return 0
+
+        rename_map = {
+            "open": "Open",
+            "high": "High",
+            "low": "Low",
+            "close": "Close",
+            "volume": "Volume",
+        }
+        hydrated = 0
+        for ticker, group in multi_df.groupby(level="ticker"):
+            ticker_str = str(ticker).strip().upper()
+            if self.market_repo.get_latest_cached_date(ticker_str) is not None:
+                continue
+            sub = group.droplevel("ticker").rename(columns=rename_map).copy()
+            cols = [c for c in ("Open", "High", "Low", "Close", "Volume") if c in sub.columns]
+            if len(cols) != 5:
+                continue
+            sub = sub.loc[:, cols].copy()
+            dt_idx = pd.to_datetime(sub.index)
+            if dt_idx.tz is not None:
+                dt_idx = dt_idx.tz_convert("UTC").tz_localize(None)
+            sub.index = dt_idx.normalize()
+            sub.index.name = "Date"
+            sub = sub[~sub.index.duplicated(keep="last")].sort_index()
+            try:
+                self.market_repo.save_ohlcv(ticker_str, sub)
+                hydrated += 1
+            except Exception as exc:
+                self.logger.debug(f"Skipped hydrating '{ticker_str}' from window parquet: {exc}")
+        return hydrated
+
+    def _export_market_repo_to_parquet_window(
+        self,
+        tickers: Set[str],
+        as_of_date: date,
+    ) -> None:
+        """
+        Persists a consolidated `(date, ticker)` MultiIndex Parquet window to
+        `data/cache/market_data_window.parquet` so standalone `--stage evaluate` can
+        hydrate directly from `data/cache/market_data_window.parquet`.
+        """
+        frames: List[pd.DataFrame] = []
+        for ticker in sorted(tickers):
+            df = self.market_repo.load_ohlcv(
+                ticker,
+                lookback_days=self.settings.backtest_lookback_days,
+            )
+            if df is None or df.empty:
+                continue
+            sub = df.rename(
+                columns={
+                    "Open": "open",
+                    "High": "high",
+                    "Low": "low",
+                    "Close": "close",
+                    "Volume": "volume",
+                }
+            ).copy()
+            sub.index.name = "date"
+            sub = sub.reset_index()
+            sub["ticker"] = ticker
+            sub["dividends"] = 0.0
+            sub["splits"] = 0.0
+            frames.append(
+                sub.loc[
+                    :,
+                    ["date", "ticker", "open", "high", "low", "close", "volume", "dividends", "splits"],
+                ]
+            )
+
+        if not frames:
+            return
+
+        combined = pd.concat(frames, axis=0)
+        combined["date"] = pd.to_datetime(combined["date"]).dt.tz_localize(None).dt.normalize()
+        combined = combined.loc[combined["date"] <= pd.Timestamp(as_of_date)]
+        combined = (
+            combined.drop_duplicates(subset=["date", "ticker"], keep="last")
+            .set_index(["date", "ticker"])
+            .sort_index()
+        )
+        target_path = self.market_window_parquet_path
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            combined.to_parquet(target_path, engine="pyarrow", compression="snappy")
+        except Exception as exc:
+            self.logger.warning(f"Failed writing consolidated market_data_window.parquet: {exc}")
 
     def _resolve_active_data_provider_name(self) -> str:
         """
@@ -671,6 +790,7 @@ class QuantPipelineOrchestrator:
         target_date: date,
         retry_attempts: int,
         retry_backoff_sec: int,
+        precomputed_universe: Optional[Dict[str, List[str]]] = None,
     ) -> Dict[str, List[str]]:
         """
         Stage 3 (DATA_INGESTION_AND_AUDIT):
@@ -694,6 +814,7 @@ class QuantPipelineOrchestrator:
                     active_indices=active_indices,
                     excluded_tickers=global_excluded_tickers,
                     as_of_date=target_date,
+                    precomputed_universe=precomputed_universe,
                 )
                 if active_indices
                 else {}
@@ -732,6 +853,15 @@ class QuantPipelineOrchestrator:
             )
 
             if coverage_ratio >= self.MIN_T0_COVERAGE_RATIO:
+                benchmark_symbols = {
+                    cfg.benchmark_ticker.strip().upper()
+                    for cfg in active_indices.values()
+                    if cfg.is_active
+                }
+                self._export_market_repo_to_parquet_window(
+                    tickers=audit_universe | benchmark_symbols,
+                    as_of_date=target_date,
+                )
                 return synced_constituents_map
 
             if attempt < max_attempts:
@@ -897,6 +1027,7 @@ class QuantPipelineOrchestrator:
         target_date: date,
         active_data_provider: Optional[str] = None,
         alpaca_data_feed: Optional[str] = None,
+        funnel_metrics: Optional[Dict[str, int]] = None,
     ) -> None:
         """
         Stage 5 (ATOMIC_STATE_PERSISTENCE):
@@ -931,7 +1062,7 @@ class QuantPipelineOrchestrator:
                     hb_kwargs["alpaca_data_feed"] = resolved_feed
             except (TypeError, ValueError):
                 pass
-            heartbeat_payload = save_hb_fn(**hb_kwargs)
+            heartbeat_payload = dict(save_hb_fn(**hb_kwargs) or {})
             heat_pct = float(heartbeat_payload.get("current_portfolio_heat_pct", 0.0))
             open_positions_count = int(heartbeat_payload.get("open_positions_count", 0))
             total_equity = float(heartbeat_payload.get("total_equity", 0.0))
@@ -963,10 +1094,23 @@ class QuantPipelineOrchestrator:
                 "open_positions_count": open_positions_count,
                 "total_equity": total_equity,
             }
-            atomic_write_json(
-                self.settings.virtual_portfolio_path.parent / "eod_heartbeat.json",
-                heartbeat_payload,
-            )
+
+        if funnel_metrics:
+            heartbeat_payload.update(funnel_metrics)
+
+        heartbeat_payload.setdefault("active_data_provider", resolved_provider)
+        heartbeat_payload.setdefault("alpaca_data_feed", resolved_feed)
+
+        data_dir = self.settings.virtual_portfolio_path.parent
+        state_dir = data_dir / "state"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(data_dir / "eod_heartbeat.json", heartbeat_payload)
+        atomic_write_json(state_dir / "eod_heartbeat.json", heartbeat_payload)
+        try:
+            serialized_state = json.loads(state.model_dump_json())
+            atomic_write_json(state_dir / "virtual_portfolio.json", serialized_state)
+        except Exception as state_copy_exc:
+            self.logger.debug(f"Mirroring virtual_portfolio.json to data/state skipped: {state_copy_exc}")
 
         self.logger.info(
             f"[Stage 5: ATOMIC_STATE_PERSISTENCE] Persisted ledger and eod_heartbeat.json "
@@ -975,6 +1119,491 @@ class QuantPipelineOrchestrator:
             f"heat={heat_pct:.2f}%, open_positions={open_positions_count})."
         )
 
+    def _load_initialized_state(
+        self,
+        target_date: date,
+    ) -> Tuple[MultiTenantStateStoreSchema, Dict[str, IndexConfigSchema]]:
+        """Loads `virtual_portfolio.json` (or `data/state/virtual_portfolio.json`) and active index registry."""
+        data_dir = self.settings.virtual_portfolio_path.parent
+        state_vp_path = data_dir / "state" / "virtual_portfolio.json"
+        if not self.settings.virtual_portfolio_path.is_file() and state_vp_path.is_file():
+            self.settings.virtual_portfolio_path.parent.mkdir(parents=True, exist_ok=True)
+            self.settings.virtual_portfolio_path.write_text(
+                state_vp_path.read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+
+        state = self.state_repo.load_state()
+        if self.settings.index_registry_path.is_file():
+            latest_registry = load_index_registry(self.settings.index_registry_path)
+            state = MultiTenantStateStoreSchema(
+                schema_version=state.schema_version,
+                last_updated_utc=state.last_updated_utc,
+                index_registry=latest_registry,
+                tenant_portfolios=state.tenant_portfolios,
+            )
+        elif not state.index_registry:
+            registry = load_index_registry(self.settings.index_registry_path)
+            state = MultiTenantStateStoreSchema(
+                schema_version=state.schema_version,
+                last_updated_utc=state.last_updated_utc,
+                index_registry=registry,
+                tenant_portfolios=state.tenant_portfolios,
+            )
+
+        state = self.ensure_default_tenant_initialized(state, target_date)
+        active_indices: Dict[str, IndexConfigSchema] = {
+            idx_id: cfg
+            for idx_id, cfg in state.index_registry.items()
+            if cfg.is_active
+        }
+        return state, active_indices
+
+    def run_universe_stage(
+        self,
+        as_of_date: Optional[date] = None,
+    ) -> Dict[str, List[str]]:
+        """
+        Standalone Stage 1 (`--stage universe` / `UNIVERSE_DISCOVERY`):
+        Executes the Two-Stage Dynamic Liquidity Funnel and atomically persists
+        `data/cache/active_universe.json`.
+        """
+        target_date = resolve_t0_date(as_of_date)
+        self.logger.info(
+            f"=== [Stage 1: UNIVERSE_DISCOVERY] Refreshing dynamic liquid universe (target_date={target_date}) ==="
+        )
+        tiers = self.sliding_window_orchestrator.refresh_dynamic_universe(
+            universe_path=self.active_universe_cache_path,
+        )
+        return tiers
+
+    def run_ingest_stage(
+        self,
+        as_of_date: Optional[date] = None,
+        retry_attempts: int = 3,
+        retry_backoff_sec: int = 600,
+    ) -> Dict[str, List[str]]:
+        """
+        Standalone Stage 2 (`--stage ingest` / `DATA_INGESTION_AND_AUDIT`):
+        Loads `data/cache/active_universe.json` (refreshing if missing/stale),
+        synchronizes the 500-day OHLCV Parquet sliding window with `t-1` corporate
+        action reconciliation, and verifies >= 98% T_0 settlement completeness.
+        """
+        target_date = resolve_t0_date(as_of_date)
+        state, active_indices = self._load_initialized_state(target_date)
+        tenant_holding_sets: List[Set[str]] = [
+            {t.strip().upper() for t in ledger.open_positions.keys()}
+            for ledger in state.tenant_portfolios.values()
+        ]
+        all_open_position_tickers: Set[str] = (
+            set().union(*tenant_holding_sets) if tenant_holding_sets else set()
+        )
+        universally_held_tickers: Set[str] = (
+            set.intersection(*tenant_holding_sets) if tenant_holding_sets else set()
+        )
+        global_excluded_tickers: Set[str] = universally_held_tickers - all_open_position_tickers
+
+        universe_tiers = self.sliding_window_orchestrator.load_or_refresh_universe(
+            universe_path=self.active_universe_cache_path,
+            excluded_tickers=global_excluded_tickers,
+        )
+        return self._ingest_with_settlement_retry(
+            active_indices=active_indices,
+            global_excluded_tickers=global_excluded_tickers,
+            all_open_position_tickers=all_open_position_tickers,
+            target_date=target_date,
+            retry_attempts=retry_attempts,
+            retry_backoff_sec=retry_backoff_sec,
+            precomputed_universe=universe_tiers,
+        )
+
+    def run_evaluate_stage(
+        self,
+        as_of_date: Optional[date] = None,
+        synced_constituents_map: Optional[Dict[str, List[str]]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Standalone Stage 3 (`--stage evaluate` / `QUANT_EVALUATION_AND_PERSIST`):
+        Loads cached universe and Parquet OHLCV window, executes screening, 500-day
+        meta-labeling backtests, and Triple-Barrier portfolio reconciliation, and
+        atomically persists `virtual_portfolio.json` and `eod_heartbeat.json`.
+        """
+        target_date = resolve_t0_date(as_of_date)
+        effective_dry_run = self._is_effective_dry_run()
+        user_prefs = load_user_guardrails(PRIMARY_SIRIX_USER_ID)
+        kill_switch_active = user_prefs.guardrails.kill_switch_active
+
+        state, active_indices = self._load_initialized_state(target_date)
+        self._hydrate_market_repo_from_parquet_window()
+
+        tenant_holding_sets: List[Set[str]] = [
+            {t.strip().upper() for t in ledger.open_positions.keys()}
+            for ledger in state.tenant_portfolios.values()
+        ]
+        universally_held_tickers: Set[str] = (
+            set.intersection(*tenant_holding_sets) if tenant_holding_sets else set()
+        )
+
+        if synced_constituents_map is None:
+            cached_tiers = self.ingestion_pipeline._load_active_universe_cache()
+            if cached_tiers is not None:
+                synced_constituents_map = cached_tiers
+            else:
+                synced_constituents_map = {
+                    idx_id: self.provider.fetch_index_constituents(cfg)
+                    for idx_id, cfg in active_indices.items()
+                }
+
+        benchmark_frames: Dict[str, pd.DataFrame] = {}
+        for idx_id, cfg in active_indices.items():
+            bench_symbol = cfg.benchmark_ticker.strip().upper()
+            if bench_symbol not in benchmark_frames:
+                bench_df = self.market_repo.load_ohlcv(
+                    bench_symbol,
+                    lookback_days=self.settings.backtest_lookback_days,
+                )
+                if bench_df is not None and not bench_df.empty:
+                    benchmark_frames[bench_symbol] = bench_df
+
+        primary_signals_by_index: Dict[str, List[DirectionalSignalSchema]] = {}
+        approved_signals: List[MetaLabeledSignalSchema] = []
+        vetoed_signals: List[MetaLabeledSignalSchema] = []
+        evaluated_tickers: Set[str] = set()
+        passed_tests_tickers: Set[str] = set()
+
+        for idx_id, idx_cfg in active_indices.items():
+            bench_symbol = idx_cfg.benchmark_ticker.strip().upper()
+            bench_df = benchmark_frames.get(bench_symbol)
+            if bench_df is None or bench_df.empty:
+                self.logger.warning(
+                    f"Benchmark '{bench_symbol}' unavailable for index '{idx_id}'; skipping screening."
+                )
+                continue
+
+            constituent_tickers = synced_constituents_map.get(idx_id, [])
+            ohlcv_index_map: Dict[str, pd.DataFrame] = {}
+            for ticker in constituent_tickers:
+                if ticker in universally_held_tickers:
+                    continue
+                t_df = self.market_repo.load_ohlcv(
+                    ticker,
+                    lookback_days=self.settings.backtest_lookback_days,
+                )
+                if t_df is not None and not t_df.empty:
+                    ohlcv_index_map[ticker] = t_df
+
+            spread_map = self.provider.fetch_current_quotes_spread_proxy(
+                list(ohlcv_index_map.keys())
+            )
+
+            shortlisted_primary = self.screening_engine.screen_index_universe(
+                ohlcv_map=ohlcv_index_map,
+                benchmark_df=bench_df,
+                index_cfg=idx_cfg,
+                as_of_date=target_date,
+                spread_map=spread_map,
+                excluded_tickers=universally_held_tickers,
+                top_n=self.settings.top_n_candidates_per_index,
+            )
+            evaluated_tickers.update(
+                getattr(self.screening_engine, "last_screen_evaluated_tickers", None)
+                or ohlcv_index_map.keys()
+            )
+            passed_tests_tickers.update(
+                getattr(self.screening_engine, "last_screen_passed_tickers", None)
+                or {sig.ticker for sig in shortlisted_primary}
+            )
+            primary_signals_by_index[idx_id] = shortlisted_primary
+
+            for prim_sig in shortlisted_primary:
+                asset_df = ohlcv_index_map.get(prim_sig.ticker)
+                if asset_df is None or asset_df.empty:
+                    continue
+
+                meta_sig = self.backtest_engine.evaluate_candidate(
+                    signal=prim_sig,
+                    asset_df=asset_df,
+                    benchmark_df=bench_df,
+                    index_cfg=idx_cfg,
+                )
+                if meta_sig.is_approved:
+                    approved_signals.append(meta_sig)
+                else:
+                    vetoed_signals.append(meta_sig)
+
+        evaluated_count = len(evaluated_tickers)
+        passed_tests_count = len(passed_tests_tickers)
+        final_stage_count = len({sig.primary_signal.ticker for sig in approved_signals})
+
+        total_opened_count = 0
+        total_closed_count = 0
+        per_tenant_actions: List[
+            Tuple[
+                VirtualPortfolioLedgerSchema,
+                List[TripleBarrierPositionSchema],
+                List[ClosedTradeAuditSchema],
+            ]
+        ] = []
+
+        for portfolio_id, ledger in state.tenant_portfolios.items():
+            tenant_open_ohlcv: Dict[str, pd.DataFrame] = {}
+            for held_ticker in list(ledger.open_positions.keys()):
+                held_df = self.market_repo.load_ohlcv(
+                    held_ticker,
+                    lookback_days=self.settings.screening_lookback_days,
+                )
+                if held_df is not None and not held_df.empty:
+                    held_df = held_df.copy()
+                    held_df["ATR_14"] = FeatureEngineer.compute_atr_14(held_df, period=14)
+                    tenant_open_ohlcv[held_ticker] = held_df
+
+            closed_trades: List[ClosedTradeAuditSchema] = (
+                self.reconciler.reconcile_open_positions(
+                    ledger=ledger,
+                    ohlcv_map=tenant_open_ohlcv,
+                    index_registry=state.index_registry,
+                    as_of_date=target_date,
+                )
+            )
+
+            effective_signals = [] if kill_switch_active else approved_signals
+            opened_positions: List[TripleBarrierPositionSchema] = (
+                self.reconciler.allocate_new_signals(
+                    ledger=ledger,
+                    approved_signals=effective_signals,
+                    as_of_date=target_date,
+                )
+            )
+
+            total_closed_count += len(closed_trades)
+            total_opened_count += len(opened_positions)
+            per_tenant_actions.append((ledger, opened_positions, closed_trades))
+
+        active_data_provider = self._resolve_active_data_provider_name()
+        alpaca_feed_tier = str(
+            getattr(self.settings, "alpaca_data_feed", "iex") or "iex"
+        ).strip().lower()
+
+        funnel_metrics = {
+            "evaluated_count": evaluated_count,
+            "passed_tests_count": passed_tests_count,
+            "final_stage_count": final_stage_count,
+            "opened_count": total_opened_count,
+            "closed_count": total_closed_count,
+        }
+
+        if not effective_dry_run:
+            self._persist_production_state_and_heartbeat(
+                state=state,
+                target_date=target_date,
+                active_data_provider=active_data_provider,
+                alpaca_data_feed=alpaca_feed_tier,
+                funnel_metrics=funnel_metrics,
+            )
+            for ledger, _, _ in per_tenant_actions:
+                self.cloud_exporter.export_all(
+                    ledger=ledger,
+                    user_id=PRIMARY_SIRIX_USER_ID,
+                    approved_signals=approved_signals,
+                    vetoed_signals=vetoed_signals,
+                    as_of_date=target_date,
+                )
+        else:
+            self.logger.info(
+                "[Stage 5: ATOMIC_STATE_PERSISTENCE] [DRY-RUN] Skipped persistent "
+                "state writes to virtual_portfolio.json, eod_heartbeat.json, and GCS."
+            )
+
+        return {
+            "as_of_date": target_date,
+            "state": state,
+            "active_indices": active_indices,
+            "active_data_provider": active_data_provider,
+            "alpaca_feed_tier": alpaca_feed_tier,
+            "evaluated_count": evaluated_count,
+            "passed_tests_count": passed_tests_count,
+            "final_stage_count": final_stage_count,
+            "primary_signals_by_index": primary_signals_by_index,
+            "approved_signals": approved_signals,
+            "vetoed_signals": vetoed_signals,
+            "per_tenant_actions": per_tenant_actions,
+            "total_opened_count": total_opened_count,
+            "total_closed_count": total_closed_count,
+        }
+
+    def run_notify_stage(
+        self,
+        as_of_date: Optional[date] = None,
+        eval_context: Optional[Dict[str, Any]] = None,
+    ) -> Dict[UUID, TenantDailyReportPayload]:
+        """
+        Standalone Stage 4 (`--stage notify` / `TELEMETRY_AND_HEARTBEAT`):
+        Dispatches the formatted HTML executive report to Telegram using either in-memory
+        evaluation results (`--stage all`) or persisted state/heartbeat artifacts
+        (`data/state/virtual_portfolio.json` and `data/state/eod_heartbeat.json`).
+        """
+        target_date = resolve_t0_date(as_of_date)
+        effective_dry_run = self._is_effective_dry_run()
+        tenant_reports: Dict[UUID, TenantDailyReportPayload] = {}
+
+        if eval_context is not None:
+            active_data_provider = str(
+                eval_context.get("active_data_provider") or self._resolve_active_data_provider_name()
+            )
+            alpaca_feed_tier = str(
+                eval_context.get("alpaca_feed_tier")
+                or getattr(self.settings, "alpaca_data_feed", "iex")
+                or "iex"
+            ).strip().lower()
+            evaluated_count = int(eval_context.get("evaluated_count", 0))
+            passed_tests_count = int(eval_context.get("passed_tests_count", 0))
+            final_stage_count = int(eval_context.get("final_stage_count", 0))
+            approved_signals = list(eval_context.get("approved_signals", []))
+            vetoed_signals = list(eval_context.get("vetoed_signals", []))
+            per_tenant_actions = list(eval_context.get("per_tenant_actions", []))
+            total_opened_count = int(eval_context.get("total_opened_count", 0))
+            total_closed_count = int(eval_context.get("total_closed_count", 0))
+        else:
+            state, _ = self._load_initialized_state(target_date)
+            data_dir = self.settings.virtual_portfolio_path.parent
+            hb_candidates = [
+                data_dir / "state" / "eod_heartbeat.json",
+                data_dir / "eod_heartbeat.json",
+                Path("data/state/eod_heartbeat.json"),
+                Path("data/eod_heartbeat.json"),
+            ]
+            hb_data: Dict[str, Any] = {}
+            for hb_path in hb_candidates:
+                if hb_path.is_file():
+                    try:
+                        hb_data = json.loads(hb_path.read_text(encoding="utf-8"))
+                        break
+                    except Exception:
+                        continue
+
+            active_data_provider = str(
+                hb_data.get("active_data_provider") or self._resolve_active_data_provider_name()
+            ).strip().lower()
+            alpaca_feed_tier = str(
+                hb_data.get("alpaca_data_feed")
+                or getattr(self.settings, "alpaca_data_feed", "iex")
+                or "iex"
+            ).strip().lower()
+            evaluated_count = int(hb_data.get("evaluated_count", 0))
+            passed_tests_count = int(hb_data.get("passed_tests_count", 0))
+            final_stage_count = int(hb_data.get("final_stage_count", 0))
+            approved_signals = []
+            vetoed_signals = []
+            per_tenant_actions = []
+            total_opened_count = 0
+            total_closed_count = 0
+
+            for ledger in state.tenant_portfolios.values():
+                opened_today = [
+                    pos
+                    for pos in ledger.open_positions.values()
+                    if pos.entry_date == target_date
+                ]
+                closed_today = [
+                    trade
+                    for trade in ledger.closed_trades_audit
+                    if trade.exit_date == target_date
+                ]
+                total_opened_count += len(opened_today)
+                total_closed_count += len(closed_today)
+                per_tenant_actions.append((ledger, opened_today, closed_today))
+
+        for ledger, opened_positions, closed_trades in per_tenant_actions:
+            report_payload = TenantDailyReportPayload(
+                as_of_date=target_date,
+                ledger=ledger,
+                opened_positions=opened_positions,
+                closed_trades=closed_trades,
+                approved_signals=approved_signals,
+                vetoed_signals=vetoed_signals,
+                dry_run=effective_dry_run,
+                evaluated_count=evaluated_count,
+                passed_tests_count=passed_tests_count,
+                final_stage_count=final_stage_count,
+                active_data_provider=active_data_provider,
+                alpaca_data_feed=alpaca_feed_tier,
+            )
+            tenant_reports[ledger.portfolio_id] = report_payload
+            try:
+                self.notifier.dispatch_tenant_report(report_payload)
+            except Exception as notify_exc:
+                self.logger.error(
+                    f"[Stage 6: TELEMETRY_AND_HEARTBEAT] Non-blocking Telegram dispatch "
+                    f"failed for portfolio {ledger.portfolio_id} (committed state preserved): {notify_exc}"
+                )
+
+        heartbeat_badge = "[DRY-RUN] " if effective_dry_run else ""
+        self.logger.info(
+            f"[Stage 6: TELEMETRY_AND_HEARTBEAT] {heartbeat_badge}EOD Heartbeat dispatched "
+            f"(date={target_date}, provider={active_data_provider}, evaluated={evaluated_count}, "
+            f"passed_gates={passed_tests_count}, final_approved={final_stage_count}, "
+            f"opened={total_opened_count}, closed={total_closed_count}, tenants={len(per_tenant_actions)})."
+        )
+        return tenant_reports
+
+    def run_stage(
+        self,
+        stage: str = "all",
+        as_of_date: Optional[date] = None,
+        retry_attempts: int = 3,
+        retry_backoff_sec: int = 600,
+    ) -> Dict[str, Any]:
+        """
+        Executes either the full 4-stage pipeline (`stage="all"`) or an individual
+        isolated stage (`"universe"`, `"ingest"`, `"evaluate"`, `"notify"`).
+        """
+        normalized_stage = (stage or "all").strip().lower()
+        if normalized_stage == "all":
+            return self.run_daily_cycle(
+                as_of_date=as_of_date,
+                retry_attempts=retry_attempts,
+                retry_backoff_sec=retry_backoff_sec,
+            )
+
+        target_date = resolve_t0_date(as_of_date)
+        lock_fh: Optional[IO[str]] = None
+        try:
+            lock_fh = self._acquire_pipeline_lock()
+            if normalized_stage == "universe":
+                tiers = self.run_universe_stage(as_of_date=target_date)
+                return {
+                    "stage": "universe",
+                    "as_of_date": target_date,
+                    "universe": tiers,
+                }
+            if normalized_stage == "ingest":
+                synced = self.run_ingest_stage(
+                    as_of_date=target_date,
+                    retry_attempts=retry_attempts,
+                    retry_backoff_sec=retry_backoff_sec,
+                )
+                return {
+                    "stage": "ingest",
+                    "as_of_date": target_date,
+                    "synced_constituents": synced,
+                }
+            if normalized_stage == "evaluate":
+                eval_res = self.run_evaluate_stage(as_of_date=target_date)
+                eval_res["stage"] = "evaluate"
+                return eval_res
+            if normalized_stage == "notify":
+                reports = self.run_notify_stage(as_of_date=target_date)
+                return {
+                    "stage": "notify",
+                    "as_of_date": target_date,
+                    "tenant_reports": reports,
+                }
+            raise ValueError(
+                f"Unsupported stage '{stage}'. Valid stages: all, universe, ingest, evaluate, notify."
+            )
+        finally:
+            self._release_pipeline_lock(lock_fh)
+
     def run_daily_cycle(
         self,
         as_of_date: Optional[date] = None,
@@ -982,7 +1611,7 @@ class QuantPipelineOrchestrator:
         retry_backoff_sec: int = 600,
     ) -> Dict[str, Any]:
         """
-        Executes the 6-stage daily EOD quantitative execution cycle:
+        Executes the daily EOD quantitative execution cycle:
         Stage 1/2: Load Multi-Tenant State, Guardrails & Active Index Registry
         Stage 3: Global Market Data Ingestion, t-1 Split Guard & >= 98% T_0 Audit
         Stage 4: Global Shared Compute & Per-Tenant Triple-Barrier Reconciliation
@@ -1018,34 +1647,7 @@ class QuantPipelineOrchestrator:
             current_stage = "Stage 2: PREFLIGHT_VERIFICATION"
             self._validate_preflight_secrets(effective_dry_run=effective_dry_run)
 
-            user_prefs = load_user_guardrails(PRIMARY_SIRIX_USER_ID)
-            kill_switch_active = user_prefs.guardrails.kill_switch_active
-
-            state = self.state_repo.load_state()
-            if self.settings.index_registry_path.is_file():
-                latest_registry = load_index_registry(self.settings.index_registry_path)
-                state = MultiTenantStateStoreSchema(
-                    schema_version=state.schema_version,
-                    last_updated_utc=state.last_updated_utc,
-                    index_registry=latest_registry,
-                    tenant_portfolios=state.tenant_portfolios,
-                )
-            elif not state.index_registry:
-                registry = load_index_registry(self.settings.index_registry_path)
-                state = MultiTenantStateStoreSchema(
-                    schema_version=state.schema_version,
-                    last_updated_utc=state.last_updated_utc,
-                    index_registry=registry,
-                    tenant_portfolios=state.tenant_portfolios,
-                )
-
-            state = self.ensure_default_tenant_initialized(state, target_date)
-
-            active_indices: Dict[str, IndexConfigSchema] = {
-                idx_id: cfg
-                for idx_id, cfg in state.index_registry.items()
-                if cfg.is_active
-            }
+            state, active_indices = self._load_initialized_state(target_date)
             if not active_indices:
                 self.logger.warning(
                     "[Stage 2: PREFLIGHT_VERIFICATION] Index Registry Kill-Switch active: "
@@ -1065,6 +1667,25 @@ class QuantPipelineOrchestrator:
             global_excluded_tickers: Set[str] = universally_held_tickers - all_open_position_tickers
 
             # -----------------------------------------------------------------
+            # Stage 2B — Dynamic Liquidity Universe Discovery (if Alpaca active or cache missing)
+            # -----------------------------------------------------------------
+            precomputed_universe: Optional[Dict[str, List[str]]] = None
+            if (
+                isinstance(self.data_provider.primary, AlpacaDataProvider)
+                or self.active_universe_cache_path.is_file()
+            ):
+                try:
+                    precomputed_universe = self.sliding_window_orchestrator.load_or_refresh_universe(
+                        universe_path=self.active_universe_cache_path,
+                        excluded_tickers=global_excluded_tickers,
+                    )
+                except Exception as univ_exc:
+                    self.logger.warning(
+                        f"Dynamic universe cache refresh skipped ({univ_exc}); falling back to provider index constituents."
+                    )
+                    precomputed_universe = None
+
+            # -----------------------------------------------------------------
             # Stage 3 — Data Ingestion, t-1 Split Guard & T_0 Completeness Audit
             # -----------------------------------------------------------------
             current_stage = "Stage 3: DATA_INGESTION_AND_AUDIT"
@@ -1075,205 +1696,38 @@ class QuantPipelineOrchestrator:
                 target_date=target_date,
                 retry_attempts=retry_attempts,
                 retry_backoff_sec=retry_backoff_sec,
+                precomputed_universe=precomputed_universe,
             )
 
-            benchmark_frames: Dict[str, pd.DataFrame] = {}
-            for idx_id, cfg in active_indices.items():
-                bench_symbol = cfg.benchmark_ticker.strip().upper()
-                if bench_symbol not in benchmark_frames:
-                    bench_df = self.market_repo.load_ohlcv(
-                        bench_symbol,
-                        lookback_days=self.settings.backtest_lookback_days,
-                    )
-                    if bench_df is not None and not bench_df.empty:
-                        benchmark_frames[bench_symbol] = bench_df
-
             # -----------------------------------------------------------------
-            # Stage 4 — Quant Evaluation (Screening, Meta-Labeling & Reconciliation)
+            # Stage 4 & 5 — Quant Evaluation & Atomic State Persistence
             # -----------------------------------------------------------------
             current_stage = "Stage 4: QUANT_EVALUATION"
-            primary_signals_by_index: Dict[str, List[DirectionalSignalSchema]] = {}
-            approved_signals: List[MetaLabeledSignalSchema] = []
-            vetoed_signals: List[MetaLabeledSignalSchema] = []
-            evaluated_tickers: Set[str] = set()
-            passed_tests_tickers: Set[str] = set()
-
-            for idx_id, idx_cfg in active_indices.items():
-                bench_symbol = idx_cfg.benchmark_ticker.strip().upper()
-                bench_df = benchmark_frames.get(bench_symbol)
-                if bench_df is None or bench_df.empty:
-                    self.logger.warning(
-                        f"Benchmark '{bench_symbol}' unavailable for index '{idx_id}'; skipping screening."
-                    )
-                    continue
-
-                constituent_tickers = synced_constituents_map.get(idx_id, [])
-                ohlcv_index_map: Dict[str, pd.DataFrame] = {}
-                for ticker in constituent_tickers:
-                    if ticker in universally_held_tickers:
-                        continue
-                    t_df = self.market_repo.load_ohlcv(
-                        ticker,
-                        lookback_days=self.settings.backtest_lookback_days,
-                    )
-                    if t_df is not None and not t_df.empty:
-                        ohlcv_index_map[ticker] = t_df
-
-                spread_map = self.provider.fetch_current_quotes_spread_proxy(
-                    list(ohlcv_index_map.keys())
-                )
-
-                shortlisted_primary = self.screening_engine.screen_index_universe(
-                    ohlcv_map=ohlcv_index_map,
-                    benchmark_df=bench_df,
-                    index_cfg=idx_cfg,
-                    as_of_date=target_date,
-                    spread_map=spread_map,
-                    excluded_tickers=universally_held_tickers,
-                    top_n=self.settings.top_n_candidates_per_index,
-                )
-                evaluated_tickers.update(
-                    getattr(self.screening_engine, "last_screen_evaluated_tickers", None)
-                    or ohlcv_index_map.keys()
-                )
-                passed_tests_tickers.update(
-                    getattr(self.screening_engine, "last_screen_passed_tickers", None)
-                    or {sig.ticker for sig in shortlisted_primary}
-                )
-                primary_signals_by_index[idx_id] = shortlisted_primary
-
-                for prim_sig in shortlisted_primary:
-                    asset_df = ohlcv_index_map.get(prim_sig.ticker)
-                    if asset_df is None or asset_df.empty:
-                        continue
-
-                    meta_sig = self.backtest_engine.evaluate_candidate(
-                        signal=prim_sig,
-                        asset_df=asset_df,
-                        benchmark_df=bench_df,
-                        index_cfg=idx_cfg,
-                    )
-                    if meta_sig.is_approved:
-                        approved_signals.append(meta_sig)
-                    else:
-                        vetoed_signals.append(meta_sig)
-
-            evaluated_count = len(evaluated_tickers)
-            passed_tests_count = len(passed_tests_tickers)
-            final_stage_count = len({sig.primary_signal.ticker for sig in approved_signals})
-
-            tenant_reports: Dict[UUID, TenantDailyReportPayload] = {}
-            total_opened_count = 0
-            total_closed_count = 0
-            per_tenant_actions: List[
-                Tuple[
-                    VirtualPortfolioLedgerSchema,
-                    List[TripleBarrierPositionSchema],
-                    List[ClosedTradeAuditSchema],
-                ]
-            ] = []
-
-            for portfolio_id, ledger in state.tenant_portfolios.items():
-                tenant_open_ohlcv: Dict[str, pd.DataFrame] = {}
-                for held_ticker in list(ledger.open_positions.keys()):
-                    held_df = self.market_repo.load_ohlcv(
-                        held_ticker,
-                        lookback_days=self.settings.screening_lookback_days,
-                    )
-                    if held_df is not None and not held_df.empty:
-                        held_df = held_df.copy()
-                        held_df["ATR_14"] = FeatureEngineer.compute_atr_14(held_df, period=14)
-                        tenant_open_ohlcv[held_ticker] = held_df
-
-                closed_trades: List[ClosedTradeAuditSchema] = (
-                    self.reconciler.reconcile_open_positions(
-                        ledger=ledger,
-                        ohlcv_map=tenant_open_ohlcv,
-                        index_registry=state.index_registry,
-                        as_of_date=target_date,
-                    )
-                )
-
-                effective_signals = [] if kill_switch_active else approved_signals
-                opened_positions: List[TripleBarrierPositionSchema] = (
-                    self.reconciler.allocate_new_signals(
-                        ledger=ledger,
-                        approved_signals=effective_signals,
-                        as_of_date=target_date,
-                    )
-                )
-
-                total_closed_count += len(closed_trades)
-                total_opened_count += len(opened_positions)
-                per_tenant_actions.append((ledger, opened_positions, closed_trades))
-
-            # -----------------------------------------------------------------
-            # Stage 5 — Atomic State Persistence & GCS Telemetry Export
-            # -----------------------------------------------------------------
-            current_stage = "Stage 5: ATOMIC_STATE_PERSISTENCE"
-            active_data_provider = self._resolve_active_data_provider_name()
-            alpaca_feed_tier = str(
-                getattr(self.settings, "alpaca_data_feed", "iex") or "iex"
-            ).strip().lower()
-
-            if not effective_dry_run:
-                self._persist_production_state_and_heartbeat(
-                    state=state,
-                    target_date=target_date,
-                    active_data_provider=active_data_provider,
-                    alpaca_data_feed=alpaca_feed_tier,
-                )
-                for ledger, _, _ in per_tenant_actions:
-                    self.cloud_exporter.export_all(
-                        ledger=ledger,
-                        user_id=PRIMARY_SIRIX_USER_ID,
-                        approved_signals=approved_signals,
-                        vetoed_signals=vetoed_signals,
-                        as_of_date=target_date,
-                    )
-            else:
-                self.logger.info(
-                    "[Stage 5: ATOMIC_STATE_PERSISTENCE] [DRY-RUN] Skipped persistent "
-                    "state writes to virtual_portfolio.json, eod_heartbeat.json, and GCS."
-                )
+            eval_context = self.run_evaluate_stage(
+                as_of_date=target_date,
+                synced_constituents_map=synced_constituents_map,
+            )
 
             # -----------------------------------------------------------------
             # Stage 6 — Mandatory Daily Telemetry & Heartbeat Dispatch
             #           (Strictly Non-Blocking After Atomic State Commit)
             # -----------------------------------------------------------------
             current_stage = "Stage 6: TELEMETRY_AND_HEARTBEAT"
-
-            for ledger, opened_positions, closed_trades in per_tenant_actions:
-                report_payload = TenantDailyReportPayload(
-                    as_of_date=target_date,
-                    ledger=ledger,
-                    opened_positions=opened_positions,
-                    closed_trades=closed_trades,
-                    approved_signals=approved_signals,
-                    vetoed_signals=vetoed_signals,
-                    dry_run=effective_dry_run,
-                    evaluated_count=evaluated_count,
-                    passed_tests_count=passed_tests_count,
-                    final_stage_count=final_stage_count,
-                    active_data_provider=active_data_provider,
-                    alpaca_data_feed=alpaca_feed_tier,
-                )
-                tenant_reports[ledger.portfolio_id] = report_payload
-                try:
-                    self.notifier.dispatch_tenant_report(report_payload)
-                except Exception as notify_exc:
-                    self.logger.error(
-                        f"[Stage 6: TELEMETRY_AND_HEARTBEAT] Non-blocking Telegram dispatch "
-                        f"failed for portfolio {ledger.portfolio_id} (committed state preserved): {notify_exc}"
-                    )
-
-            heartbeat_badge = "[DRY-RUN] " if effective_dry_run else ""
-            self.logger.info(
-                f"[Stage 6: TELEMETRY_AND_HEARTBEAT] {heartbeat_badge}EOD Heartbeat dispatched "
-                f"(date={target_date}, provider={active_data_provider}, evaluated={evaluated_count}, "
-                f"passed_gates={passed_tests_count}, final_approved={final_stage_count}, "
-                f"opened={total_opened_count}, closed={total_closed_count}, tenants={len(per_tenant_actions)})."
+            tenant_reports = self.run_notify_stage(
+                as_of_date=target_date,
+                eval_context=eval_context,
             )
+
+            active_data_provider = str(eval_context["active_data_provider"])
+            evaluated_count = int(eval_context["evaluated_count"])
+            passed_tests_count = int(eval_context["passed_tests_count"])
+            final_stage_count = int(eval_context["final_stage_count"])
+            approved_signals = list(eval_context["approved_signals"])
+            vetoed_signals = list(eval_context["vetoed_signals"])
+            primary_signals_by_index = dict(eval_context["primary_signals_by_index"])
+            total_opened_count = int(eval_context["total_opened_count"])
+            total_closed_count = int(eval_context["total_closed_count"])
+            updated_state = eval_context["state"]
 
             # -----------------------------------------------------------------
             # SLA Verification & Telemetry Summary
@@ -1305,7 +1759,7 @@ class QuantPipelineOrchestrator:
                 "approved_signals": approved_signals,
                 "vetoed_signals": vetoed_signals,
                 "tenant_reports": tenant_reports,
-                "state": state,
+                "state": updated_state,
             }
 
         except Exception as exc:
@@ -1530,6 +1984,15 @@ def parse_cli_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         help="Execution mode: 'eod'/'daily' production worker, 'sandbox' harness, or 'reset' baseline reset.",
     )
     parser.add_argument(
+        "--stage",
+        choices=["all", "universe", "ingest", "evaluate", "notify"],
+        default="all",
+        help=(
+            "Modular execution stage: 'all' runs full pipeline sequentially, or run an isolated stage "
+            "('universe', 'ingest', 'evaluate', 'notify')."
+        ),
+    )
+    parser.add_argument(
         "--reset-portfolio",
         action="store_true",
         help="Execute operator-controlled $100,000.00 portfolio baseline reset and re-arm kill-switch.",
@@ -1670,7 +2133,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     orchestrator = QuantPipelineOrchestrator(settings=settings)
-    orchestrator.run_daily_cycle(
+    orchestrator.run_stage(
+        stage=args.stage,
         as_of_date=eval_date,
         retry_attempts=args.retry_attempts,
         retry_backoff_sec=args.retry_backoff_sec,
@@ -1680,3 +2144,4 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

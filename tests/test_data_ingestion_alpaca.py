@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Union
 from unittest.mock import MagicMock, patch
 from uuid import UUID
 
 import httpx
-import numpy as np
 import pandas as pd
 import pytest
 import requests
@@ -24,7 +24,7 @@ from src.data_ingestion import (
     build_composite_market_data_provider,
     build_market_data_provider,
 )
-from src.main import QuantPipelineOrchestrator
+from src.main import QuantPipelineOrchestrator, main, parse_cli_args
 from src.notifier import (
     TelegramDispatchService,
     TelegramHTMLFormatter,
@@ -48,7 +48,7 @@ from src.storage import (
 
 def _make_mock_response(
     status_code: int,
-    payload: Optional[Dict[str, Any]] = None,
+    payload: Optional[Union[Dict[str, Any], List[Dict[str, Any]]]] = None,
     text: str = "",
 ) -> MagicMock:
     resp = MagicMock(spec=requests.Response)
@@ -779,7 +779,10 @@ def test_orchestrator_commits_state_before_nonblocking_telegram_and_propagates_f
     dispatched_payloads: List[TenantDailyReportPayload] = []
     notifier = TelegramDispatchService(settings=settings)
 
-    def _recording_dispatch(payload: TenantDailyReportPayload, tenant_chat_id_override: Optional[str] = None) -> bool:
+    def _recording_dispatch(
+        payload: TenantDailyReportPayload,
+        tenant_chat_id_override: Optional[str] = None,
+    ) -> bool:
         event_log.append("telegram_dispatched")
         dispatched_payloads.append(payload)
         # Simulate an unexpected Telegram outage to prove non-blocking zero-override isolation
@@ -795,7 +798,11 @@ def test_orchestrator_commits_state_before_nonblocking_telegram_and_propagates_f
     )
 
     with (
-        patch.object(orchestrator.notifier, "dispatch_tenant_report", side_effect=_recording_dispatch),
+        patch.object(
+            orchestrator.notifier,
+            "dispatch_tenant_report",
+            side_effect=_recording_dispatch,
+        ),
         patch.object(orchestrator.cloud_exporter, "export_all", return_value=None),
     ):
         result = orchestrator.run_daily_cycle(
@@ -907,3 +914,426 @@ def test_sliding_window_t_minus_1_corporate_action_rehydrates_only_affected_tick
 
     split_closes = list(synced_df.xs("SPLIT", level="ticker")["close"])
     assert split_closes == pytest.approx([51.0, 52.0, 52.5])
+
+
+# =============================================================================
+# 5. DYNAMIC LIQUIDITY UNIVERSE FUNNEL & MODULAR --stage EXECUTION TESTS
+# =============================================================================
+
+
+def _int_to_alpha_ticker(idx: int) -> str:
+    """Generates deterministic 4-letter pure-alphabetic tickers (AAAA..ZZZZ) avoiding W/R/U/P 5-char rules."""
+    c0 = chr(ord("A") + ((idx // (26 * 26 * 26)) % 26))
+    c1 = chr(ord("A") + ((idx // (26 * 26)) % 26))
+    c2 = chr(ord("A") + ((idx // 26) % 26))
+    c3 = chr(ord("A") + (idx % 26))
+    return f"{c0}{c1}{c2}{c3}"
+
+
+def test_alpaca_discover_liquid_universe_filters_assets_chunks_snapshots_and_splits_tiers() -> None:
+    provider = AlpacaDataProvider(
+        api_key="PKTEST1234567890ABCD",
+        secret_key="test_secret_key_for_universe_funnel",
+        feed="iex",
+    )
+
+    # Generate 1,005 valid common equities to verify 1,000-ticker snapshot chunking (1000 + 5)
+    valid_Generated = [_int_to_alpha_ticker(i) for i in range(1, 1004)]  # 1,003 generated
+    # Plus 2 share-class valid tickers = 1,005 valid symbols total
+    assets_payload: List[Dict[str, Any]] = [
+        {
+            "symbol": "BRK.B",
+            "name": "Berkshire Hathaway Inc. Class B",
+            "status": "active",
+            "tradable": True,
+            "class": "us_equity",
+            "exchange": "NYSE",
+        },
+        {
+            "symbol": "MOG.A",
+            "name": "Moog Inc. Class A",
+            "status": "active",
+            "tradable": True,
+            "class": "us_equity",
+            "exchange": "NYSE",
+        },
+        # Filtered out: tradable == False
+        {
+            "symbol": "DEAD",
+            "name": "Untradable Corp",
+            "status": "active",
+            "tradable": False,
+            "class": "us_equity",
+            "exchange": "NYSE",
+        },
+        # Filtered out: OTC exchange
+        {
+            "symbol": "OTCX",
+            "name": "OTC Penny Corp",
+            "status": "active",
+            "tradable": True,
+            "class": "us_equity",
+            "exchange": "OTC",
+        },
+        # Filtered out: Warrant (5-letter ending in W + warrant name)
+        {
+            "symbol": "ACMEW",
+            "name": "Acme Acquisition Corp Warrant",
+            "status": "active",
+            "tradable": True,
+            "class": "us_equity",
+            "exchange": "NASDAQ",
+        },
+        # Filtered out: Unit (-U suffix)
+        {
+            "symbol": "SPAC.U",
+            "name": "SPAC Holdings Unit",
+            "status": "active",
+            "tradable": True,
+            "class": "us_equity",
+            "exchange": "NYSE",
+        },
+        # Filtered out: Preferred share (name token + -PR suffix)
+        {
+            "symbol": "BANK.PR",
+            "name": "Bank Corp Preferred Series A",
+            "status": "active",
+            "tradable": True,
+            "class": "us_equity",
+            "exchange": "NYSE",
+        },
+        # Filtered out: In excluded_tickers denylist
+        {
+            "symbol": "SPSX",
+            "name": "Delisted Legacy Corp",
+            "status": "active",
+            "tradable": True,
+            "class": "us_equity",
+            "exchange": "NASDAQ",
+        },
+    ]
+
+    for sym in valid_Generated:
+        assets_payload.append(
+            {
+                "symbol": sym,
+                "name": f"{sym} Common Holdings Inc",
+                "status": "active",
+                "tradable": True,
+                "class": "us_equity",
+                "exchange": "NASDAQ",
+            }
+        )
+
+    snapshot_requests: List[List[str]] = []
+
+    def _fake_session_get(url: str, params: Dict[str, Any], timeout: float) -> MagicMock:
+        if url == AlpacaDataProvider.ASSETS_URL:
+            assert params == {"status": "active", "asset_class": "us_equity"}
+            return _make_mock_response(200, payload=assets_payload)
+
+        assert url == AlpacaDataProvider.SNAPSHOTS_URL
+        assert params["feed"] == "iex"
+        batch_syms = params["symbols"].split(",")
+        snapshot_requests.append(batch_syms)
+
+        snap_map: Dict[str, Any] = {}
+        for sym in batch_syms:
+            if sym == "BRK.B":
+                # Close $450 * Vol 100,000 = $45,000,000 (>= $25M -> SP_400)
+                snap_map[sym] = {"dailyBar": {"c": 450.0, "v": 100_000}}
+            elif sym == "MOG.A":
+                # Close $200 * Vol 50,000 = $10,000,000 ($3M..$25M -> RUT_2000)
+                snap_map[sym] = {"dailyBar": {"c": 200.0, "v": 50_000}}
+            elif sym == valid_Generated[0]:
+                # Filtered out by price gate: Close $4.50 < $5.00 even though dollar vol is $9M
+                snap_map[sym] = {"dailyBar": {"c": 4.5, "v": 2_000_000}}
+            elif sym == valid_Generated[1]:
+                # Filtered out by dollar volume gate: Close $10 * Vol 200,000 = $2,000,000 < $3M
+                snap_map[sym] = {"dailyBar": {"c": 10.0, "v": 200_000}}
+            elif sym == valid_Generated[2]:
+                # Mid-cap liquid: Close $50 * Vol 600,000 = $30,000,000 (>= $25M -> SP_400)
+                snap_map[sym] = {"dailyBar": {"c": 50.0, "v": 600_000}}
+            else:
+                # Small-cap liquid: Close $20 * Vol 250,000 = $5,000,000 ($3M..$25M -> RUT_2000)
+                snap_map[sym] = {"dailyBar": {"c": 20.0, "v": 250_000}}
+
+        return _make_mock_response(200, payload=snap_map)
+
+    with patch.object(provider.session, "get", side_effect=_fake_session_get):
+        tiers = provider.discover_liquid_universe(
+            excluded_tickers={"SPSX"},
+            min_price=5.0,
+            min_dollar_vol=3_000_000.0,
+        )
+
+    # 1,005 eligible assets chunked into batches of 1,000 -> [1000, 5]
+    assert len(snapshot_requests) == 2
+    assert len(snapshot_requests[0]) == 1000
+    assert len(snapshot_requests[1]) == 5
+
+    # Verify excluded & non-common assets never queried in snapshots
+    all_queried_snapshots = {s for batch in snapshot_requests for s in batch}
+    for forbidden in ("DEAD", "OTCX", "ACMEW", "SPAC.U", "BANK.PR", "SPSX"):
+        assert forbidden not in all_queried_snapshots
+
+    # Verify $25M tier split and canonical hyphenated output
+    assert set(tiers.keys()) == {"SP_400", "RUT_2000"}
+    assert tiers["SP_400"] == ["BRK-B", valid_Generated[2]]
+    assert "MOG-A" in tiers["RUT_2000"]
+    assert valid_Generated[0] not in tiers["RUT_2000"]
+    assert valid_Generated[1] not in tiers["RUT_2000"]
+    assert len(tiers["RUT_2000"]) == 1001
+
+
+def test_alpaca_discover_liquid_universe_falls_back_to_yfinance_when_unreachable() -> None:
+    fallback_stub = _StubMarketDataProvider(
+        "yfinance",
+        constituents=["MDY1", "IWM1", "SPSX"],
+    )
+    provider = AlpacaDataProvider(
+        api_key="PKTEST1234567890ABCD",
+        secret_key="test_secret_key_for_fallback",
+        feed="iex",
+        max_retries=1,
+        constituent_fetcher=fallback_stub,
+    )
+
+    with patch.object(
+        provider.session,
+        "get",
+        return_value=_make_mock_response(503, text="Alpaca assets outage"),
+    ):
+        tiers = provider.discover_liquid_universe(excluded_tickers={"SPSX"})
+
+    assert "SPSX" not in tiers["SP_400"]
+    assert "SPSX" not in tiers["RUT_2000"]
+    assert tiers["SP_400"] == ["MDY1", "IWM1"]
+
+
+def test_decoupled_sliding_window_refresh_universe_and_sync_market_data_window(
+    tmp_path: Path,
+) -> None:
+    d0 = date(2026, 11, 24)
+    denylist_file = tmp_path / "excluded_tickers.txt"
+    denylist_file.write_text("SPSX\n", encoding="utf-8")
+
+    class _DecoupledTestProvider(BaseMarketDataProvider):
+        provider_name = "alpaca"
+
+        def __init__(self) -> None:
+            self.discovery_calls = 0
+            self.ohlcv_batches: List[List[str]] = []
+
+        def discover_liquid_universe(
+            self,
+            excluded_tickers: Optional[Set[str]] = None,
+            min_price: float = 5.0,
+            min_dollar_vol: float = 3_000_000.0,
+        ) -> Dict[str, List[str]]:
+            self.discovery_calls += 1
+            return {
+                "SP_400": ["BRK-B", "SPSX"],
+                "RUT_2000": ["MOG-A"],
+            }
+
+        def fetch_index_constituents(self, index_id: str) -> List[str]:
+            return ["BRK-B"] if index_id == "SP_400" else ["MOG-A"]
+
+        def fetch_ohlcv_batch(
+            self,
+            tickers: List[str],
+            start_date: date,
+            end_date_inclusive: date,
+        ) -> pd.DataFrame:
+            self.ohlcv_batches.append(list(tickers))
+            frames = [
+                _make_multiindex_ohlcv(sym, [d0], [100.0])
+                for sym in tickers
+            ]
+            return pd.concat(frames, axis=0).sort_index()
+
+    provider = _DecoupledTestProvider()
+    parquet_path = tmp_path / "cache" / "market_data_window.parquet"
+    universe_path = tmp_path / "cache" / "active_universe.json"
+
+    orchestrator = SmartSlidingWindowOrchestrator(
+        provider=provider,
+        cache_path=parquet_path,
+        universe_path=universe_path,
+        max_window_bars=5,
+        min_required_bars=1,
+        excluded_tickers_path=denylist_file,
+    )
+
+    # 1. Stage 1: refresh_dynamic_universe persists active_universe.json without SPSX
+    persisted_tiers = orchestrator.refresh_dynamic_universe()
+    assert universe_path.is_file()
+    assert provider.discovery_calls == 1
+    assert persisted_tiers == {"SP_400": ["BRK-B"], "RUT_2000": ["MOG-A"]}
+    on_disk = json.loads(universe_path.read_text(encoding="utf-8"))
+    assert on_disk == {"SP_400": ["BRK-B"], "RUT_2000": ["MOG-A"]}
+
+    # 2. Stage 2: sync_market_data_window loads active_universe.json (without re-running discovery)
+    #    and unions with benchmarks (IWM, MDY) + held portfolio positions (HELD1)
+    window_df = orchestrator.sync_market_data_window(
+        held_tickers=["HELD1"],
+        as_of_date=d0,
+    )
+    assert provider.discovery_calls == 1
+    assert parquet_path.is_file()
+    synced_symbols = set(window_df.index.get_level_values("ticker").unique())
+    assert synced_symbols == {"BRK-B", "MOG-A", "IWM", "MDY", "HELD1"}
+
+
+def test_modular_cli_stages_execute_independently_from_persisted_artifacts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    d0 = date(2026, 11, 24)
+    dates = [date(2026, 11, 18), date(2026, 11, 19), date(2026, 11, 20), date(2026, 11, 23), d0]
+
+    # Verify CLI arg parser accepts all 5 choices and defaults to "all"
+    default_args = parse_cli_args([])
+    assert default_args.stage == "all"
+    for valid_stage in ("all", "universe", "ingest", "evaluate", "notify"):
+        parsed = parse_cli_args(["--mode", "eod", "--stage", valid_stage])
+        assert parsed.stage == valid_stage
+
+    frames = pd.concat(
+        [
+            _make_multiindex_ohlcv("IWM", dates, [200.0, 201.0, 202.0, 203.0, 204.0]),
+            _make_multiindex_ohlcv("MDY", dates, [500.0, 502.0, 504.0, 506.0, 508.0]),
+            _make_multiindex_ohlcv("BRK-B", dates, [450.0, 451.0, 452.0, 453.0, 454.0]),
+            _make_multiindex_ohlcv("MOG-A", dates, [180.0, 182.0, 184.0, 186.0, 188.0]),
+        ],
+        axis=0,
+    ).sort_index()
+
+    class _StageTestProvider(BaseMarketDataProvider):
+        provider_name = "alpaca"
+
+        def discover_liquid_universe(
+            self,
+            excluded_tickers: Optional[Set[str]] = None,
+            min_price: float = 5.0,
+            min_dollar_vol: float = 3_000_000.0,
+        ) -> Dict[str, List[str]]:
+            return {"SP_400": ["BRK-B"], "RUT_2000": ["MOG-A"]}
+
+        def fetch_index_constituents(self, index_id: str) -> List[str]:
+            return ["BRK-B"] if index_id == "SP_400" else ["MOG-A"]
+
+        def fetch_ohlcv_batch(
+            self,
+            tickers: List[str],
+            start_date: date,
+            end_date_inclusive: date,
+        ) -> pd.DataFrame:
+            return frames.loc[
+                frames.index.get_level_values("ticker").isin(tickers)
+            ].copy()
+
+    stage_provider = _StageTestProvider()
+    composite = CompositeMarketDataProvider(primary=stage_provider, fallback=stage_provider)
+
+    settings = SystemSettings(
+        base_dir=tmp_path,
+        environment="sandbox",
+        dry_run=False,
+        index_registry_path=tmp_path / "missing_registry.json",
+        virtual_portfolio_path=tmp_path / "data" / "virtual_portfolio.json",
+        parquet_data_dir=tmp_path / "data" / "ohlcv_parquet",
+        alpaca_api_key="PKTEST1234567890ABCD",
+        alpaca_secret_key="test_secret_modular_stages",
+        alpaca_data_feed="sip",
+        telegram_bot_token="123456789:TEST_BOT_TOKEN_0123456789ABCDEFGH123",
+        telegram_chat_id="-100111222333",
+    )
+
+    yf_delegate = MagicMock()
+    yf_delegate.fetch_index_constituents.side_effect = (
+        lambda cfg: ["BRK-B"] if cfg.index_id == "SP_400" else ["MOG-A"]
+    )
+    yf_delegate.fetch_current_quotes_spread_proxy.return_value = {
+        "BRK-B": 0.001,
+        "MOG-A": 0.001,
+    }
+    adapter = AlpacaCompositeMarketDataAdapter(
+        settings=settings,
+        composite_provider=composite,
+        yfinance_provider=yf_delegate,
+    )
+
+    dispatched_reports: List[TenantDailyReportPayload] = []
+
+    def _build_orchestrator() -> QuantPipelineOrchestrator:
+        notifier = TelegramDispatchService(settings=settings)
+        orch = QuantPipelineOrchestrator(
+            settings=settings,
+            provider=adapter,
+            data_provider=composite,
+            notifier=notifier,
+        )
+        return orch
+
+    monkeypatch.setattr("src.main.get_settings", lambda: settings)
+    monkeypatch.setattr("src.main.QuantPipelineOrchestrator", lambda settings=None: _build_orchestrator())
+
+    # 1. Standalone `--stage universe`
+    rc_univ = main(["--mode", "eod", "--stage", "universe", "--date", d0.isoformat(), "--force-run"])
+    assert rc_univ == 0
+    universe_file = tmp_path / "data" / "cache" / "active_universe.json"
+    assert universe_file.is_file()
+    assert json.loads(universe_file.read_text(encoding="utf-8")) == {
+        "SP_400": ["BRK-B"],
+        "RUT_2000": ["MOG-A"],
+    }
+
+    # 2. Standalone `--stage ingest`
+    rc_ingest = main(
+        [
+            "--mode",
+            "eod",
+            "--stage",
+            "ingest",
+            "--date",
+            d0.isoformat(),
+            "--force-run",
+            "--retry-attempts",
+            "1",
+            "--retry-backoff-sec",
+            "0",
+        ]
+    )
+    assert rc_ingest == 0
+    window_parquet = tmp_path / "data" / "cache" / "market_data_window.parquet"
+    assert window_parquet.is_file()
+
+    # 3. Standalone `--stage evaluate`
+    with patch("src.main.SirixCloudExporter.export_all", return_value=None):
+        rc_eval = main(
+            ["--mode", "eod", "--stage", "evaluate", "--date", d0.isoformat(), "--force-run"]
+        )
+    assert rc_eval == 0
+    assert (tmp_path / "data" / "virtual_portfolio.json").is_file()
+    assert (tmp_path / "data" / "state" / "virtual_portfolio.json").is_file()
+    assert (tmp_path / "data" / "state" / "eod_heartbeat.json").is_file()
+
+    # 4. Standalone `--stage notify`
+    with patch.object(
+        TelegramDispatchService,
+        "dispatch_tenant_report",
+        side_effect=lambda payload, tenant_chat_id_override=None: (
+            dispatched_reports.append(payload) or True
+        ),
+    ):
+        rc_notify = main(
+            ["--mode", "eod", "--stage", "notify", "--date", d0.isoformat(), "--force-run"]
+        )
+    assert rc_notify == 0
+    assert len(dispatched_reports) == 1
+    assert dispatched_reports[0].as_of_date == d0
+    assert dispatched_reports[0].active_data_provider == "alpaca"
+    assert dispatched_reports[0].alpaca_data_feed == "sip"
+
