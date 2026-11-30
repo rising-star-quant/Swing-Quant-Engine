@@ -1040,23 +1040,29 @@ def test_alpaca_discover_liquid_universe_filters_assets_chunks_snapshots_and_spl
         snap_map: Dict[str, Any] = {}
         for sym in batch_syms:
             if sym == "BRK.B":
-                # Close $450 * Vol 100,000 = $45,000,000 (>= $25M -> SP_400)
-                snap_map[sym] = {"dailyBar": {"c": 450.0, "v": 100_000}}
+                # Mid-session partial dailyBar ($45k) rescued by complete prevDailyBar ($1.5M >= $1M IEX -> SP_400)
+                snap_map[sym] = {
+                    "dailyBar": {"c": 450.0, "v": 100},
+                    "prevDailyBar": {"c": 445.0, "v": 3_400},
+                }
             elif sym == "MOG.A":
-                # Close $200 * Vol 50,000 = $10,000,000 ($3M..$25M -> RUT_2000)
-                snap_map[sym] = {"dailyBar": {"c": 200.0, "v": 50_000}}
+                # IEX small-cap liquid: Close $200 * Vol 2,500 = $500,000 ($150k..$1M -> RUT_2000)
+                snap_map[sym] = {"dailyBar": {"c": 200.0, "v": 2_500}}
             elif sym == valid_Generated[0]:
-                # Filtered out by price gate: Close $4.50 < $5.00 even though dollar vol is $9M
-                snap_map[sym] = {"dailyBar": {"c": 4.5, "v": 2_000_000}}
+                # Filtered out by price gate: Close $4.50 < $5.00 even though dollar vol is $900k
+                snap_map[sym] = {"dailyBar": {"c": 4.5, "v": 200_000}}
             elif sym == valid_Generated[1]:
-                # Filtered out by dollar volume gate: Close $10 * Vol 200,000 = $2,000,000 < $3M
-                snap_map[sym] = {"dailyBar": {"c": 10.0, "v": 200_000}}
+                # Filtered out by IEX dollar volume gate: Close $10 * Vol 10,000 = $100,000 < $150k
+                snap_map[sym] = {
+                    "dailyBar": {"c": 10.0, "v": 10_000},
+                    "prevDailyBar": {"c": 10.0, "v": 8_000},
+                }
             elif sym == valid_Generated[2]:
-                # Mid-cap liquid: Close $50 * Vol 600,000 = $30,000,000 (>= $25M -> SP_400)
-                snap_map[sym] = {"dailyBar": {"c": 50.0, "v": 600_000}}
+                # IEX mid-cap liquid: Close $50 * Vol 25,000 = $1,250,000 (>= $1M -> SP_400)
+                snap_map[sym] = {"dailyBar": {"c": 50.0, "v": 25_000}}
             else:
-                # Small-cap liquid: Close $20 * Vol 250,000 = $5,000,000 ($3M..$25M -> RUT_2000)
-                snap_map[sym] = {"dailyBar": {"c": 20.0, "v": 250_000}}
+                # IEX small-cap liquid: Close $20 * Vol 10,000 = $200,000 ($150k..$1M -> RUT_2000)
+                snap_map[sym] = {"dailyBar": {"c": 20.0, "v": 10_000}}
 
         return _make_mock_response(200, payload=snap_map)
 
@@ -1064,7 +1070,6 @@ def test_alpaca_discover_liquid_universe_filters_assets_chunks_snapshots_and_spl
         tiers = provider.discover_liquid_universe(
             excluded_tickers={"SPSX"},
             min_price=5.0,
-            min_dollar_vol=3_000_000.0,
         )
 
     # 1,005 eligible assets chunked into batches of 1,000 -> [1000, 5]
@@ -1077,13 +1082,57 @@ def test_alpaca_discover_liquid_universe_filters_assets_chunks_snapshots_and_spl
     for forbidden in ("DEAD", "OTCX", "ACMEW", "SPAC.U", "BANK.PR", "SPSX"):
         assert forbidden not in all_queried_snapshots
 
-    # Verify $25M tier split and canonical hyphenated output
+    # Verify IEX $1M tier split, max(dailyBar, prevDailyBar) rescue, and canonical hyphenated output
     assert set(tiers.keys()) == {"SP_400", "RUT_2000"}
     assert tiers["SP_400"] == ["BRK-B", valid_Generated[2]]
     assert "MOG-A" in tiers["RUT_2000"]
     assert valid_Generated[0] not in tiers["RUT_2000"]
     assert valid_Generated[1] not in tiers["RUT_2000"]
     assert len(tiers["RUT_2000"]) == 1001
+
+
+def test_alpaca_discover_liquid_universe_uses_sip_thresholds_when_feed_is_sip() -> None:
+    provider = AlpacaDataProvider(
+        api_key="PKTEST1234567890ABCD",
+        secret_key="test_secret_key_for_sip_funnel",
+        feed="sip",
+    )
+
+    assets_payload = [
+        {
+            "symbol": sym,
+            "name": f"{sym} Corp",
+            "status": "active",
+            "tradable": True,
+            "class": "us_equity",
+            "exchange": "NASDAQ",
+        }
+        for sym in ("MEGA", "SMAL", "ILLQ")
+    ]
+
+    def _fake_sip_get(url: str, params: Dict[str, Any], timeout: float) -> MagicMock:
+        if url == AlpacaDataProvider.ASSETS_URL:
+            return _make_mock_response(200, payload=assets_payload)
+        assert params["feed"] == "sip"
+        return _make_mock_response(
+            200,
+            payload={
+                # $30M >= $25M SIP threshold -> SP_400
+                "MEGA": {"dailyBar": {"c": 100.0, "v": 300_000}},
+                # $10M ($3M <= dv < $25M SIP threshold) -> RUT_2000 (via prevDailyBar max)
+                "SMAL": {
+                    "dailyBar": {"c": 50.0, "v": 20_000},
+                    "prevDailyBar": {"c": 50.0, "v": 200_000},
+                },
+                # $2M < $3M SIP min_dollar_vol -> filtered out
+                "ILLQ": {"dailyBar": {"c": 20.0, "v": 100_000}},
+            },
+        )
+
+    with patch.object(provider.session, "get", side_effect=_fake_sip_get):
+        tiers = provider.discover_liquid_universe(excluded_tickers=set(), min_price=5.0)
+
+    assert tiers == {"SP_400": ["MEGA"], "RUT_2000": ["SMAL"]}
 
 
 def test_alpaca_discover_liquid_universe_falls_back_to_yfinance_when_unreachable() -> None:
@@ -1129,7 +1178,7 @@ def test_decoupled_sliding_window_refresh_universe_and_sync_market_data_window(
             self,
             excluded_tickers: Optional[Set[str]] = None,
             min_price: float = 5.0,
-            min_dollar_vol: float = 3_000_000.0,
+            min_dollar_vol: Optional[float] = None,
         ) -> Dict[str, List[str]]:
             self.discovery_calls += 1
             return {
@@ -1217,7 +1266,7 @@ def test_modular_cli_stages_execute_independently_from_persisted_artifacts(
             self,
             excluded_tickers: Optional[Set[str]] = None,
             min_price: float = 5.0,
-            min_dollar_vol: float = 3_000_000.0,
+            min_dollar_vol: Optional[float] = None,
         ) -> Dict[str, List[str]]:
             return {"SP_400": ["BRK-B"], "RUT_2000": ["MOG-A"]}
 

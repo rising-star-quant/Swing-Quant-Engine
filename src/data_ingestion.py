@@ -1505,7 +1505,7 @@ class BaseMarketDataProvider(ABC):
         self,
         excluded_tickers: Optional[Set[str]] = None,
         min_price: float = 5.0,
-        min_dollar_vol: float = 3_000_000.0,
+        min_dollar_vol: Optional[float] = None,
     ) -> Dict[str, List[str]]:
         """
         Discovers the daily dynamic liquid universe partitioned into tier buckets
@@ -1547,7 +1547,8 @@ class AlpacaDataProvider(BaseMarketDataProvider):
     - Alpaca Market Data API v2 (`GET /v2/stocks/bars`) for Stage 2 Incremental OHLCV Sync
     Supports multi-symbol chunking (1,000 symbols/request for snapshots, 200 symbols/request for bars),
     cursor pagination (`next_page_token`), symbol format normalization (`BRK-B` <-> `BRK.B`),
-    America/New_York market-date conversion, and jittered backoff on HTTP 429/5xx.
+    America/New_York market-date conversion, feed-calibrated IEX/SIP liquidity thresholds,
+    and jittered backoff on HTTP 429/5xx.
     """
 
     provider_name: str = "alpaca"
@@ -1556,6 +1557,10 @@ class AlpacaDataProvider(BaseMarketDataProvider):
     SNAPSHOTS_URL: str = "https://data.alpaca.markets/v2/stocks/snapshots"
     MAX_CHUNK_SIZE: int = 200
     SNAPSHOT_CHUNK_SIZE: int = 1000
+    IEX_MIN_DOLLAR_VOL_DEFAULT: float = 150_000.0
+    SIP_MIN_DOLLAR_VOL_DEFAULT: float = 3_000_000.0
+    IEX_MID_CAP_DOLLAR_VOL_THRESHOLD: float = 1_000_000.0
+    SIP_MID_CAP_DOLLAR_VOL_THRESHOLD: float = 25_000_000.0
     MID_CAP_DOLLAR_VOL_THRESHOLD: float = 25_000_000.0
     VALID_FEEDS: Tuple[str, str] = ("iex", "sip")
     VALID_EXCHANGES: Set[str] = {"NYSE", "NASDAQ", "AMEX", "ARCA", "BATS", "IEXG"}
@@ -1700,63 +1705,104 @@ class AlpacaDataProvider(BaseMarketDataProvider):
         return canonical
 
     @staticmethod
+    def _extract_bar_price_and_dollar_volume(
+        bar: Any,
+    ) -> Optional[Tuple[float, float]]:
+        if not isinstance(bar, dict):
+            return None
+        raw_c = bar.get("c")
+        raw_v = bar.get("v")
+        if raw_c is None or raw_v is None:
+            return None
+        try:
+            close_price = float(raw_c)
+            volume = float(raw_v)
+        except (TypeError, ValueError):
+            return None
+        if (
+            not np.isfinite(close_price)
+            or not np.isfinite(volume)
+            or close_price <= 0.0
+            or volume < 0.0
+        ):
+            return None
+        return close_price, close_price * volume
+
+    @classmethod
     def _extract_snapshot_price_and_dollar_volume(
+        cls,
         snapshot: Dict[str, Any],
     ) -> Optional[Tuple[float, float]]:
         """
         Extracts `(close_price, daily_dollar_volume)` from an Alpaca `/v2/stocks/snapshots`
-        entry, preferring `dailyBar` and falling back to `prevDailyBar` when needed.
+        entry by evaluating the most complete session bar
+        (`max(daily_bar_dollar_vol, prev_daily_bar_dollar_vol)`) so mid-session manual runs
+        do not discard liquid stocks due to partial intraday volume.
         """
         if not isinstance(snapshot, dict):
             return None
 
-        bar = snapshot.get("dailyBar")
-        prev_bar = snapshot.get("prevDailyBar")
-        chosen_bar: Optional[Dict[str, Any]] = None
+        daily_metrics = cls._extract_bar_price_and_dollar_volume(snapshot.get("dailyBar"))
+        prev_metrics = cls._extract_bar_price_and_dollar_volume(snapshot.get("prevDailyBar"))
 
-        if isinstance(bar, dict) and bar.get("c") is not None and bar.get("v") is not None:
-            try:
-                if float(bar["c"]) > 0.0 and float(bar["v"]) > 0.0:
-                    chosen_bar = bar
-            except (TypeError, ValueError):
-                chosen_bar = None
-
-        if chosen_bar is None and isinstance(prev_bar, dict):
-            if prev_bar.get("c") is not None and prev_bar.get("v") is not None:
-                chosen_bar = prev_bar
-
-        if chosen_bar is None:
+        if daily_metrics is None and prev_metrics is None:
             return None
 
-        try:
-            close_price = float(chosen_bar["c"])
-            volume = float(chosen_bar["v"])
-        except (KeyError, TypeError, ValueError):
-            return None
+        if daily_metrics is not None and prev_metrics is not None:
+            close_price = daily_metrics[0]
+            daily_dollar_vol = max(daily_metrics[1], prev_metrics[1])
+            return close_price, daily_dollar_vol
 
-        if not np.isfinite(close_price) or not np.isfinite(volume) or close_price <= 0.0 or volume < 0.0:
-            return None
+        return daily_metrics if daily_metrics is not None else prev_metrics
 
-        return close_price, close_price * volume
+    def _resolve_liquidity_thresholds(
+        self,
+        min_dollar_vol: Optional[float] = None,
+    ) -> Tuple[float, float]:
+        """
+        Resolves feed-calibrated `(min_dollar_vol, mid_cap_split_threshold)`:
+        - Under `iex` (~2.5%-3% of consolidated US volume):
+          min_dollar_vol = $150,000 (~$5M consolidated SIP equivalent),
+          mid_cap_split = $1,000,000.
+        - Under `sip` (full consolidated tape):
+          min_dollar_vol = $3,000,000,
+          mid_cap_split = $25,000,000.
+        """
+        is_iex = self.feed == "iex"
+        default_min_dv = (
+            self.IEX_MIN_DOLLAR_VOL_DEFAULT if is_iex else self.SIP_MIN_DOLLAR_VOL_DEFAULT
+        )
+        effective_min_dv = default_min_dv if min_dollar_vol is None else float(min_dollar_vol)
+        mid_cap_split = (
+            self.IEX_MID_CAP_DOLLAR_VOL_THRESHOLD
+            if is_iex
+            else self.SIP_MID_CAP_DOLLAR_VOL_THRESHOLD
+        )
+        return effective_min_dv, mid_cap_split
 
     def discover_liquid_universe(
         self,
         excluded_tickers: Optional[Set[str]] = None,
         min_price: float = 5.0,
-        min_dollar_vol: float = 3_000_000.0,
+        min_dollar_vol: Optional[float] = None,
     ) -> Dict[str, List[str]]:
         """
         Executes the Step A.2 / Step C.1 Two-Stage Dynamic Liquidity Funnel:
         - Stage 1A (Assets Catalog): Queries `GET https://paper-api.alpaca.markets/v2/assets?status=active&asset_class=us_equity`,
           filtering out `tradable == False`, OTC exchanges, warrants/units/preferreds, and `excluded_tickers`.
         - Stage 1B (Snapshots Liquidity Filter): Batches surviving symbols into chunks of 1,000 and queries
-          `GET https://data.alpaca.markets/v2/stocks/snapshots`, retaining symbols with
-          `close >= min_price` and `daily_dollar_volume >= min_dollar_vol`.
+          `GET https://data.alpaca.markets/v2/stocks/snapshots`, computing
+          `max(daily_bar_dollar_vol, prev_daily_bar_dollar_vol)` and retaining symbols with
+          `close >= min_price` and `daily_dollar_volume >= effective_min_dollar_vol`
+          (`150_000.0` default under `iex`, `3_000_000.0` default under `sip`).
         - Dynamic Tier Routing: Partitions surviving liquid equities into:
-          * `"SP_400"`: `daily_dollar_volume >= 25_000_000.0` (`LIQUID_MID`)
-          * `"RUT_2000"`: `min_dollar_vol <= daily_dollar_volume < 25_000_000.0` (`LIQUID_SMALL`)
+          * `"SP_400"`: `daily_dollar_volume >= 1_000_000.0` (`iex`) or `>= 25_000_000.0` (`sip`)
+          * `"RUT_2000"`: `effective_min_dollar_vol <= daily_dollar_volume < mid_cap_split`
         - Falls back cleanly to `YFinanceDataProvider` if Alpaca endpoints are unreachable.
         """
+        effective_min_dollar_vol, mid_cap_split_threshold = self._resolve_liquidity_thresholds(
+            min_dollar_vol=min_dollar_vol
+        )
         excluded_canonical: Set[str] = {
             self._to_canonical_symbol(t)
             for t in (excluded_tickers or set())
@@ -1835,10 +1881,10 @@ class AlpacaDataProvider(BaseMarketDataProvider):
                     if extracted is None:
                         continue
                     close_price, dollar_vol = extracted
-                    if close_price < min_price or dollar_vol < min_dollar_vol:
+                    if close_price < min_price or dollar_vol < effective_min_dollar_vol:
                         continue
 
-                    if dollar_vol >= self.MID_CAP_DOLLAR_VOL_THRESHOLD:
+                    if dollar_vol >= mid_cap_split_threshold:
                         mid_cap_scored.append((dollar_vol, canonical_sym))
                     else:
                         small_cap_scored.append((dollar_vol, canonical_sym))
@@ -1861,8 +1907,9 @@ class AlpacaDataProvider(BaseMarketDataProvider):
             }
             self._discovered_universe_cache = discovered
             logger.info(
-                f"Alpaca Two-Stage Liquidity Funnel complete: assets={len(candidate_canonical)} -> "
-                f"liquid={len(sp400_tickers) + len(rut2000_tickers)} "
+                f"Alpaca Two-Stage Liquidity Funnel complete (feed={self.feed}, "
+                f"min_dv=${effective_min_dollar_vol:,.0f}, mid_split=${mid_cap_split_threshold:,.0f}): "
+                f"assets={len(candidate_canonical)} -> liquid={len(sp400_tickers) + len(rut2000_tickers)} "
                 f"(SP_400={len(sp400_tickers)}, RUT_2000={len(rut2000_tickers)})."
             )
             return discovered
@@ -1877,7 +1924,7 @@ class AlpacaDataProvider(BaseMarketDataProvider):
             return self.constituent_fetcher.discover_liquid_universe(
                 excluded_tickers=excluded_canonical,
                 min_price=min_price,
-                min_dollar_vol=min_dollar_vol,
+                min_dollar_vol=effective_min_dollar_vol,
             )
 
     def fetch_index_constituents(self, index_id: str) -> List[str]:
@@ -2227,7 +2274,7 @@ class CompositeMarketDataProvider(BaseMarketDataProvider):
         self,
         excluded_tickers: Optional[Set[str]] = None,
         min_price: float = 5.0,
-        min_dollar_vol: float = 3_000_000.0,
+        min_dollar_vol: Optional[float] = None,
     ) -> Dict[str, List[str]]:
         if self.primary is not None and hasattr(self.primary, "discover_liquid_universe"):
             try:
@@ -2329,7 +2376,7 @@ class AlpacaCompositeMarketDataAdapter(MarketDataProvider):
         self,
         excluded_tickers: Optional[Set[str]] = None,
         min_price: float = 5.0,
-        min_dollar_vol: float = 3_000_000.0,
+        min_dollar_vol: Optional[float] = None,
     ) -> Dict[str, List[str]]:
         return self.composite.discover_liquid_universe(
             excluded_tickers=excluded_tickers,
@@ -2644,7 +2691,7 @@ class SmartSlidingWindowOrchestrator:
         universe_path: Optional[Path] = None,
         excluded_tickers: Optional[Set[str]] = None,
         min_price: float = 5.0,
-        min_dollar_vol: float = 3_000_000.0,
+        min_dollar_vol: Optional[float] = None,
     ) -> Dict[str, List[str]]:
         """
         Stage 1 (`--stage universe`):
