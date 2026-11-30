@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date
+import json
 import logging
 from pathlib import Path
+import shutil
 import sys
 import tempfile
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Set
 from uuid import UUID, uuid4
 
 import numpy as np
@@ -13,7 +15,11 @@ import pandas as pd
 
 try:
     from src.config import SystemSettings, load_index_registry
-    from src.data_ingestion import MarketDataProvider
+    from src.data_ingestion import (
+        BaseMarketDataProvider,
+        CompositeMarketDataProvider,
+        MarketDataProvider,
+    )
     from src.main import QuantPipelineOrchestrator, configure_logging
     from src.notifier import TelegramNotifier
     from src.schemas import (
@@ -25,7 +31,11 @@ try:
     from src.storage import JsonPortfolioStateRepository, ParquetMarketDataRepository
 except ImportError:
     from config import SystemSettings, load_index_registry  # type: ignore[no-redef]
-    from data_ingestion import MarketDataProvider  # type: ignore[no-redef]
+    from data_ingestion import (  # type: ignore[no-redef]
+        BaseMarketDataProvider,
+        CompositeMarketDataProvider,
+        MarketDataProvider,
+    )
     from main import QuantPipelineOrchestrator, configure_logging  # type: ignore[no-redef]
     from notifier import TelegramNotifier  # type: ignore[no-redef]
     from schemas import (  # type: ignore[no-redef]
@@ -56,10 +66,20 @@ class SyntheticMarketDataProvider(MarketDataProvider):
 
     Deliberately engineers multiple liquid, uptrending breakout candidates per index
     with positive 500-day Triple-Barrier historical expectancy (`EV > 0`),
-    Price >= $25.00, and ADV >= 1,500,000 shares so the entire screening ->
-    500d backtest -> Meta-Labeling -> Volatility-Parity sizing -> Virtual Ledger
-    allocation pipeline exercises end-to-end.
+    Price >= $35.00, ADV >= 2,000,000 shares (daily dollar volume >> both IEX and SIP
+    liquidity thresholds), and strong volume surges (>= 2.2x 20-day average) so the
+    entire screening -> 500d backtest -> Meta-Labeling -> Volatility-Parity sizing ->
+    Virtual Ledger allocation pipeline exercises end-to-end.
     """
+
+    _INDEX_SYMBOL_PREFIXES: Dict[str, str] = {
+        "RUT": "RUT",
+        "RUT_2000": "RUT",
+        "MID": "MID",
+        "SP_400": "MID",
+        "SPX": "SPX",
+        "SP_500": "SPX",
+    }
 
     def __init__(
         self,
@@ -92,12 +112,13 @@ class SyntheticMarketDataProvider(MarketDataProvider):
                 base_price=180.0 + bench_idx * 40.0,
             )
 
-        # 2. Generate 16 synthetic constituents per index tier
-        index_prefixes = ("RUT", "MID", "SPX", "RUT_2000", "SP_400", "SP_500")
-        for group_idx, prefix in enumerate(index_prefixes):
+        # 2. Generate 16 synthetic alphanumeric constituents per index tier
+        unique_symbol_prefixes = ("RUT", "MID", "SPX")
+        prefix_rosters: Dict[str, List[str]] = {}
+        for group_idx, sym_prefix in enumerate(unique_symbol_prefixes):
             roster: List[str] = []
             for k in range(1, self.tickers_per_index + 1):
-                ticker = f"{prefix[:3]}Q{k:02d}"
+                ticker = f"{sym_prefix}Q{k:02d}"
                 roster.append(ticker)
                 if ticker in self._series_cache:
                     continue
@@ -111,7 +132,10 @@ class SyntheticMarketDataProvider(MarketDataProvider):
                     is_breakout_leader=is_breakout_leader,
                     base_price=35.0 + (k * 2.5),
                 )
-            self._rosters[prefix] = sorted(set(roster))
+            prefix_rosters[sym_prefix] = sorted(set(roster))
+
+        for index_key, sym_prefix in self._INDEX_SYMBOL_PREFIXES.items():
+            self._rosters[index_key] = list(prefix_rosters[sym_prefix])
 
     @staticmethod
     def _generate_benchmark_df(
@@ -164,10 +188,11 @@ class SyntheticMarketDataProvider(MarketDataProvider):
         Generates a 520-bar OHLCV trajectory:
         - If `is_breakout_leader` is True:
           Maintains a steady structural uptrend (`Close > SMA_50 > SMA_200`, `Price >= $35`,
-          `ADV >= 1,800,000`) and produces periodic 20-day high breakouts on 2.4x volume
-          followed by strong multi-day follow-through rallies (so 500d historical Triple-Barrier
-          simulations achieve high win rate and positive R-multiple expectancy), plus
-          consecutive breakouts on the final 3 simulation sessions (`T-2`, `T-1`, `T`).
+          `ADV >= 2,000,000`, daily dollar volume >> both IEX $150k/$1M and SIP $3M/$25M gates)
+          and produces periodic 20-day high breakouts on >= 2.2x volume followed by strong
+          multi-day follow-through rallies (so 500d historical Triple-Barrier simulations
+          achieve high win rate and positive R-multiple expectancy), plus consecutive
+          breakouts on the final 3 simulation sessions (`T-2`, `T-1`, `T`).
         """
         n = len(bdate_index)
         opens = np.zeros(n, dtype=np.float64)
@@ -176,8 +201,8 @@ class SyntheticMarketDataProvider(MarketDataProvider):
         closes = np.zeros(n, dtype=np.float64)
         volumes = np.zeros(n, dtype=np.float64)
 
-        price = max(30.0, base_price)
-        follow_through_Remaining = 0
+        price = max(35.0, base_price)
+        follow_through_remaining = 0
 
         for i in range(n):
             if is_breakout_leader:
@@ -190,21 +215,21 @@ class SyntheticMarketDataProvider(MarketDataProvider):
                     open_p = close_p * 0.985
                     high_p = close_p * 1.004
                     low_p = open_p * 0.996
-                    vol = float(rng.uniform(4_200_000.0, 5_200_000.0))
+                    vol = float(rng.uniform(5_400_000.0, 6_400_000.0))
                     if is_historical_trigger:
-                        follow_through_Remaining = 5
-                elif follow_through_Remaining > 0:
+                        follow_through_remaining = 6
+                elif follow_through_remaining > 0:
                     # Strong post-breakout follow-through so Upper Take-Profit barrier is reached in backtest
                     close_p = price * 1.018
                     open_p = price * 1.002
                     high_p = close_p * 1.008
                     low_p = open_p * 0.997
                     vol = float(rng.uniform(2_200_000.0, 2_800_000.0))
-                    follow_through_Remaining -= 1
+                    follow_through_remaining -= 1
                 else:
                     # Controlled low-volatility uptrend consolidation
                     ret = float(rng.normal(0.0014, 0.0035))
-                    close_p = max(28.0, price * (1.0 + ret))
+                    close_p = max(30.0, price * (1.0 + ret))
                     open_p = close_p * 0.998
                     high_p = max(open_p, close_p) * 1.004
                     low_p = min(open_p, close_p) * 0.996
@@ -273,13 +298,103 @@ class SyntheticMarketDataProvider(MarketDataProvider):
         idx_id = index_config.index_id.strip().upper()
         if idx_id in self._rosters:
             return list(self._rosters[idx_id])
-        prefix = "RUT" if index_config.tier == IndexTier.SMALL_CAP else (
-            "MID" if index_config.tier == IndexTier.MID_CAP else "SPX"
+        prefix = (
+            "RUT"
+            if index_config.tier == IndexTier.SMALL_CAP
+            else ("MID" if index_config.tier == IndexTier.MID_CAP else "SPX")
         )
         return list(self._rosters[prefix])
 
+    def build_universe_tiers(
+        self,
+        index_registry: Dict[str, IndexConfigSchema],
+    ) -> Dict[str, List[str]]:
+        """Builds an isolated tier-to-tickers mapping for `active_universe.json`."""
+        tiers: Dict[str, List[str]] = {}
+        for idx_id, cfg in index_registry.items():
+            if cfg.is_active:
+                tiers[idx_id] = self.fetch_index_constituents(cfg)
+        return tiers
+
     def fetch_current_quotes_spread_proxy(self, tickers: Sequence[str]) -> Dict[str, float]:
         return {t.strip().upper(): 0.0008 for t in tickers if t and t.strip()}
+
+
+class _SyntheticSlidingWindowProvider(BaseMarketDataProvider):
+    """
+    Adapts `SyntheticMarketDataProvider` to the `BaseMarketDataProvider` contract
+    so `QuantPipelineOrchestrator` never instantiates live Alpaca/yfinance providers
+    or reads production `data/cache/active_universe.json` during Sandbox Dry-Runs.
+    """
+
+    provider_name: str = "synthetic"
+
+    def __init__(
+        self,
+        synthetic_provider: SyntheticMarketDataProvider,
+        index_registry: Dict[str, IndexConfigSchema],
+    ) -> None:
+        self._synthetic = synthetic_provider
+        self._index_registry = index_registry
+
+    def discover_liquid_universe(
+        self,
+        excluded_tickers: Optional[Set[str]] = None,
+        min_price: float = 5.0,
+        min_dollar_vol: Optional[float] = None,
+    ) -> Dict[str, List[str]]:
+        excluded_upper = {t.strip().upper() for t in (excluded_tickers or set()) if t.strip()}
+        raw_tiers = self._synthetic.build_universe_tiers(self._index_registry)
+        return {
+            idx_id: [sym for sym in syms if sym not in excluded_upper]
+            for idx_id, syms in raw_tiers.items()
+        }
+
+    def fetch_index_constituents(self, index_id: str) -> List[str]:
+        idx_upper = index_id.strip().upper()
+        cfg = self._index_registry.get(idx_upper)
+        if cfg is not None:
+            return self._synthetic.fetch_index_constituents(cfg)
+        return list(self._synthetic._rosters.get(idx_upper, []))
+
+    def fetch_ohlcv_batch(
+        self,
+        tickers: List[str],
+        start_date: date,
+        end_date_inclusive: date,
+    ) -> pd.DataFrame:
+        per_ticker = self._synthetic.fetch_daily_ohlcv_batch(
+            tickers=tickers,
+            start_date=start_date,
+            end_date=end_date_inclusive,
+        )
+        if not per_ticker:
+            return pd.DataFrame()
+
+        frames: List[pd.DataFrame] = []
+        for ticker, df in per_ticker.items():
+            sub = df.rename(
+                columns={
+                    "Open": "open",
+                    "High": "high",
+                    "Low": "low",
+                    "Close": "close",
+                    "Volume": "volume",
+                }
+            ).copy()
+            sub.index.name = "date"
+            sub = sub.reset_index()
+            sub["ticker"] = ticker
+            sub["dividends"] = 0.0
+            sub["splits"] = 0.0
+            frames.append(sub)
+
+        combined = pd.concat(frames, axis=0)
+        return (
+            combined.set_index(["date", "ticker"])
+            .loc[:, ["open", "high", "low", "close", "volume", "dividends", "splits"]]
+            .sort_index()
+        )
 
 
 # =============================================================================
@@ -291,7 +406,8 @@ class SandboxDryRunHarness:
     """
     Isolated End-to-End Sandbox Dry-Run Harness (Step E.2):
     - Creates an isolated temporary sandbox workspace (`tempfile.TemporaryDirectory`)
-      with dedicated Parquet cache and `sandbox_virtual_portfolio.json`.
+      with dedicated `base_dir`, `data/cache/active_universe.json`, Parquet cache,
+      and `sandbox_virtual_portfolio.json` (zero contamination from production caches).
     - Seeds 2 distinct isolated tenant portfolios (`Tenant A` and `Tenant B`) with
       distinct UUIDs, initial $100,000 equity, 6.0% Portfolio Heat cap, and
       overlapping/distinct `subscribed_indices`.
@@ -313,10 +429,17 @@ class SandboxDryRunHarness:
                 sandbox_root = Path(tmp_dir).resolve()
                 parquet_dir = sandbox_root / "ohlcv_parquet"
                 state_file = sandbox_root / "sandbox_virtual_portfolio.json"
+                sandbox_config_dir = sandbox_root / "config"
+                sandbox_cache_dir = sandbox_root / "data" / "cache"
+                sandbox_config_dir.mkdir(parents=True, exist_ok=True)
+                sandbox_cache_dir.mkdir(parents=True, exist_ok=True)
 
                 base_repo_dir = Path(__file__).resolve().parent.parent
-                registry_path = base_repo_dir / "config" / "index_registry.json"
-                index_registry = load_index_registry(registry_path)
+                repo_registry_path = base_repo_dir / "config" / "index_registry.json"
+                sandbox_registry_path = sandbox_config_dir / "index_registry.json"
+                shutil.copy2(repo_registry_path, sandbox_registry_path)
+
+                index_registry = load_index_registry(sandbox_registry_path)
                 active_index_ids = [
                     idx_id for idx_id, cfg in index_registry.items() if cfg.is_active
                 ]
@@ -327,8 +450,8 @@ class SandboxDryRunHarness:
                     environment="sandbox",
                     log_level="INFO",
                     dry_run=True,
-                    base_dir=base_repo_dir,
-                    index_registry_path=registry_path,
+                    base_dir=sandbox_root,
+                    index_registry_path=sandbox_registry_path,
                     parquet_data_dir=parquet_dir,
                     virtual_portfolio_path=state_file,
                 )
@@ -385,7 +508,7 @@ class SandboxDryRunHarness:
                 state_repo = JsonPortfolioStateRepository(
                     settings=sandbox_settings,
                     state_path=state_file,
-                    index_registry_path=registry_path,
+                    index_registry_path=sandbox_registry_path,
                 )
                 state_repo.save_state(initial_state)
 
@@ -396,6 +519,23 @@ class SandboxDryRunHarness:
                     total_trading_days=520,
                     final_sim_date=sim_days[-1],
                 )
+
+                # Seed isolated sandbox active_universe.json so DataIngestionPipeline never falls
+                # through to a production repo-level `data/cache/active_universe.json` file.
+                synthetic_universe_tiers = synthetic_provider.build_universe_tiers(index_registry)
+                (sandbox_cache_dir / "active_universe.json").write_text(
+                    json.dumps(synthetic_universe_tiers, indent=2),
+                    encoding="utf-8",
+                )
+
+                synthetic_base_provider = _SyntheticSlidingWindowProvider(
+                    synthetic_provider=synthetic_provider,
+                    index_registry=index_registry,
+                )
+                synthetic_composite = CompositeMarketDataProvider(
+                    primary=synthetic_base_provider,
+                    fallback=synthetic_base_provider,
+                )
                 notifier = TelegramNotifier(settings=sandbox_settings)
 
                 orchestrator = QuantPipelineOrchestrator(
@@ -404,6 +544,7 @@ class SandboxDryRunHarness:
                     market_repo=market_repo,
                     state_repo=state_repo,
                     notifier=notifier,
+                    data_provider=synthetic_composite,
                 )
 
                 last_cycle_result: Optional[Dict] = None
@@ -411,7 +552,11 @@ class SandboxDryRunHarness:
                     self.logger.info(
                         f"--- Executing Sandbox Walk-Forward Session {step_idx}/{len(sim_days)} ({sim_dt}) ---"
                     )
-                    cycle_result = orchestrator.run_daily_cycle(as_of_date=sim_dt)
+                    cycle_result = orchestrator.run_daily_cycle(
+                        as_of_date=sim_dt,
+                        retry_attempts=1,
+                        retry_backoff_sec=0,
+                    )
                     # Persist updated sandbox state between walk-forward days inside ephemeral temp dir
                     state_repo.save_state(cycle_result["state"])
                     last_cycle_result = cycle_result
