@@ -143,12 +143,38 @@ class _StubMarketDataProvider(BaseMarketDataProvider):
         frames: Optional[pd.DataFrame] = None,
         constituents: Optional[List[str]] = None,
         error: Optional[Exception] = None,
+        universe_tiers: Optional[Dict[str, List[str]]] = None,
     ) -> None:
         self.provider_name = name
         self._frames = frames if frames is not None else pd.DataFrame()
         self._constituents = constituents if constituents is not None else ["AAPL", "BRK-B"]
         self._error = error
+        self._universe_tiers = universe_tiers
         self.calls: List[tuple[List[str], date, date]] = []
+
+    def discover_liquid_universe(
+        self,
+        excluded_tickers: Optional[Set[str]] = None,
+        min_price: float = 5.0,
+        min_dollar_vol: Optional[float] = None,
+    ) -> Dict[str, List[str]]:
+        if self._error is not None:
+            raise self._error
+        if self._universe_tiers is not None:
+            excluded_norm = {
+                t.strip().upper().replace(".", "-").replace("/", "-")
+                for t in (excluded_tickers or set())
+                if isinstance(t, str) and t.strip()
+            }
+            return {
+                tier_id: [sym for sym in syms if sym not in excluded_norm]
+                for tier_id, syms in self._universe_tiers.items()
+            }
+        return super().discover_liquid_universe(
+            excluded_tickers=excluded_tickers,
+            min_price=min_price,
+            min_dollar_vol=min_dollar_vol,
+        )
 
     def fetch_ohlcv_batch(
         self,
@@ -162,6 +188,8 @@ class _StubMarketDataProvider(BaseMarketDataProvider):
         return self._frames.copy()
 
     def fetch_index_constituents(self, index_id: str) -> List[str]:
+        if self._universe_tiers is not None and index_id in self._universe_tiers:
+            return list(self._universe_tiers[index_id])
         return list(self._constituents)
 
 
@@ -710,13 +738,24 @@ def test_orchestrator_commits_state_before_nonblocking_telegram_and_propagates_f
     ).sort_index()
 
     # Primary Alpaca fails -> Composite automatically fails over to yfinance
+    test_universe_tiers = {"SP_400": ["AAPL"], "RUT_2000": ["BRK-B"]}
     primary_failing = _StubMarketDataProvider("alpaca", error=RuntimeError("Simulated Alpaca 503"))
     fallback_healthy = _StubMarketDataProvider(
         "yfinance",
         frames=fallback_frames,
         constituents=["BRK-B"],
+        universe_tiers=test_universe_tiers,
     )
     composite = CompositeMarketDataProvider(primary=primary_failing, fallback=fallback_healthy)
+
+    # Seed isolated active_universe.json inside tmp_path so DataIngestionPipeline never
+    # falls through to a repository-level data/cache/active_universe.json file.
+    sandbox_cache_dir = tmp_path / "data" / "cache"
+    sandbox_cache_dir.mkdir(parents=True, exist_ok=True)
+    (sandbox_cache_dir / "active_universe.json").write_text(
+        json.dumps(test_universe_tiers, indent=2),
+        encoding="utf-8",
+    )
 
     settings = SystemSettings(
         base_dir=tmp_path,
