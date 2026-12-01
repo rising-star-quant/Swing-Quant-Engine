@@ -1184,7 +1184,118 @@ def test_iex_volume_scaling_and_120_bar_history_meta_labeling_calibration(
         base_price=65.0,
         daily_drift=0.0028,
         base_volume=85_000.0,
-        trigger_breakout_on_last_bar=True,
+        trigger_breakout_on_last_bar=False,
+    )
+
+    # Inject 3 non-overlapping historical breakout + upward follow-through cycles across bars 119..125
+    # (where 120-bar SMA_200 warmup is active and i <= upper_entry_bound=125) plus the final-day breakout
+    opens = iex_leader_140d["Open"].to_numpy(dtype=np.float64).copy()
+    highs = iex_leader_140d["High"].to_numpy(dtype=np.float64).copy()
+    lows = iex_leader_140d["Low"].to_numpy(dtype=np.float64).copy()
+    closes = iex_leader_140d["Close"].to_numpy(dtype=np.float64).copy()
+    volumes = iex_leader_140d["Volume"].to_numpy(dtype=np.float64).copy()
+    base_vol = 85_000.0
+
+    # Historical Breakout Cycle 1: entry at bar 119, Upper-Barrier Take-Profit hit at bar 120
+    c119 = round(float(np.max(highs[99:119])) * 1.02, 4)
+    opens[119], highs[119], lows[119], closes[119], volumes[119] = (
+        round(c119 * 0.992, 4),
+        round(c119 * 1.004, 4),
+        round(c119 * 0.988, 4),
+        c119,
+        round(base_vol * 2.4, 0),
+    )
+    c120 = round(c119 * 1.11, 4)
+    opens[120], highs[120], lows[120], closes[120], volumes[120] = (
+        round(c119 * 1.01, 4),
+        round(c119 * 1.12, 4),
+        round(c119 * 1.005, 4),
+        c120,
+        round(base_vol * 1.3, 0),
+    )
+
+    # Consolidation bar 121
+    c121 = round(c120 * 1.002, 4)
+    opens[121], highs[121], lows[121], closes[121], volumes[121] = (
+        round(c120 * 0.998, 4),
+        round(c120 * 1.004, 4),
+        round(c120 * 0.994, 4),
+        c121,
+        round(base_vol * 1.0, 0),
+    )
+
+    # Historical Breakout Cycle 2: entry at bar 122, Upper-Barrier Take-Profit hit at bar 123
+    c122 = round(float(np.max(highs[102:122])) * 1.02, 4)
+    opens[122], highs[122], lows[122], closes[122], volumes[122] = (
+        round(c122 * 0.992, 4),
+        round(c122 * 1.004, 4),
+        round(c122 * 0.988, 4),
+        c122,
+        round(base_vol * 2.5, 0),
+    )
+    c123 = round(c122 * 1.14, 4)
+    opens[123], highs[123], lows[123], closes[123], volumes[123] = (
+        round(c122 * 1.01, 4),
+        round(c122 * 1.15, 4),
+        round(c122 * 1.005, 4),
+        c123,
+        round(base_vol * 1.3, 0),
+    )
+
+    # Historical Breakout Cycle 3: entry at bar 124, Upper-Barrier Take-Profit hit at bar 125
+    c124 = round(float(np.max(highs[104:124])) * 1.02, 4)
+    opens[124], highs[124], lows[124], closes[124], volumes[124] = (
+        round(c124 * 0.992, 4),
+        round(c124 * 1.004, 4),
+        round(c124 * 0.988, 4),
+        c124,
+        round(base_vol * 2.6, 0),
+    )
+    c125 = round(c124 * 1.16, 4)
+    opens[125], highs[125], lows[125], closes[125], volumes[125] = (
+        round(c124 * 1.01, 4),
+        round(c124 * 1.17, 4),
+        round(c124 * 1.005, 4),
+        c125,
+        round(base_vol * 1.2, 0),
+    )
+
+    # Steady upward drift across bars 126..138
+    running_p = c125
+    for idx in range(126, 139):
+        close_p = round(running_p * 1.003, 4)
+        open_p = round(close_p * 0.997, 4)
+        high_p = round(close_p * 1.004, 4)
+        low_p = round(open_p * 0.996, 4)
+        vol_p = round(base_vol * (1.0 + 0.04 * np.cos(idx * 0.3)), 0)
+        opens[idx], highs[idx], lows[idx], closes[idx], volumes[idx] = (
+            open_p,
+            high_p,
+            low_p,
+            close_p,
+            vol_p,
+        )
+        running_p = close_p
+
+    # Final-day breakout at bar 139 (as_of_date)
+    c139 = round(float(np.max(highs[119:139])) * 1.03, 4)
+    opens[139], highs[139], lows[139], closes[139], volumes[139] = (
+        round(c139 * 0.985, 4),
+        round(c139 * 1.005, 4),
+        round(c139 * 0.980, 4),
+        c139,
+        round(base_vol * 3.0, 0),
+    )
+
+    iex_leader_140d = pd.DataFrame(
+        {
+            "Open": opens,
+            "High": highs,
+            "Low": lows,
+            "Close": closes,
+            "Volume": volumes,
+        },
+        index=iex_leader_140d.index,
     )
 
     # Genuinely illiquid stock even on IEX feed (4,000 shares/day < 15,000 IEX threshold)
@@ -1231,6 +1342,7 @@ def test_iex_volume_scaling_and_120_bar_history_meta_labeling_calibration(
     )
     assert meta_sig.backtest_lookback_days == 140
     assert meta_sig.is_approved is True
+    assert meta_sig.historical_win_rate > 0.0
     assert meta_sig.historical_ev_r_multiple > 0.0
     assert meta_sig.meta_conviction_scalar >= 0.50
 
