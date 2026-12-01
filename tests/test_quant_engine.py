@@ -14,7 +14,6 @@ from pydantic import ValidationError
 try:
     from src.config import SystemSettings
     from src.quant_engine import (
-        FeatureEngineer,
         MetaLabelingBacktestEngine,
         PrimaryScreeningEngine,
         TenantPortfolioReconciler,
@@ -47,7 +46,6 @@ try:
 except ImportError:
     from config import SystemSettings  # type: ignore[no-redef]
     from quant_engine import (  # type: ignore[no-redef]
-        FeatureEngineer,
         MetaLabelingBacktestEngine,
         PrimaryScreeningEngine,
         TenantPortfolioReconciler,
@@ -1148,4 +1146,92 @@ def test_daily_screening_audit_csv_export_captures_executed_and_rejected_candida
     assert row_by_ticker["PENNY"]["decision_status"] == "REJECTED_LIQUIDITY_GATE"
     assert row_by_ticker["PENNY"]["historical_win_rate"] == ""
     assert "min_price" in row_by_ticker["PENNY"]["rejection_reason"]
+
+
+def test_iex_volume_scaling_and_120_bar_history_meta_labeling_calibration(
+    sample_index_config: IndexConfigSchema,
+) -> None:
+    """
+    Verifies:
+    1. Under Alpaca IEX feed (where exchange volume is ~2.5%-3% of consolidated SIP volume),
+       PrimaryScreeningEngine scales min_adv_30d by 3% (15,000 shares for 500,000 SIP baseline)
+       and sanitizes after-hours quote spread spikes on liquid institutional stocks while
+       still rejecting genuinely illiquid stocks (< 15,000 IEX ADV).
+    2. Dynamic universe tickers with >= 120 trading bars (e.g., 140 bars < 205) pass
+       PrimaryScreeningEngine.MIN_REQUIRED_BARS and execute MetaLabelingBacktestEngine
+       Triple-Barrier evaluation cleanly.
+    """
+    as_of = date(2026, 11, 30)
+    iex_settings = SystemSettings(
+        environment="test",
+        alpaca_data_feed="iex",
+        jwt_secret_key="0123456789abcdef0123456789abcdef_SUPER_SECRET_KEY_256",
+    )
+
+    benchmark_140d = _build_ohlcv_dataframe(
+        num_days=140,
+        end_date=as_of,
+        base_price=100.0,
+        daily_drift=0.0002,
+        base_volume=450_000.0,
+    )
+
+    # Liquid stock on IEX feed with 85,000 IEX shares/day (~$6.5M/day IEX dollar volume, ~$220M SIP)
+    # and 140 trading days of history
+    iex_leader_140d = _build_ohlcv_dataframe(
+        num_days=140,
+        end_date=as_of,
+        base_price=65.0,
+        daily_drift=0.0028,
+        base_volume=85_000.0,
+        trigger_breakout_on_last_bar=True,
+    )
+
+    # Genuinely illiquid stock even on IEX feed (4,000 shares/day < 15,000 IEX threshold)
+    iex_illiquid_140d = _build_ohlcv_dataframe(
+        num_days=140,
+        end_date=as_of,
+        base_price=30.0,
+        daily_drift=0.0020,
+        base_volume=4_000.0,
+        trigger_breakout_on_last_bar=True,
+    )
+
+    audit_records: Dict[str, TickerAuditRecordSchema] = {}
+    screening_engine = PrimaryScreeningEngine(settings=iex_settings)
+    shortlisted = screening_engine.screen_index_universe(
+        ohlcv_map={
+            "IEX_LEADER": iex_leader_140d,
+            "IEX_TINY": iex_illiquid_140d,
+        },
+        benchmark_df=benchmark_140d,
+        index_cfg=sample_index_config,
+        as_of_date=as_of,
+        # Simulate a 2.4% after-hours stub quote spread on the liquid stock
+        spread_map={"IEX_LEADER": 0.024, "IEX_TINY": 0.001},
+        data_provider="alpaca",
+        audit_records=audit_records,
+    )
+
+    shortlisted_tickers = [sig.ticker for sig in shortlisted]
+    assert "IEX_LEADER" in shortlisted_tickers
+    assert "IEX_TINY" not in shortlisted_tickers
+    assert audit_records["IEX_TINY"].decision_status == "REJECTED_LIQUIDITY_GATE"
+    assert "15,000" in audit_records["IEX_TINY"].rejection_reason
+
+    # Verify MetaLabelingBacktestEngine evaluates the 140-bar IEX candidate without zeroing out
+    backtest_engine = MetaLabelingBacktestEngine(settings=iex_settings)
+    meta_sig = backtest_engine.evaluate_candidate(
+        signal=shortlisted[0],
+        asset_df=iex_leader_140d,
+        benchmark_df=benchmark_140d,
+        index_cfg=sample_index_config,
+        audit_records=audit_records,
+        data_provider="alpaca",
+    )
+    assert meta_sig.backtest_lookback_days == 140
+    assert meta_sig.is_approved is True
+    assert meta_sig.historical_ev_r_multiple > 0.0
+    assert meta_sig.meta_conviction_scalar >= 0.50
+
 

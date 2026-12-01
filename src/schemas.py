@@ -150,8 +150,8 @@ class IndexConfigSchema(BaseModel):
     )
     min_adv_30d: int = Field(
         default=500_000,
-        ge=50_000,
-        description="Minimum 30-day Average Daily Volume required for institutional liquidity.",
+        ge=15_000,
+        description="Minimum 30-day Average Daily Volume required for institutional liquidity (SIP baseline; auto-scaled 3% for IEX).",
     )
     max_relative_spread: float = Field(
         default=0.005,
@@ -160,8 +160,8 @@ class IndexConfigSchema(BaseModel):
         description="Maximum estimated relative bid-ask spread permitted (0.50% default).",
     )
     volume_surge_multiplier: float = Field(
-        default=1.5,
-        ge=1.1,
+        default=1.25,
+        ge=1.05,
         description="Volume threshold multiple against 20-day moving average.",
     )
 
@@ -280,8 +280,8 @@ class DirectionalSignalSchema(BaseModel):
     )
     adv_30d: float = Field(
         ...,
-        ge=500_000.0,
-        description="30-day Average Daily Volume verified against Simons minimum liquidity.",
+        ge=15_000.0,
+        description="30-day Average Daily Volume verified against Simons minimum liquidity (supports IEX ~3% and SIP feeds).",
     )
     vol_adj_momentum: float = Field(
         ...,
@@ -322,8 +322,8 @@ class MetaLabeledSignalSchema(BaseModel):
     )
     backtest_lookback_days: int = Field(
         default=500,
-        ge=250,
-        description="Historical out-of-sample simulation window in trading days.",
+        ge=120,
+        description="Historical out-of-sample simulation window in trading days (>= 120 bars).",
     )
     historical_win_rate: float = Field(
         ...,

@@ -1464,9 +1464,24 @@ class QuantPipelineOrchestrator:
         audit_csv_path = audit_state_dir / audit_csv_filename
         audit_records_list = list(audit_records.values())
         save_screening_audit_csv(records=audit_records_list, output_path=audit_csv_path)
+
+        status_counts: Dict[str, int] = {}
+        for rec in audit_records_list:
+            status_counts[rec.decision_status] = status_counts.get(rec.decision_status, 0) + 1
+
+        total_audit_count = len(audit_records_list)
+        rejected_liq_count = status_counts.get("REJECTED_LIQUIDITY_GATE", 0)
+        rejected_held_count = status_counts.get("REJECTED_ALREADY_HELD", 0)
+        liquidity_passed_total = max(0, total_audit_count - rejected_liq_count - rejected_held_count)
+        breakdown_str = ", ".join(
+            f"{status}={count}" for status, count in sorted(status_counts.items())
+        )
         self.logger.info(
-            f"[Stage 4: QUANT_EVALUATION] Persisted {len(audit_records_list)} daily screening "
-            f"audit records to {audit_csv_path}."
+            f"[Stage 4: QUANT_EVALUATION] Funnel Summary: "
+            f"Total Evaluated={evaluated_count} -> Liquidity Passed={liquidity_passed_total} -> "
+            f"Primary Passed={passed_tests_count} -> Meta Approved={final_stage_count} -> "
+            f"Executed={total_opened_count} | Decision Breakdown: [{breakdown_str}] "
+            f"(audit_csv={audit_csv_path})."
         )
 
         funnel_metrics = {

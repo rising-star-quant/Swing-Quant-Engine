@@ -7,13 +7,13 @@
     "is_active": true,
     "min_price": 5.0,
     "min_adv_30d": 500000,
-    "max_relative_spread": 0.005,
-    "volume_surge_multiplier": 1.8,
+    "max_relative_spread": 0.008,
+    "volume_surge_multiplier": 1.25,
     "weight_momentum": 0.45,
     "weight_volume": 0.3,
     "weight_rs": 0.25,
     "k_stop_atr": 2.0,
-    "k_profit_atr": 6.0,
+    "k_profit_atr": 4.0,
     "max_holding_bars": 14
   },
   "SP_400": {
@@ -24,13 +24,13 @@
     "is_active": true,
     "min_price": 5.0,
     "min_adv_30d": 500000,
-    "max_relative_spread": 0.003,
-    "volume_surge_multiplier": 1.4,
+    "max_relative_spread": 0.006,
+    "volume_surge_multiplier": 1.2,
     "weight_momentum": 0.45,
     "weight_volume": 0.3,
     "weight_rs": 0.25,
     "k_stop_atr": 1.75,
-    "k_profit_atr": 5.25,
+    "k_profit_atr": 3.5,
     "max_holding_bars": 14
   },
   "SP_500": {
@@ -41,13 +41,13 @@
     "is_active": false,
     "min_price": 5.0,
     "min_adv_30d": 1000000,
-    "max_relative_spread": 0.002,
-    "volume_surge_multiplier": 1.2,
+    "max_relative_spread": 0.005,
+    "volume_surge_multiplier": 1.15,
     "weight_momentum": 0.45,
     "weight_volume": 0.3,
     "weight_rs": 0.25,
     "k_stop_atr": 1.5,
-    "k_profit_atr": 4.5,
+    "k_profit_atr": 3.0,
     "max_holding_bars": 14
   }
 }
