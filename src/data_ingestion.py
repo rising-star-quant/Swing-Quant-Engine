@@ -170,8 +170,994 @@ class MarketDataProvider(ABC):
 
 
 # =============================================================================
-# 3. RESILIENT YFINANCE MARKET DATA PROVIDER IMPLEMENTATION
+# 3. DETERMINISTIC INSTRUMENT HYGIENE CLASSIFIER (ETF / MMF / BOND FUND FILTER)
+#    AND RESILIENT YFINANCE MARKET DATA PROVIDER IMPLEMENTATION
 # =============================================================================
+
+KNOWN_MONEY_MARKET_FUND_TICKERS: Set[str] = {
+    "SGOV",
+    "BIL",
+    "SHV",
+    "USFR",
+    "TFLO",
+    "GBIL",
+    "CLIP",
+    "TBIL",
+    "XBIL",
+    "OBIL",
+    "MINT",
+    "JPST",
+    "PULS",
+    "ICSH",
+    "NEAR",
+    "VRIG",
+    "FTSM",
+    "GSY",
+    "ULST",
+    "VNLA",
+    "FLRN",
+    "FLOT",
+    "SPAXX",
+    "FDRXX",
+    "VMMXX",
+    "VMFXX",
+    "SWVXX",
+    "FZFXX",
+    "SPRXX",
+    "SNAXX",
+    "TTTXX",
+    "BFAXX",
+    "TSTXX",
+    "GVMXX",
+    "FNSXX",
+    "FDLXX",
+    "FZDXX",
+    "FMPXX",
+    "VMRXX",
+    "VUSXX",
+    "TMSXX",
+    "TFDXX",
+    "TMCXX",
+    "DGCXX",
+    "MVRXX",
+    "FGTXX",
+    "FRGXX",
+    "FTIXX",
+    "GOIXX",
+    "FEDXX",
+}
+
+KNOWN_BOND_FUND_TICKERS: Set[str] = {
+    "TLT",
+    "IEF",
+    "SHY",
+    "IEI",
+    "TLH",
+    "EDV",
+    "ZROZ",
+    "GOVT",
+    "VGSH",
+    "VGIT",
+    "VGLT",
+    "SCHO",
+    "SCHR",
+    "SPTL",
+    "SPTS",
+    "SPTI",
+    "AGG",
+    "BND",
+    "BNDX",
+    "BNDW",
+    "IUSB",
+    "FBND",
+    "BIV",
+    "BSV",
+    "BLV",
+    "BKAG",
+    "SPAB",
+    "SCHZ",
+    "LQD",
+    "VCSH",
+    "VCIT",
+    "VCLT",
+    "IGIB",
+    "IGSB",
+    "IGLB",
+    "USIG",
+    "SPSB",
+    "SPIB",
+    "SPLB",
+    "SLQD",
+    "QLTA",
+    "CORP",
+    "HYG",
+    "JNK",
+    "USHY",
+    "SHYG",
+    "SJNK",
+    "HYLB",
+    "HYGH",
+    "SPHY",
+    "ANGL",
+    "FALN",
+    "PHB",
+    "HYDB",
+    "BKLN",
+    "SRLN",
+    "FTSL",
+    "SNLN",
+    "TIP",
+    "VTIP",
+    "STIP",
+    "SCHP",
+    "SPIP",
+    "TDTT",
+    "WIP",
+    "TIPX",
+    "LTPZ",
+    "MUB",
+    "VTEB",
+    "TFI",
+    "HYD",
+    "HYMB",
+    "SHM",
+    "SUB",
+    "ITM",
+    "CMF",
+    "NYF",
+    "PWZ",
+    "SMB",
+    "MLN",
+    "MUNI",
+    "EMB",
+    "VWOB",
+    "EMLC",
+    "PCY",
+    "EBND",
+    "EMHY",
+    "LEMB",
+    "BWX",
+    "IGOV",
+    "ISHG",
+    "MBB",
+    "VMBS",
+    "SPMB",
+    "GNMA",
+    "CMBS",
+    "JMBS",
+    "PFF",
+    "PGX",
+    "PFFD",
+    "PGF",
+    "SPFF",
+    "FPE",
+    "VRP",
+    "CWB",
+    "ICVT",
+    "BOND",
+    "TOTL",
+    "PTLC",
+    "PYLD",
+    "JPIE",
+    "JCPB",
+    "BINC",
+    "CGCP",
+    "TBBB",
+    "TMF",
+    "TMV",
+    "TBT",
+    "TBF",
+    "TTT",
+    "TYD",
+    "TYO",
+    "UBT",
+    "PST",
+    "PDI",
+    "PDO",
+    "PTY",
+    "PCN",
+    "PHK",
+    "PFL",
+    "PFN",
+    "BKT",
+    "BBN",
+    "BTZ",
+    "HYT",
+    "DSL",
+    "DSU",
+    "FRA",
+    "EFR",
+    "VVR",
+    "BGH",
+    "ISD",
+    "KIO",
+    "NEA",
+    "NVG",
+    "NZF",
+    "NAD",
+    "NUV",
+    "NQP",
+    "MYI",
+    "MQY",
+    "MHD",
+    "MUA",
+}
+
+KNOWN_ETF_TICKERS: Set[str] = {
+    "SPY",
+    "IVV",
+    "VOO",
+    "VTI",
+    "QQQ",
+    "QQQM",
+    "QQQI",
+    "DIA",
+    "IWM",
+    "IJR",
+    "IJH",
+    "MDY",
+    "RSP",
+    "SCHD",
+    "VUG",
+    "VTV",
+    "VIG",
+    "VYM",
+    "QUAL",
+    "MTUM",
+    "USMV",
+    "VLUE",
+    "SIZE",
+    "IWF",
+    "IWD",
+    "IWO",
+    "IWN",
+    "IWP",
+    "IWS",
+    "IWV",
+    "IWB",
+    "OEF",
+    "VV",
+    "VO",
+    "VB",
+    "VBK",
+    "VBR",
+    "VOE",
+    "VOT",
+    "VXF",
+    "SCHB",
+    "SCHX",
+    "SCHM",
+    "SCHA",
+    "SCHG",
+    "SCHV",
+    "SCHF",
+    "SCHE",
+    "SCZ",
+    "VEA",
+    "VWO",
+    "VXUS",
+    "VTWO",
+    "VYMI",
+    "EFA",
+    "IEFA",
+    "EEM",
+    "IEMG",
+    "EFG",
+    "EFV",
+    "EMXC",
+    "ACWI",
+    "ACWX",
+    "IXUS",
+    "VT",
+    "EWJ",
+    "EWZ",
+    "EWY",
+    "EWT",
+    "EWG",
+    "EWU",
+    "EWC",
+    "EWA",
+    "EWH",
+    "EWW",
+    "EWL",
+    "EWQ",
+    "EWP",
+    "EWI",
+    "EWD",
+    "EWN",
+    "EWS",
+    "EWV",
+    "FXI",
+    "KWEB",
+    "MCHI",
+    "ASHR",
+    "INDA",
+    "ILF",
+    "SMH",
+    "SOXX",
+    "SOXL",
+    "SOXS",
+    "SOXQ",
+    "XLF",
+    "XLK",
+    "XLE",
+    "XLV",
+    "XLI",
+    "XLP",
+    "XLY",
+    "XLU",
+    "XLB",
+    "XLRE",
+    "XLC",
+    "XBI",
+    "IBB",
+    "XOP",
+    "OIH",
+    "XHB",
+    "ITB",
+    "XRT",
+    "XME",
+    "XAR",
+    "ITA",
+    "IGV",
+    "SKYY",
+    "HACK",
+    "CIBR",
+    "BOTZ",
+    "BUG",
+    "ARKK",
+    "ARKW",
+    "ARKG",
+    "ARKF",
+    "ARKQ",
+    "ARKX",
+    "VNQ",
+    "IYR",
+    "SCHH",
+    "REM",
+    "MORT",
+    "KRE",
+    "KBE",
+    "IAI",
+    "KIE",
+    "VGT",
+    "VHT",
+    "VFH",
+    "VDE",
+    "VIS",
+    "VDC",
+    "VCR",
+    "VPU",
+    "VAW",
+    "VOX",
+    "GLD",
+    "IAU",
+    "GLDM",
+    "SLV",
+    "SIVR",
+    "PSLV",
+    "GDX",
+    "GDXJ",
+    "SIL",
+    "USO",
+    "UNG",
+    "DBC",
+    "PDBC",
+    "DBA",
+    "DBB",
+    "GSG",
+    "COMT",
+    "COPX",
+    "URA",
+    "URNM",
+    "LIT",
+    "TAN",
+    "ICLN",
+    "PBW",
+    "QCLN",
+    "JETS",
+    "PAVE",
+    "GRID",
+    "MOAT",
+    "COWZ",
+    "CALF",
+    "AVUV",
+    "AVLV",
+    "AVMV",
+    "AVDV",
+    "AVEM",
+    "DFAC",
+    "DFAT",
+    "DFAS",
+    "DFAI",
+    "JEPI",
+    "JEPQ",
+    "DIVO",
+    "XYLD",
+    "QYLD",
+    "SVOL",
+    "TQQQ",
+    "SQQQ",
+    "SPXL",
+    "SPXS",
+    "UPRO",
+    "SPXU",
+    "SSO",
+    "SDS",
+    "SH",
+    "PSQ",
+    "QLD",
+    "QID",
+    "TNA",
+    "TZA",
+    "UDOW",
+    "SDOW",
+    "LABU",
+    "LABD",
+    "FAS",
+    "FAZ",
+    "TECL",
+    "TECS",
+    "FNGU",
+    "FNGD",
+    "NUGT",
+    "DUST",
+    "JNUG",
+    "JDST",
+    "BOIL",
+    "KOLD",
+    "UCO",
+    "SCO",
+    "UVXY",
+    "SVXY",
+    "VXX",
+    "VIXY",
+    "DOG",
+    "RWM",
+    "SPDN",
+    "ERY",
+    "ERX",
+    "KORU",
+    "BITO",
+    "IBIT",
+    "FBTC",
+    "ARKB",
+    "BITB",
+    "HODL",
+    "GBTC",
+    "ETHE",
+    "ETHA",
+    "BTCZ",
+    "CONL",
+    "NVDL",
+    "NVDU",
+    "TSLL",
+    "TSLQ",
+    "TSLG",
+    "MSTU",
+    "MSTX",
+    "MSTZ",
+    "AMDL",
+    "AMZD",
+    "MSFU",
+    "GGLL",
+    "METU",
+    "PLTD",
+    "MAGS",
+    "BAI",
+    "BBUS",
+    "FENI",
+    "QLTY",
+    "SNDQ",
+    "SPCX",
+    "SPHQ",
+    "SPYM",
+    "SPLG",
+}
+
+KNOWN_NON_EQUITY_FUND_TICKERS: Set[str] = (
+    KNOWN_MONEY_MARKET_FUND_TICKERS | KNOWN_BOND_FUND_TICKERS | KNOWN_ETF_TICKERS
+)
+
+_MONEY_MARKET_TYPE_TOKENS: Set[str] = {
+    "money market",
+    "money_market",
+    "moneymarket",
+    "money market fund",
+    "mmf",
+    "cash",
+    "cash and/or derivatives",
+    "cash_equivalent",
+    "cash equivalent",
+    "liquidity_fund",
+    "liquidity fund",
+}
+
+_BOND_FUND_TYPE_TOKENS: Set[str] = {
+    "bond",
+    "bonds",
+    "bond_fund",
+    "bond fund",
+    "fixed income",
+    "fixed_income",
+    "fixed-income",
+    "fixed_income_fund",
+    "fixed income fund",
+    "debt",
+    "debt fund",
+    "treasury",
+    "treasury fund",
+    "municipal",
+    "municipal bond",
+    "muni",
+    "corporate_bond",
+    "corporate bond",
+    "sovereign_debt",
+}
+
+_ETF_TYPE_TOKENS: Set[str] = {
+    "etf",
+    "etfs",
+    "etn",
+    "etns",
+    "etp",
+    "etps",
+    "exchange_traded_fund",
+    "exchange traded fund",
+    "exchange-traded fund",
+    "exchange_traded_note",
+    "exchange traded note",
+    "exchange-traded note",
+    "mutualfund",
+    "mutual_fund",
+    "mutual fund",
+    "closed_end_fund",
+    "closed-end fund",
+    "cef",
+    "index_fund",
+    "index fund",
+    "fund",
+    "trust_fund",
+}
+
+_MONEY_MARKET_NAME_PHRASES: Tuple[str, ...] = (
+    " MONEY MARKET ",
+    " MONEY MKT ",
+    " CASH RESERVES ",
+    " LIQUIDITY FUND",
+    " LIQUIDITY SERIES",
+    " CASH FUND",
+    " CSH FND ",
+    " TREASURY SL AGENCY",
+    " CASH MANAGEMENT FUND",
+    " CASH COLLATERAL",
+    " GOVERNMENT CASH",
+    " TREASURY CASH",
+    " INSTITUTIONAL LIQUID",
+    " FEDERAL MONEY ",
+    " PRIME MONEY ",
+    " MONEY FUND",
+    " GOVT CASH ",
+    " 0-3 MONTH TREASURY",
+    " 1-3 MONTH T-BILL",
+    " 3 MONTH BILL ETF",
+    " ULTRA-SHORT INCOME",
+    " ULTRA SHORT INCOME",
+    " ULTRA-SHORT BOND",
+    " ULTRA SHORT BOND",
+    " ULTRA SHORT-TERM BOND",
+    " SHORT MATURITY ACTIVE ETF",
+    " ENHANCED SHORT MATURITY",
+    " FLOATING RATE TREASURY FUND",
+)
+
+_BOND_FUND_NAME_PHRASES: Tuple[str, ...] = (
+    " BOND FUND",
+    " BOND ETF",
+    " BOND INDEX",
+    " BOND TRUST",
+    " BOND PORTFOLIO",
+    " BOND ACTIVE ETF",
+    " FIXED INCOME",
+    " FIXED-INCOME",
+    " TREASURY BOND",
+    " TREASURY BILL",
+    " TREASURY NOTE",
+    " TREASURY FUND",
+    " TREASURY ETF",
+    " TREASURY INDEX",
+    " T-BILL ",
+    " MUNICIPAL BOND",
+    " MUNICIPAL FUND",
+    " MUNICIPAL INCOME",
+    " MUNICIPAL ETF",
+    " MUNI BOND",
+    " MUNI FUND",
+    " MUNI ETF",
+    " TAX-EXEMPT BOND",
+    " CORPORATE BOND",
+    " HIGH YIELD BOND",
+    " HIGH YIELD FUND",
+    " HIGH YIELD ETF",
+    " HIGH-YIELD BOND",
+    " HIGH-YIELD FUND",
+    " INCOME FUND",
+    " DEBT FUND",
+    " CREDIT FUND",
+    " SOVEREIGN DEBT",
+    " SENIOR LOAN",
+    " FLOATING RATE FUND",
+    " FLOATING RATE ETF",
+    " FLOATING RATE BOND",
+    " MORTGAGE-BACKED",
+    " MORTGAGE BACKED BOND",
+    " MBS ETF",
+    " MBS FUND",
+    " TIPS ETF",
+    " TIPS BOND",
+    " TIPS FUND",
+    " INFLATION-PROTECTED SECURITIES ETF",
+    " INFLATION PROTECTED SECURITIES ETF",
+    " AGGREGATE BOND",
+    " TOTAL BOND",
+    " FALLEN ANGEL",
+    " CONVERTIBLE BOND",
+    " CONVERTIBLE SECURITIES ETF",
+    " CLO ETF",
+    " CLO FUND",
+    " MULTISECTOR BOND",
+)
+
+_ETF_NAME_PHRASES: Tuple[str, ...] = (
+    " ETF ",
+    " ETFS ",
+    " ETN ",
+    " ETNS ",
+    " ETP ",
+    " ETPS ",
+    " UCITS ",
+    " EXCHANGE TRADED FUND",
+    " EXCHANGE-TRADED FUND",
+    " EXCHANGE TRADED NOTE",
+    " EXCHANGE-TRADED NOTE",
+    " EXCHANGE TRADED PRODUCT",
+    " EXCHANGE-TRADED PRODUCT",
+    " INDEX FUND",
+    " SECTOR SPDR",
+    " SPDR ",
+    " ISHARES ",
+    " PROSHARES ",
+    " DIREXION ",
+    " VANECK ",
+    " GLOBAL X ",
+    " GRANITESHARES ",
+    " YIELDMAX ",
+    " DEFIANCE ",
+    " KRANESHARES ",
+    " XTRACKERS ",
+    " INVESCO QQQ",
+    " INVESCO DB ",
+    " INVESCO EXCHANGE-TRADED",
+    " INVESCO S&P ",
+    " INVESCO NASDAQ ",
+    " INVESCO PHLX ",
+    " VANGUARD INDEX",
+    " VANGUARD SCOTTSDALE",
+    " VANGUARD WORLD",
+    " VANGUARD WHITEHALL",
+    " VANGUARD MALVERN",
+    " VANGUARD STAR",
+    " VANGUARD CHARLOTTE",
+    " VANGUARD CHESTER",
+    " VANGUARD FENWAY",
+    " VANGUARD HORIZON",
+    " VANGUARD VALLEY FORGE",
+    " VANGUARD WELLINGTON",
+    " VANGUARD WINDSOR",
+    " VANGUARD S&P ",
+    " VANGUARD TOTAL ",
+    " VANGUARD FTSE ",
+    " VANGUARD RUSSELL ",
+    " VANGUARD GROWTH",
+    " VANGUARD VALUE",
+    " VANGUARD DIVIDEND",
+    " VANGUARD HIGH DIVIDEND",
+    " VANGUARD REAL ESTATE",
+    " VANGUARD INFORMATION TECHNOLOGY",
+    " SCHWAB STRATEGIC TRUST",
+    " SCHWAB U.S. ",
+    " SCHWAB INTERNATIONAL ",
+    " FIRST TRUST EXCHANGE",
+    " FIRST TRUST NASDAQ",
+    " FIRST TRUST DORSEY",
+    " FIRST TRUST S&P",
+    " FIRST TRUST DOW",
+    " ARK INNOVATION",
+    " ARK NEXT GENERATION",
+    " ARK GENOMIC",
+    " ARK FINTECH",
+    " ARK AUTONOMOUS",
+    " ARK SPACE",
+    " SPROTT PHYSICAL ",
+    " GRAYSCALE BITCOIN TRUST",
+    " GRAYSCALE ETHEREUM TRUST",
+    " BULL 2X",
+    " BEAR 2X",
+    " BULL 3X",
+    " BEAR 3X",
+    " BEAR 1X",
+    " BULL 1X",
+    " 2X LONG ",
+    " 2X SHORT ",
+    " 2X INVERSE ",
+    " 3X LONG ",
+    " 3X SHORT ",
+    " ULTRAPRO ",
+    " ULTRASHORT ",
+)
+
+_OPERATING_COMPANY_ISSUER_EXEMPTIONS: Set[str] = {
+    "BLK",
+    "IVZ",
+    "WT",
+    "SCHW",
+    "STT",
+    "TROW",
+    "BEN",
+    "JPM",
+    "GS",
+    "MS",
+    "NTRS",
+    "BK",
+    "AMP",
+    "SEIC",
+    "APAM",
+    "VRTS",
+    "AB",
+    "FHI",
+    "JHG",
+    "CG",
+    "BX",
+    "KKR",
+    "APO",
+    "ARES",
+    "OWL",
+    "TPG",
+    "STEP",
+    "HLNE",
+    "LAZ",
+    "EVR",
+    "PJT",
+    "MC",
+    "HLI",
+    "PIPR",
+    "RJF",
+    "SF",
+    "JEF",
+    "LPLA",
+    "IBKR",
+    "HOOD",
+    "COIN",
+    "NDAQ",
+    "ICE",
+    "CME",
+    "CBOE",
+    "MSCI",
+    "SPGI",
+    "MCO",
+    "FDS",
+    "MORN",
+    "ETN",
+    "BILL",
+    "FND",
+    "O",
+    "DLR",
+    "ESS",
+    "FRT",
+}
+
+
+def _clean_optional_metadata_str(raw_val: Any) -> str:
+    """Safely converts optional metadata fields (`None`, `np.nan`, `pd.NA`, strings) into a stripped string."""
+    if raw_val is None or isinstance(raw_val, bool):
+        return ""
+    if isinstance(raw_val, (int, float)):
+        if np.isnan(raw_val) or np.isinf(raw_val):
+            return ""
+        return str(raw_val).strip()
+    if not isinstance(raw_val, str):
+        try:
+            if pd.isna(raw_val):
+                return ""
+        except Exception:
+            pass
+    text = str(raw_val).strip()
+    if text.lower() in ("", "nan", "none", "null", "n/a", "<na>", "-", "--"):
+        return ""
+    return text
+
+
+def classify_excluded_instrument(
+    symbol: Optional[str] = None,
+    name: Optional[str] = None,
+    asset_class: Optional[str] = None,
+    security_type: Optional[str] = None,
+) -> Optional[str]:
+    """
+    Deterministically classifies an instrument at the Data Ingestion stage into one of:
+    - `"MONEY_MARKET_FUND"` (Money market mutual funds, cash sweep funds, ultra-short T-bill/cash ETFs)
+    - `"BOND_FUND"` (Treasury, municipal, corporate debt, high-yield, TIPS, MBS, and fixed-income funds)
+    - `"ETF"` (Exchange-Traded Funds, ETNs, ETPs, index funds, sector/commodity/leveraged ETFs)
+    - `None` (Eligible common equity / operating company)
+
+    Safely handles missing or `None` metadata fields and protects legitimate operating companies
+    (e.g., `ETN` Eaton Corp, `BILL` BILL Holdings, `FND` Floor & Decor, `BLK` BlackRock Inc.,
+    `IVZ` Invesco Ltd., `WT` WisdomTree Inc., `O` Realty Income Corp., `NTRS` Northern Trust Corp.)
+    against false positives.
+    """
+    clean_symbol_raw = _clean_optional_metadata_str(symbol)
+    normalized_symbol = ""
+    if clean_symbol_raw:
+        normalized_symbol = YFinanceMarketDataProvider._normalize_symbol(clean_symbol_raw)
+
+    clean_asset_class = _clean_optional_metadata_str(asset_class).lower()
+    clean_sec_type = _clean_optional_metadata_str(security_type).lower()
+
+    # 1. Explicit asset_class / security_type metadata check
+    for meta_type in (clean_asset_class, clean_sec_type):
+        if not meta_type or meta_type in ("equity", "us_equity", "common stock", "common_stock", "stock", "cs"):
+            continue
+        if meta_type in _MONEY_MARKET_TYPE_TOKENS or "money market" in meta_type or "money_market" in meta_type:
+            return "MONEY_MARKET_FUND"
+        if (
+            meta_type in _BOND_FUND_TYPE_TOKENS
+            or "fixed income" in meta_type
+            or "fixed_income" in meta_type
+            or "bond" in meta_type
+            or "treasury" in meta_type
+            or "municipal" in meta_type
+        ):
+            return "BOND_FUND"
+        if (
+            meta_type in _ETF_TYPE_TOKENS
+            or "etf" in meta_type
+            or "exchange traded" in meta_type
+            or "exchange-traded" in meta_type
+            or "mutual fund" in meta_type
+            or "mutual_fund" in meta_type
+        ):
+            return "ETF"
+
+    # 2. Symbol-level deterministic classification
+    if normalized_symbol:
+        if normalized_symbol in KNOWN_MONEY_MARKET_FUND_TICKERS:
+            return "MONEY_MARKET_FUND"
+        # Standard 5-letter NASDAQ money market mutual fund symbol convention ending in "XX" (e.g., SPAXX, FDRXX, VMMXX)
+        if (
+            len(normalized_symbol) == 5
+            and normalized_symbol.isalpha()
+            and normalized_symbol.endswith("XX")
+        ):
+            return "MONEY_MARKET_FUND"
+        if normalized_symbol in KNOWN_BOND_FUND_TICKERS:
+            return "BOND_FUND"
+        if normalized_symbol in KNOWN_ETF_TICKERS:
+            return "ETF"
+
+    # 3. Security / fund name inspection (when name metadata is available)
+    clean_name = _clean_optional_metadata_str(name)
+    if not clean_name:
+        return None
+
+    # Normalize punctuation (replace commas, periods, parentheses, and semicolons with spaces)
+    normalized_upper_name = re.sub(r"[,.;:()\[\]/]+", " ", clean_name.upper())
+    padded_name = f" {' '.join(normalized_upper_name.split())} "
+
+    # Check Money Market Fund name signals first
+    if any(phrase in padded_name for phrase in _MONEY_MARKET_NAME_PHRASES):
+        return "MONEY_MARKET_FUND"
+
+    # Check Bond / Fixed-Income Fund name signals second
+    if any(phrase in padded_name for phrase in _BOND_FUND_NAME_PHRASES):
+        return "BOND_FUND"
+
+    # Protect known publicly traded asset-manager & operating company common stocks
+    # unless their security name explicitly denotes an ETF / Fund / Note vehicle.
+    if normalized_symbol in _OPERATING_COMPANY_ISSUER_EXEMPTIONS:
+        if not any(
+            explicit_tok in padded_name
+            for explicit_tok in (
+                " ETF ",
+                " ETN ",
+                " ETP ",
+                " EXCHANGE TRADED FUND ",
+                " EXCHANGE-TRADED FUND ",
+                " INDEX FUND ",
+                " BOND FUND ",
+                " MONEY MARKET ",
+            )
+        ):
+            return None
+
+    # Check ETF / Exchange-Traded Product name signals
+    if any(phrase in padded_name for phrase in _ETF_NAME_PHRASES):
+        return "ETF"
+
+    # Additional issuer + fund/trust combination checks for mutual/closed-end/exchange-traded funds
+    if any(
+        issuer in padded_name
+        for issuer in (
+            " WISDOMTREE ",
+            " VANGUARD ",
+            " INVESCO ",
+            " FIRST TRUST ",
+            " FIDELITY ",
+            " SCHWAB ",
+            " BLACKROCK ",
+            " PIMCO ",
+            " NUVEEN ",
+            " JPMORGAN ",
+            " GOLDMAN SACHS ",
+            " STATE STREET ",
+        )
+    ) and any(
+        vehicle in padded_name
+        for vehicle in (
+            " FUND ",
+            " FUNDS ",
+            " TRUST ",
+            " PORTFOLIO ",
+            " PORTFOLIOS ",
+            " SHARES ",
+            " SERIES ",
+            " INDEX ",
+            " MUNICIPAL ",
+            " TREASURY ",
+            " INCOME ",
+            " BOND ",
+        )
+    ):
+        # Prevent false positive on operating company parent names (e.g. "BLACKROCK INC", "WISDOMTREE INC", "INVESCO LTD")
+        if not any(
+            corp_suffix in padded_name
+            for corp_suffix in (
+                " INC ",
+                " CORP ",
+                " CORPORATION ",
+                " LTD ",
+                " LIMITED ",
+                " PLC ",
+                " CO ",
+                " COMPANY ",
+                " GROUP ",
+                " HOLDINGS ",
+                " BANCORP ",
+            )
+        ):
+            return "ETF"
+
+    return None
+
+
+def is_excluded_non_equity_instrument(
+    symbol: Optional[str] = None,
+    name: Optional[str] = None,
+    asset_class: Optional[str] = None,
+    security_type: Optional[str] = None,
+) -> bool:
+    """
+    Returns `True` if the candidate security is an ETF, Money Market Fund, or
+    Bond / Fixed-Income Fund that must be excluded at the Data Ingestion stage.
+    """
+    return (
+        classify_excluded_instrument(
+            symbol=symbol,
+            name=name,
+            asset_class=asset_class,
+            security_type=security_type,
+        )
+        is not None
+    )
 
 
 class YFinanceMarketDataProvider(MarketDataProvider):
@@ -183,6 +1169,7 @@ class YFinanceMarketDataProvider(MarketDataProvider):
     - Point-in-Time (PiT) date boundary truncation and OHLCV bar sanity checks.
     - Dynamic live web constituent resolution (StockAnalysis live `IWM` ETF holdings table for
       `RUT_2000` with zero local CSV fallback; Wikipedia HTML tables for `SP_400` and `SP_500`).
+    - Ingestion-stage hygiene filtering excluding ETFs, money market funds, and bond/fixed-income funds.
     """
 
     provider_name: str = "yfinance"
@@ -217,6 +1204,36 @@ class YFinanceMarketDataProvider(MarketDataProvider):
     def __init__(self, settings: Optional[SystemSettings] = None) -> None:
         self.settings: SystemSettings = settings or get_settings()
         self._stockanalysis_iwm_cache: Optional[List[ETFConstituentHolding]] = None
+
+    @classmethod
+    def classify_excluded_instrument(
+        cls,
+        symbol: Optional[str] = None,
+        name: Optional[str] = None,
+        asset_class: Optional[str] = None,
+        security_type: Optional[str] = None,
+    ) -> Optional[str]:
+        return classify_excluded_instrument(
+            symbol=symbol,
+            name=name,
+            asset_class=asset_class,
+            security_type=security_type,
+        )
+
+    @classmethod
+    def is_excluded_non_equity_instrument(
+        cls,
+        symbol: Optional[str] = None,
+        name: Optional[str] = None,
+        asset_class: Optional[str] = None,
+        security_type: Optional[str] = None,
+    ) -> bool:
+        return is_excluded_non_equity_instrument(
+            symbol=symbol,
+            name=name,
+            asset_class=asset_class,
+            security_type=security_type,
+        )
 
     @classmethod
     def _normalize_symbol(cls, symbol: str) -> str:
@@ -552,7 +1569,7 @@ class YFinanceMarketDataProvider(MarketDataProvider):
         except Exception as live_exc:
             logger.warning(
                 f"Live HTTP constituent fetch for index '{index_id}' failed ({live_exc}). "
-                f"Searching for local fallback file..."
+                "Searching for local fallback file..."
             )
 
         fallback_tickers = self._load_local_fallback_constituents(index_config)
@@ -575,7 +1592,7 @@ class YFinanceMarketDataProvider(MarketDataProvider):
         if self._is_iwm_small_cap_index(index_config):
             raise DataIngestionError(
                 f"Local CSV fallback is disabled for '{index_config.index_id}'; "
-                f"IWM holdings must be retrieved live from StockAnalysis."
+                "IWM holdings must be retrieved live from StockAnalysis."
             )
 
         index_id = index_config.index_id.strip().upper()
@@ -593,16 +1610,72 @@ class YFinanceMarketDataProvider(MarketDataProvider):
                 try:
                     df_csv = pd.read_csv(csv_path)
                     if not df_csv.empty:
+                        cols_lower = {str(c).strip().lower(): c for c in df_csv.columns}
                         col_name = (
-                            "ticker" if "ticker" in df_csv.columns else str(df_csv.columns[0])
+                            cols_lower["ticker"]
+                            if "ticker" in cols_lower
+                            else (
+                                cols_lower["symbol"]
+                                if "symbol" in cols_lower
+                                else str(df_csv.columns[0])
+                            )
                         )
-                        tickers = self._deduplicate_preserving_order(
-                            [
-                                self._normalize_symbol(str(val))
-                                for val in df_csv[col_name].dropna().tolist()
-                                if self._is_valid_equity_symbol(str(val))
-                            ]
+                        name_col = next(
+                            (
+                                cols_lower[k]
+                                for k in ("name", "security", "company", "description")
+                                if k in cols_lower
+                            ),
+                            None,
                         )
+                        asset_class_col = next(
+                            (
+                                cols_lower[k]
+                                for k in ("asset_class", "asset class", "assetclass", "class")
+                                if k in cols_lower
+                            ),
+                            None,
+                        )
+                        sec_type_col = next(
+                            (
+                                cols_lower[k]
+                                for k in (
+                                    "security_type",
+                                    "security type",
+                                    "type",
+                                    "instrument_type",
+                                    "category",
+                                    "sector",
+                                )
+                                if k in cols_lower
+                            ),
+                            None,
+                        )
+                        raw_symbols: List[str] = []
+                        for _, rec in df_csv.iterrows():
+                            raw_val = rec.get(col_name)
+                            if raw_val is None or pd.isna(raw_val):
+                                continue
+                            raw_str = str(raw_val).strip()
+                            if not self._is_valid_equity_symbol(raw_str):
+                                continue
+                            norm_sym = self._normalize_symbol(raw_str)
+                            row_name = rec.get(name_col) if name_col is not None else None
+                            row_asset_class = (
+                                rec.get(asset_class_col) if asset_class_col is not None else None
+                            )
+                            row_sec_type = (
+                                rec.get(sec_type_col) if sec_type_col is not None else None
+                            )
+                            if self.is_excluded_non_equity_instrument(
+                                symbol=norm_sym,
+                                name=row_name,
+                                asset_class=row_asset_class,
+                                security_type=row_sec_type,
+                            ):
+                                continue
+                            raw_symbols.append(norm_sym)
+                        tickers = self._deduplicate_preserving_order(raw_symbols)
                         if tickers:
                             logger.info(
                                 f"Loaded {len(tickers)} fallback constituents for '{index_id}' from {csv_path}."
@@ -628,6 +1701,9 @@ class YFinanceMarketDataProvider(MarketDataProvider):
                             if line.strip()
                             and not line.strip().startswith("#")
                             and self._is_valid_equity_symbol(line)
+                            and not self.is_excluded_non_equity_instrument(
+                                symbol=self._normalize_symbol(line)
+                            )
                         ]
                     )
                     if tickers:
@@ -731,6 +1807,20 @@ class YFinanceMarketDataProvider(MarketDataProvider):
             normalized_symbol = cls._normalize_symbol(raw_symbol)
             if normalized_symbol in seen_symbols:
                 continue
+            raw_name = _clean_optional_metadata_str(row.get("n") or row.get("name"))
+            raw_asset_class = _clean_optional_metadata_str(
+                row.get("assetClass") or row.get("asset_class") or row.get("class")
+            )
+            raw_sec_type = _clean_optional_metadata_str(
+                row.get("type") or row.get("securityType") or row.get("security_type")
+            )
+            if cls.is_excluded_non_equity_instrument(
+                symbol=normalized_symbol,
+                name=raw_name,
+                asset_class=raw_asset_class,
+                security_type=raw_sec_type,
+            ):
+                continue
             seen_symbols.add(normalized_symbol)
 
             rank_num = cls._parse_numeric_field(row.get("no"))
@@ -745,7 +1835,7 @@ class YFinanceMarketDataProvider(MarketDataProvider):
             holdings.append(
                 ETFConstituentHolding(
                     symbol=normalized_symbol,
-                    name=str(row.get("n") or row.get("name") or "").strip(),
+                    name=raw_name,
                     rank=int(rank_num) if rank_num is not None else None,
                     weight_pct=weight_pct,
                     shares=shares,
@@ -863,6 +1953,12 @@ class YFinanceMarketDataProvider(MarketDataProvider):
             normalized_symbol = cls._normalize_symbol(raw_symbol)
             if normalized_symbol in seen_symbols:
                 continue
+            raw_name = _clean_optional_metadata_str(row.get("name"))
+            if cls.is_excluded_non_equity_instrument(
+                symbol=normalized_symbol,
+                name=raw_name,
+            ):
+                continue
             seen_symbols.add(normalized_symbol)
 
             rank_num = cls._parse_numeric_field(row.get("rank"))
@@ -875,7 +1971,7 @@ class YFinanceMarketDataProvider(MarketDataProvider):
             holdings.append(
                 ETFConstituentHolding(
                     symbol=normalized_symbol,
-                    name=str(row.get("name") or "").strip(),
+                    name=raw_name,
                     rank=int(rank_num) if rank_num is not None else None,
                     weight_pct=weight_pct,
                     shares=shares,
@@ -936,7 +2032,7 @@ class YFinanceMarketDataProvider(MarketDataProvider):
         (`https://www.ishares.com/us/products/239710/ishares-russell-2000-etf/latest-holdings.csv`),
         skipping the BlackRock metadata preamble, filtering strictly to `Asset Class == "Equity"`,
         normalizing space-separated share classes (`MOG A` -> `MOG-A`), and excluding cash,
-        futures, CUSIPs, and trailing legal disclaimers.
+        ETFs, money market funds, bond funds, futures, CUSIPs, and trailing legal disclaimers.
         """
         cleaned_text = csv_text.lstrip("\ufeff")
         head_sample = cleaned_text[:512].lstrip().lower()
@@ -982,6 +2078,17 @@ class YFinanceMarketDataProvider(MarketDataProvider):
             normalized_symbol = cls._normalize_symbol(raw_symbol)
             if normalized_symbol in seen_symbols:
                 continue
+
+            raw_name = _clean_optional_metadata_str(row.get("Name"))
+            raw_sector = _clean_optional_metadata_str(row.get("Sector") or row.get("Type"))
+            if cls.is_excluded_non_equity_instrument(
+                symbol=normalized_symbol,
+                name=raw_name,
+                asset_class=asset_class,
+                security_type=raw_sector,
+            ):
+                continue
+
             seen_symbols.add(normalized_symbol)
             rank_counter += 1
 
@@ -995,7 +2102,7 @@ class YFinanceMarketDataProvider(MarketDataProvider):
             holdings.append(
                 ETFConstituentHolding(
                     symbol=normalized_symbol,
-                    name=str(row.get("Name") or "").strip(),
+                    name=raw_name,
                     rank=rank_counter,
                     weight_pct=weight_pct,
                     shares=shares,
@@ -1071,7 +2178,7 @@ class YFinanceMarketDataProvider(MarketDataProvider):
             errors.append(f"__data.json: {json_exc}")
             logger.warning(
                 f"StockAnalysis IWM __data.json fetch/parse failed ({json_exc}); "
-                f"trying live StockAnalysis HTML holdings table..."
+                "trying live StockAnalysis HTML holdings table..."
             )
 
         html_headers = {
@@ -1103,7 +2210,7 @@ class YFinanceMarketDataProvider(MarketDataProvider):
             errors.append(f"html: {html_exc}")
             logger.warning(
                 f"StockAnalysis IWM HTML fetch/parse failed ({html_exc}); "
-                f"falling back to official iShares IWM CSV holdings endpoint..."
+                "falling back to official iShares IWM CSV holdings endpoint..."
             )
 
         ishares_headers = {
@@ -1138,7 +2245,7 @@ class YFinanceMarketDataProvider(MarketDataProvider):
             )
 
         error_msg = (
-            f"CRITICAL: Live IWM/RUT_2000 holdings retrieval failed to meet minimum threshold "
+            "CRITICAL: Live IWM/RUT_2000 holdings retrieval failed to meet minimum threshold "
             f"({required_min} equity tickers) across StockAnalysis and official iShares CSV "
             f"(local CSV fallback is disabled). Diagnostics: {' | '.join(errors)}"
         )
@@ -1158,16 +2265,34 @@ class YFinanceMarketDataProvider(MarketDataProvider):
         tables = pd.read_html(StringIO(html_text))
         for tbl in tables:
             cols_map = {str(c).strip().lower(): c for c in tbl.columns}
+            name_col = next(
+                (
+                    cols_map[k]
+                    for k in ("security", "company", "name", "security name")
+                    if k in cols_map
+                ),
+                None,
+            )
             for target_col in (symbol_column.lower(), "symbol", "ticker", "ticker symbol"):
                 if target_col in cols_map:
-                    raw_series = tbl[cols_map[target_col]].dropna().astype(str).tolist()
-                    cleaned = self._deduplicate_preserving_order(
-                        [
-                            self._normalize_symbol(val)
-                            for val in raw_series
-                            if self._is_valid_equity_symbol(val)
-                        ]
-                    )
+                    sym_col = cols_map[target_col]
+                    extracted_symbols: List[str] = []
+                    for _, rec in tbl.iterrows():
+                        raw_val = rec.get(sym_col)
+                        if raw_val is None or pd.isna(raw_val):
+                            continue
+                        val_str = str(raw_val).strip()
+                        if not self._is_valid_equity_symbol(val_str):
+                            continue
+                        norm_sym = self._normalize_symbol(val_str)
+                        sec_name = rec.get(name_col) if name_col is not None else None
+                        if self.is_excluded_non_equity_instrument(
+                            symbol=norm_sym,
+                            name=sec_name,
+                        ):
+                            continue
+                        extracted_symbols.append(norm_sym)
+                    cleaned = self._deduplicate_preserving_order(extracted_symbols)
                     if cleaned:
                         return cleaned
 
@@ -1306,7 +2431,9 @@ class DataIngestionPipeline:
 
         denylist_excluded = self._load_excluded_tickers_denylist()
         normalized_excluded = {
-            t.strip().upper() for t in excluded_tickers if t and t.strip()
+            t.strip().upper().replace(".", "-").replace("/", "-")
+            for t in excluded_tickers
+            if t and t.strip()
         } | denylist_excluded
         if denylist_excluded:
             logger.info(
@@ -1336,16 +2463,20 @@ class DataIngestionPipeline:
             else:
                 raw_constituents = self.provider.fetch_index_constituents(cfg)
             filtered_constituents = [
-                t.strip().upper()
+                t.strip().upper().replace(".", "-").replace("/", "-")
                 for t in raw_constituents
-                if t.strip().upper() not in normalized_excluded
+                if t.strip()
+                and t.strip().upper().replace(".", "-").replace("/", "-") not in normalized_excluded
+                and not is_excluded_non_equity_instrument(
+                    symbol=t.strip().upper().replace(".", "-").replace("/", "-")
+                )
             ]
             deduped_constituents = list(dict.fromkeys(filtered_constituents))
             if not deduped_constituents:
                 error_msg = (
                     f"CRITICAL: Active index '{idx_id}' returned 0 eligible constituents "
                     f"(raw={len(raw_constituents)}, excluded={len(normalized_excluded)}). "
-                    f"Refusing to proceed with an empty index universe."
+                    "Refusing to proceed with an empty index universe."
                 )
                 logger.error(error_msg)
                 raise DataIngestionError(error_msg)
@@ -1408,7 +2539,7 @@ class DataIngestionPipeline:
                 except CorporateActionSplitDetectedError as split_exc:
                     logger.warning(
                         f"Corporate action / split detected at t-1 for '{ticker}' ({split_exc}). "
-                        f"Purging stale Parquet cache and queuing full 500-day re-fetch."
+                        "Purging stale Parquet cache and queuing full 500-day re-fetch."
                     )
                     self.repository.purge_ticker_history(ticker)
                     split_recovery_queue.append(ticker)
@@ -1443,7 +2574,7 @@ class DataIngestionPipeline:
             logger.warning(
                 f"Universe sync skipped {len(unfetched_tickers)} ticker(s) with no valid OHLCV "
                 f"bars (possibly delisted/acquired/invalid): {sample}{suffix}. "
-                f"Add permanently delisted symbols to config/excluded_tickers.txt to silence."
+                "Add permanently delisted symbols to config/excluded_tickers.txt to silence."
             )
 
         # Build verified per-index constituent lists
@@ -1524,6 +2655,9 @@ class BaseMarketDataProvider(ABC):
             for t in sp400_raw
             if t.strip()
             and t.strip().upper().replace(".", "-").replace("/", "-") not in excluded_norm
+            and not is_excluded_non_equity_instrument(
+                symbol=t.strip().upper().replace(".", "-").replace("/", "-")
+            )
         ]
         sp400_set = set(sp400)
         rut2000 = [
@@ -1532,6 +2666,9 @@ class BaseMarketDataProvider(ABC):
             if t.strip()
             and t.strip().upper().replace(".", "-").replace("/", "-") not in excluded_norm
             and t.strip().upper().replace(".", "-").replace("/", "-") not in sp400_set
+            and not is_excluded_non_equity_instrument(
+                symbol=t.strip().upper().replace(".", "-").replace("/", "-")
+            )
         ]
         return {
             "SP_400": list(dict.fromkeys(sp400)),
@@ -1548,6 +2685,7 @@ class AlpacaDataProvider(BaseMarketDataProvider):
     Supports multi-symbol chunking (1,000 symbols/request for snapshots, 200 symbols/request for bars),
     cursor pagination (`next_page_token`), symbol format normalization (`BRK-B` <-> `BRK.B`),
     America/New_York market-date conversion, feed-calibrated IEX/SIP liquidity thresholds,
+    deterministic exclusion of ETFs, money market funds, and bond/fixed-income funds,
     and jittered backoff on HTTP 429/5xx.
     """
 
@@ -1649,6 +2787,36 @@ class AlpacaDataProvider(BaseMarketDataProvider):
         )
 
     @classmethod
+    def classify_excluded_instrument(
+        cls,
+        symbol: Optional[str] = None,
+        name: Optional[str] = None,
+        asset_class: Optional[str] = None,
+        security_type: Optional[str] = None,
+    ) -> Optional[str]:
+        return classify_excluded_instrument(
+            symbol=symbol,
+            name=name,
+            asset_class=asset_class,
+            security_type=security_type,
+        )
+
+    @classmethod
+    def is_excluded_non_equity_instrument(
+        cls,
+        symbol: Optional[str] = None,
+        name: Optional[str] = None,
+        asset_class: Optional[str] = None,
+        security_type: Optional[str] = None,
+    ) -> bool:
+        return is_excluded_non_equity_instrument(
+            symbol=symbol,
+            name=name,
+            asset_class=asset_class,
+            security_type=security_type,
+        )
+
+    @classmethod
     def _is_eligible_common_equity_asset(
         cls,
         asset: Dict[str, Any],
@@ -1656,7 +2824,8 @@ class AlpacaDataProvider(BaseMarketDataProvider):
     ) -> Optional[str]:
         """
         Evaluates an Alpaca `/v2/assets` record and returns its canonical symbol (`BRK-B`)
-        if it is an active, tradable, non-OTC common US equity not in `excluded_canonical`.
+        if it is an active, tradable, non-OTC common US equity not in `excluded_canonical`
+        and not classified as an ETF, money market fund, or bond/fixed-income fund.
         """
         if not isinstance(asset, dict):
             return None
@@ -1667,7 +2836,10 @@ class AlpacaDataProvider(BaseMarketDataProvider):
         if status != "active":
             return None
 
-        asset_class = str(asset.get("class", asset.get("asset_class", "us_equity")) or "us_equity").strip().lower()
+        raw_asset_class = _clean_optional_metadata_str(
+            asset.get("class") if asset.get("class") is not None else asset.get("asset_class")
+        )
+        asset_class = (raw_asset_class or "us_equity").lower()
         if asset_class and asset_class != "us_equity":
             return None
 
@@ -1698,8 +2870,23 @@ class AlpacaDataProvider(BaseMarketDataProvider):
             if len(canonical) >= 5 and canonical[-1] in ("W", "R", "U", "P"):
                 return None
 
-        asset_name = f" {str(asset.get('name', '') or '').upper()} "
+        raw_name = _clean_optional_metadata_str(asset.get("name"))
+        asset_name = f" {raw_name.upper()} "
         if any(tok in asset_name for tok in cls._NON_COMMON_NAME_TOKENS):
+            return None
+
+        raw_sec_type = _clean_optional_metadata_str(
+            asset.get("type")
+            or asset.get("security_type")
+            or asset.get("instrument_type")
+            or asset.get("category")
+        )
+        if cls.is_excluded_non_equity_instrument(
+            symbol=canonical,
+            name=raw_name,
+            asset_class=raw_asset_class,
+            security_type=raw_sec_type,
+        ):
             return None
 
         return canonical
@@ -1789,7 +2976,8 @@ class AlpacaDataProvider(BaseMarketDataProvider):
         """
         Executes the Step A.2 / Step C.1 Two-Stage Dynamic Liquidity Funnel:
         - Stage 1A (Assets Catalog): Queries `GET https://paper-api.alpaca.markets/v2/assets?status=active&asset_class=us_equity`,
-          filtering out `tradable == False`, OTC exchanges, warrants/units/preferreds, and `excluded_tickers`.
+          filtering out `tradable == False`, OTC exchanges, warrants/units/preferreds, ETFs, money market funds,
+          bond/fixed-income funds, and `excluded_tickers`.
         - Stage 1B (Snapshots Liquidity Filter): Batches surviving symbols into chunks of 1,000 and queries
           `GET https://data.alpaca.markets/v2/stocks/snapshots`, computing
           `max(daily_bar_dollar_vol, prev_daily_bar_dollar_vol)` and retaining symbols with
@@ -1861,7 +3049,7 @@ class AlpacaDataProvider(BaseMarketDataProvider):
                 if not isinstance(snap_payload, dict):
                     raise DataIngestionError(
                         f"Alpaca /v2/stocks/snapshots batch {chunk_idx}/{len(snapshot_chunks)} "
-                        f"did not return a valid JSON dictionary."
+                        "did not return a valid JSON dictionary."
                     )
 
                 # Support both direct `{SYM: {...}}` and wrapped `{"snapshots": {SYM: {...}}}`
@@ -1875,7 +3063,10 @@ class AlpacaDataProvider(BaseMarketDataProvider):
                     canonical_sym = alpaca_to_canonical.get(
                         alpaca_sym, self._to_canonical_symbol(alpaca_sym)
                     )
-                    if canonical_sym in excluded_canonical:
+                    if (
+                        canonical_sym in excluded_canonical
+                        or self.is_excluded_non_equity_instrument(symbol=canonical_sym)
+                    ):
                         continue
                     extracted = self._extract_snapshot_price_and_dollar_volume(snap_obj)
                     if extracted is None:
@@ -1917,7 +3108,7 @@ class AlpacaDataProvider(BaseMarketDataProvider):
         except Exception as exc:
             logger.warning(
                 f"Alpaca dynamic liquidity discovery failed ({exc}); "
-                f"falling back to YFinanceDataProvider constituent discovery."
+                "falling back to YFinanceDataProvider constituent discovery."
             )
             if self.constituent_fetcher is None:
                 self.constituent_fetcher = YFinanceDataProvider(settings=self._settings)
@@ -2543,7 +3734,7 @@ class SmartSlidingWindowOrchestrator:
     and the rolling W-day historical OHLCV window (default 500 trading days) stored in
     Apache Parquet (`data/cache/market_data_window.parquet`) with daily 2-day Delta Fetches,
     `t-1` Corporate Action Overlap Guard (`|C_delta(i, t-1) - C_cache(i, t-1)| / C_cache(i, t-1) > 1e-4`),
-    and `config/excluded_tickers.txt` hygiene denylist filtering.
+    and `config/excluded_tickers.txt` hygiene denylist + non-equity instrument filtering.
 
     Decoupled into two independent stage methods:
     - `refresh_dynamic_universe()`: Executes Stage 1 (`--stage universe`) discovery and atomically
@@ -2585,13 +3776,21 @@ class SmartSlidingWindowOrchestrator:
         active_portfolio_tickers: Set[str],
     ) -> List[str]:
         held_upper = {t.upper() for t in active_portfolio_tickers}
-        return [t for t in constituent_tickers if t.upper() not in held_upper]
+        return [
+            t
+            for t in constituent_tickers
+            if t.upper() not in held_upper
+            and not is_excluded_non_equity_instrument(
+                symbol=t.strip().upper().replace(".", "-").replace("/", "-")
+            )
+        ]
 
     @staticmethod
     def normalize_universe_tiers(raw_payload: Any) -> Dict[str, List[str]]:
         """
         Normalizes an `active_universe.json` payload or dictionary into canonical
-        tier lists `{"SP_400": [...], "RUT_2000": [...]}`.
+        tier lists `{"SP_400": [...], "RUT_2000": [...]}` while deterministically
+        filtering out ETFs, money market funds, and bond/fixed-income funds.
         Accepts:
         - `{"SP_400": [...], "RUT_2000": [...]}`
         - `{"tiers": {"SP_400": [...], "RUT_2000": [...]}}`
@@ -2626,12 +3825,15 @@ class SmartSlidingWindowOrchestrator:
                 for sym in raw_list:
                     if isinstance(sym, str) and sym.strip():
                         clean_sym = sym.strip().upper().replace(".", "-").replace("/", "-")
-                        tiers[target_tier].append(clean_sym)
+                        if not is_excluded_non_equity_instrument(symbol=clean_sym):
+                            tiers[target_tier].append(clean_sym)
         else:
             for raw_sym, raw_tier in source_dict.items():
                 if not isinstance(raw_sym, str) or not isinstance(raw_tier, str):
                     continue
                 clean_sym = raw_sym.strip().upper().replace(".", "-").replace("/", "-")
+                if is_excluded_non_equity_instrument(symbol=clean_sym):
+                    continue
                 tier_upper = raw_tier.strip().upper()
                 if tier_upper in ("SP_400", "LIQUID_MID", "MID", "MDY"):
                     tiers["SP_400"].append(clean_sym)
@@ -2724,6 +3926,7 @@ class SmartSlidingWindowOrchestrator:
                 sym
                 for sym in normalized_tiers.get(tier_id, [])
                 if sym not in combined_excluded
+                and not is_excluded_non_equity_instrument(symbol=sym)
             ]
 
         self._atomic_write_json_file(target_path, normalized_tiers)
@@ -2757,7 +3960,10 @@ class SmartSlidingWindowOrchestrator:
                     tiers = self.normalize_universe_tiers(payload)
                     for tier_id in ("SP_400", "RUT_2000"):
                         tiers[tier_id] = [
-                            sym for sym in tiers.get(tier_id, []) if sym not in denylist
+                            sym
+                            for sym in tiers.get(tier_id, [])
+                            if sym not in denylist
+                            and not is_excluded_non_equity_instrument(symbol=sym)
                         ]
                     if any(tiers.values()):
                         return tiers
@@ -2805,7 +4011,11 @@ class SmartSlidingWindowOrchestrator:
         for tier_list in tiers.values():
             for sym in tier_list:
                 clean_sym = sym.strip().upper().replace(".", "-").replace("/", "-")
-                if clean_sym and clean_sym not in denylist:
+                if (
+                    clean_sym
+                    and clean_sym not in denylist
+                    and not is_excluded_non_equity_instrument(symbol=clean_sym)
+                ):
                     required_symbols.add(clean_sym)
 
         sorted_universe = sorted(required_symbols)
@@ -2847,6 +4057,9 @@ class SmartSlidingWindowOrchestrator:
                 for sym in constituents
                 if sym.strip()
                 and sym.strip().upper().replace(".", "-").replace("/", "-") not in denylist
+                and not is_excluded_non_equity_instrument(
+                    symbol=sym.strip().upper().replace(".", "-").replace("/", "-")
+                )
             ]
 
         sanitized_df = self.sync_market_data_window(
