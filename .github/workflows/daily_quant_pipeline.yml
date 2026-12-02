@@ -2,8 +2,8 @@ name: Swing Quant Engine — Autonomous Daily EOD Pipeline
 
 on:
   schedule:
-    # Runs at 21:45 UTC Monday-Friday (45 mins after 16:00 ET NYSE/Nasdaq close & settlement)
-    - cron: '45 21 * * 1-5'
+    # Runs at 21:47 UTC Monday-Friday (non-round minute, 47 mins after 16:00 ET NYSE/Nasdaq close)
+    - cron: '47 21 * * 1-5'
   workflow_dispatch:
     inputs:
       target_stage:
@@ -385,4 +385,3 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           python -m src.main --notify-failure --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-
