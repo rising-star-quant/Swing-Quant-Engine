@@ -1,771 +1,839 @@
-#!/usr/bin/env python3
-"""
-SIRIX E.1 Atomic Portfolio Epoch Reset & 4-Layer Cache Invalidation Engine.
-
-Enforces Zero-Override: performs ONLY a system-wide Hard Epoch Reset triggered
-via GitHub Actions (`workflow_dispatch`) with strict double-confirmation (`RESET`)
-and sanitized `epoch_alias` validation before touching GCS.
-
-Atomic Transaction Flow (E.1 Section 3.2):
-  1. Isolated Pre-Reset Snapshot backup in GCS (`backups/pre_reset_epoch_{old_id}_{timestamp}/`).
-  2. Force-liquidation of all active positions with exit reason `EPOCH_RESET_LIQUIDATION`.
-  3. Closing equity computation & sealing of prior epoch in `portfolio_epochs.json`.
-  4. Portfolio reset ($100,000.00 cash, 0 holdings, 0.00% heat, Kill-Switch ARMED_READY)
-     and root `state_revision_id` bump (`epoch_{id}_{YYYYMMDDTHHMMSSZ}`).
-  5. Continuous Time-Weighted Return (TWR) update in `equity_history.json` & `equity_curve.json`
-     with 0.00% reset-day jump and `epoch_marker` injection.
-  6. Structured Telegram Epoch Reset Card via `NotificationHub` + Cloud Run cache flush webhook.
-"""
-
 from __future__ import annotations
 
 import argparse
 from datetime import date, datetime, timezone
+import html
 import json
 import logging
 import os
 from pathlib import Path
-import re
 import sys
-from typing import Any, Dict, List, Optional, Tuple
-from urllib import error as urllib_error
-from urllib import request as urllib_request
+from typing import Any, Callable, Dict, List, Optional, Sequence
+from urllib import error as urllib_error, request as urllib_request
+from uuid import UUID
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
-from src.api_exporter import (
+from src.config import SystemSettings, configure_logging, get_settings, load_index_registry
+from src.main import (
+    DEFAULT_ADMIN_PORTFOLIO_ID,
+    DEFAULT_ADMIN_USER_ID,
     PRIMARY_SIRIX_USER_ID,
     SirixCloudExporter,
-    StateStorageAdapter,
-    UserPreferencesContract,
+    _extract_secret_str,
+    load_user_guardrails,
 )
-from src.config import SystemSettings, get_settings
-from src.market_time import resolve_t0_date, utc_iso_z
-from src.notifier import NotificationHub
+from src.market_time import resolve_t0_date
+from src.notifier import TelegramNotifier
 from src.schemas import (
-    ClosedTradeAuditSchema,
-    EpochMarkerSchema,
-    EquityHistoryPointSchema,
-    ExitReason,
+    DEFAULT_STYLE_POLICIES,
+    LENS_PORTFOLIO_IDS,
+    STYLE_LENS_ORDER,
+    IndexConfigSchema,
     MultiTenantStateStoreSchema,
-    PortfolioEpochRecordSchema,
-    PortfolioEpochsStoreSchema,
-    StateRevisionMetadataSchema,
+    StyleLensId,
     TripleBarrierPositionSchema,
     VirtualPortfolioLedgerSchema,
 )
 from src.storage import (
-    DEFAULT_ADMIN_PORTFOLIO_ID,
-    DEFAULT_ADMIN_USER_ID,
+    GCSStateStorageManager,
     JsonPortfolioStateRepository,
-    ParquetMarketDataRepository,
-    StatelessGCSStateReader,
+    MalformedStateError,
 )
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
-)
-logger = logging.getLogger("SIRIX.EpochReset")
+logger = logging.getLogger("SwingQuantEngine.EpochReset")
 
-BASELINE_STARTING_EQUITY_USD: float = 100_000.00
-STRICT_CONFIRMATION_TOKEN: str = "RESET"
-EPOCH_ALIAS_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._:/-]{1,62}[A-Za-z0-9]$")
-FORBIDDEN_ALIAS_TOKENS: Tuple[str, ...] = ("..", "<", ">", ";", "&", "$", "`", '"', "'", "\\", "\n", "\r")
-MANAGED_TENANT_USER_IDS: Tuple[str, ...] = (
-    PRIMARY_SIRIX_USER_ID,
-    "usr_sirix_pro",
-    "usr_sirix_free",
-)
+VALID_RESET_CONFIRMATIONS = ("RESET", "RESET_PORTFOLIO_100K")
 
 
-class EpochResetValidationError(ValueError):
-    """Raised when operator input fails E.1 pre-flight confirmation or sanitization."""
+# =============================================================================
+# 1. CONTINUOUS TIME-WEIGHTED RETURN (TWR) & EPOCH LEDGER HELPERS
+# =============================================================================
 
 
-def validate_reset_inputs(epoch_alias: str, confirm_reset: str) -> str:
+def compute_twr_continuity_point(
+    existing_history: Sequence[Dict[str, Any]],
+    trading_date: date,
+    starting_equity: float,
+    epoch_id: int,
+    closing_equity_before_reset: Optional[float] = None,
+) -> List[Dict[str, Any]]:
     """
-    Strictly validates operator inputs BEFORE any GCS read/write occurs:
-    - `confirm_reset` MUST equal `"RESET"` exactly.
-    - `epoch_alias` MUST be >= 3 chars, <= 64 chars, and free of dangerous characters.
+    Appends an Epoch Reset boundary point to `equity_history.json` while preserving
+    continuous Time-Weighted Return (`cumulative_twr_pct`) across the capital rebase.
+
+    Mathematical Invariant:
+    When capital is re-indexed to `starting_equity` ($100,000.00) at an epoch boundary,
+    the rebase itself has 0.0% sub-period return (`r_t = 0.0`), so `cumulative_twr_pct`
+    carry-forwards continuously from the prior session without an artificial jump or drop.
     """
-    if confirm_reset != STRICT_CONFIRMATION_TOKEN:
-        raise EpochResetValidationError(
-            f"Confirmation mismatch: expected exact string '{STRICT_CONFIRMATION_TOKEN}', "
-            f"received '{confirm_reset}'. Aborting immediately without modifying GCS."
-        )
+    history_list: List[Dict[str, Any]] = [
+        dict(pt) for pt in existing_history if isinstance(pt, dict)
+    ]
 
-    cleaned_alias = (epoch_alias or "").strip()
-    if len(cleaned_alias) < 3:
-        raise EpochResetValidationError(
-            f"epoch_alias must be at least 3 characters long (got {len(cleaned_alias)})."
-        )
-    if len(cleaned_alias) > 64:
-        raise EpochResetValidationError(
-            f"epoch_alias must be at most 64 characters long (got {len(cleaned_alias)})."
-        )
-    if any(tok in cleaned_alias for tok in FORBIDDEN_ALIAS_TOKENS):
-        raise EpochResetValidationError(
-            "epoch_alias contains forbidden special characters or path traversal sequences."
-        )
-    if not EPOCH_ALIAS_PATTERN.match(cleaned_alias):
-        raise EpochResetValidationError(
-            "epoch_alias must start and end with an alphanumeric character and may only contain "
-            "alphanumeric characters, spaces, and safe punctuation (._:/-)."
-        )
-    return cleaned_alias
+    last_cum_twr_pct = 0.0
+    last_iwm_norm = 100.0
+    last_mdy_norm = 100.0
+    if history_list:
+        last_pt = history_list[-1]
+        if "cumulative_twr_pct" in last_pt and last_pt["cumulative_twr_pct"] is not None:
+            last_cum_twr_pct = float(last_pt["cumulative_twr_pct"])
+        elif "portfolio_nav" in last_pt and last_pt["portfolio_nav"]:
+            first_nav = float(history_list[0].get("portfolio_nav", starting_equity) or starting_equity)
+            if first_nav > 0:
+                last_nav = (
+                    float(closing_equity_before_reset)
+                    if closing_equity_before_reset is not None
+                    else float(last_pt["portfolio_nav"])
+                )
+                last_cum_twr_pct = round(((last_nav / first_nav) - 1.0) * 100.0, 4)
+        last_iwm_norm = float(last_pt.get("benchmark_iwm_norm", 100.0) or 100.0)
+        last_mdy_norm = float(last_pt.get("benchmark_mdy_norm", 100.0) or 100.0)
+
+    boundary_point: Dict[str, Any] = {
+        "date": trading_date.isoformat(),
+        "epoch_id": int(epoch_id),
+        "is_epoch_reset_boundary": True,
+        "closing_equity_before_reset": (
+            round(float(closing_equity_before_reset), 2)
+            if closing_equity_before_reset is not None
+            else None
+        ),
+        "portfolio_nav": round(float(starting_equity), 2),
+        "cash_balance": round(float(starting_equity), 2),
+        "sub_period_return_pct": 0.0,
+        "cumulative_twr_pct": round(float(last_cum_twr_pct), 4),
+        "benchmark_iwm_norm": round(float(last_iwm_norm), 4),
+        "benchmark_mdy_norm": round(float(last_mdy_norm), 4),
+        "heat_pct": 0.0,
+    }
+    history_list.append(boundary_point)
+    return history_list
 
 
-def _load_stored_mtm_prices(storage_adapter: StateStorageAdapter) -> Dict[str, float]:
+def format_epoch_reset_telegram_html(
+    epoch_id: int,
+    epoch_alias: str,
+    reset_timestamp_utc: str,
+    trading_date: date,
+    closing_equity_before_reset: Optional[float],
+    starting_equity: float,
+    liquidated_positions: Sequence[TripleBarrierPositionSchema],
+    triggered_by: str,
+    dry_run: bool = False,
+) -> str:
     """
-    Loads the last recorded EOD mark-to-market `current_price` for active tickers
-    from GCS/local `positions_detail.json` and `portfolio_state.json` so stateless
-    CI runners without local Parquet caches still liquidate at real latest EOD prices.
+    Formats the E.1/E.2 Portfolio Epoch Reset executive notification in strict
+    Telegram HTML (`parse_mode="HTML"`).
     """
-    prices: Dict[str, float] = {}
-    positions_detail = storage_adapter.read_user_json(PRIMARY_SIRIX_USER_ID, "positions_detail.json")
-    if isinstance(positions_detail, dict):
-        for ticker, payload in positions_detail.items():
-            if isinstance(payload, dict):
-                try:
-                    px = float(payload.get("current_price", 0.0))
-                    if px > 0.0:
-                        prices[str(ticker).strip().upper()] = round(px, 4)
-                except (TypeError, ValueError):
-                    continue
+    safe_alias = html.escape(epoch_alias, quote=True)
+    safe_trigger = html.escape(triggered_by, quote=True)
+    dry_badge = "[DRY-RUN] " if dry_run else ""
+    prev_eq_str = (
+        f"${closing_equity_before_reset:,.2f}"
+        if closing_equity_before_reset is not None
+        else "N/A (Genesis)"
+    )
 
-    portfolio_state = storage_adapter.read_user_json(PRIMARY_SIRIX_USER_ID, "portfolio_state.json")
-    if isinstance(portfolio_state, dict) and isinstance(portfolio_state.get("holdings"), list):
-        for item in portfolio_state["holdings"]:
-            if isinstance(item, dict) and item.get("ticker"):
-                tk = str(item["ticker"]).strip().upper()
-                if tk not in prices:
-                    try:
-                        px = float(item.get("current_price", 0.0))
-                        if px > 0.0:
-                            prices[tk] = round(px, 4)
-                    except (TypeError, ValueError):
-                        continue
-    return prices
+    lines: List[str] = [
+        f"🔄 <b>{dry_badge}SIRIX PORTFOLIO EPOCH RESET — EPOCH #{epoch_id} ({safe_alias})</b>",
+        "━━━━━━━━━━━━━━━━━━",
+        f"<b>Epoch ID:</b> <code>#{epoch_id}</code> — <b>{safe_alias}</b>",
+        f"<b>UTC Timestamp:</b> <code>{html.escape(reset_timestamp_utc, quote=True)}</code>",
+        f"<b>Settlement Date (T_0):</b> <code>{trading_date.isoformat()}</code>",
+        f"<b>Triggered By:</b> <code>{safe_trigger}</code>",
+        f"<b>Closing Equity (Prior Epoch):</b> <code>{prev_eq_str}</code>",
+        f"<b>New Baseline Equity:</b> <code>${starting_equity:,.2f} (100.0% Cash)</code>",
+        f"<b>Style Parliament Lenses Reset:</b> <code>🎯 Sniper | ⚖️ Balanced | 🌊 Trend Rider ($100,000.00 each)</code>",
+        f"<b>Positions Liquidated:</b> <code>{len(liquidated_positions)} (SYSTEM_LIQUIDATION)</code>",
+        f"<b>Portfolio Heat:</b> <code>0.00%</code> | <b>Kill-Switch:</b> <code>ARMED_READY</code>",
+    ]
+
+    if liquidated_positions:
+        lines.append("")
+        lines.append("<b>📤 Liquidated Positions Audit (Prior Epoch):</b>")
+        for pos in liquidated_positions:
+            ticker_esc = html.escape(pos.ticker, quote=True)
+            pnl_usd = pos.unrealized_pnl_dollars
+            pnl_pct = pos.unrealized_pnl_pct * 100.0
+            sign = "+" if pnl_usd >= 0 else ""
+            lines.append(
+                f"• <b>{ticker_esc}</b>: <code>{pos.shares} sh @ ${pos.current_price:.2f}</code> "
+                f"(Entry <code>${pos.entry_price:.2f}</code> | PnL <code>{sign}${pnl_usd:,.2f} / {sign}{pnl_pct:.2f}%</code>)"
+            )
+
+    return "\n".join(lines)
 
 
-def _resolve_mark_to_market_price(
-    pos: TripleBarrierPositionSchema,
-    market_repo: ParquetMarketDataRepository,
-    stored_mtm_prices: Optional[Dict[str, float]] = None,
-) -> float:
+def trigger_cache_invalidation_webhook(
+    webhook_url: Optional[str] = None,
+    internal_token: Optional[str] = None,
+    epoch_id: Optional[int] = None,
+    state_revision_id: Optional[str] = None,
+    timeout_sec: float = 10.0,
+    opener: Callable[..., Any] = urllib_request.urlopen,
+) -> bool:
     """
-    Fetches latest Close from Parquet cache, falling back to last stored EOD
-    Mark-to-Market price in GCS state (`positions_detail.json` / `portfolio_state.json`),
-    and finally to `entry_price` if no market snapshot is available.
+    Dispatches an authenticated `POST /api/internal/invalidate-cache` (or
+    `/api/internal/trigger-eod`) webhook to Cloud Run so Layer 2 & Layer 3 caches
+    are invalidated immediately after an Epoch Reset.
+    Strictly non-blocking: logs a warning and returns False if unconfigured or unreachable.
     """
-    try:
-        df_latest = market_repo.load_ohlcv(pos.ticker, lookback_days=1)
-        if df_latest is not None and not df_latest.empty:
-            close_val = float(df_latest["Close"].iloc[-1])
-            if close_val > 0.0:
-                return round(close_val, 4)
-    except Exception as exc:
-        logger.debug("Parquet mark-to-market fallback for %s: %s", pos.ticker, exc)
-
-    if stored_mtm_prices:
-        stored_px = stored_mtm_prices.get(pos.ticker.strip().upper())
-        if stored_px is not None and stored_px > 0.0:
-            return round(float(stored_px), 4)
-
-    return round(float(pos.entry_price), 4)
-
-
-def _compute_continuous_twr(
-    existing_points: List[Dict[str, Any]],
-    prior_starting_equity: float,
-    closing_equity_before_reset: float,
-) -> float:
-    """
-    Calculates unbroken Time-Weighted Return (cumulative_algo_return_pct) right up to
-    the moment before reset so the reset itself contributes strictly 0.00% return.
-    """
-    if existing_points:
-        last_pt = existing_points[-1]
-        prev_cum_pct = float(last_pt.get("cumulative_algo_return_pct", 0.0))
-        prev_raw_val = float(
-            last_pt.get("raw_portfolio_value")
-            or last_pt.get("portfolio_nav")
-            or prior_starting_equity
-            or BASELINE_STARTING_EQUITY_USD
-        )
-        if prev_raw_val > 0.0:
-            step_factor = closing_equity_before_reset / prev_raw_val
-            chained = ((1.0 + prev_cum_pct / 100.0) * step_factor - 1.0) * 100.0
-            return round(chained, 4)
-        return round(prev_cum_pct, 4)
-
-    base = prior_starting_equity if prior_starting_equity > 0.0 else BASELINE_STARTING_EQUITY_USD
-    return round(((closing_equity_before_reset - base) / base) * 100.0, 4)
-
-
-def _trigger_cloud_run_invalidation(cloud_run_url: str, scheduler_token: str) -> bool:
-    """Layer 2 webhook: flushes any warm Cloud Run container cache immediately after reset."""
-    clean_url = (cloud_run_url or "").strip().rstrip("/")
-    clean_token = (scheduler_token or "").strip()
-    if not clean_url or not clean_token:
-        logger.info("Cloud Run invalidation webhook skipped (SIRIX_CLOUD_RUN_URL or INTERNAL_SCHEDULER_TOKEN unset).")
+    raw_url = (
+        webhook_url
+        or os.getenv("CLOUD_RUN_CACHE_INVALIDATION_URL", "").strip()
+        or os.getenv("CLOUD_RUN_WEBHOOK_URL", "").strip()
+        or os.getenv("SIRIX_CLOUD_RUN_URL", "").strip()
+    )
+    if not raw_url:
+        logger.info("Cloud Run cache invalidation webhook URL not configured; skipping HTTP push.")
         return False
 
-    endpoint = f"{clean_url}/api/internal/trigger-eod"
+    if raw_url.endswith("/"):
+        raw_url = raw_url.rstrip("/")
+    if not raw_url.endswith("/api/internal/invalidate-cache") and not raw_url.endswith(
+        "/api/internal/trigger-eod"
+    ):
+        target_url = f"{raw_url}/api/internal/invalidate-cache"
+    else:
+        target_url = raw_url
+
+    token = (
+        internal_token
+        or os.getenv("INTERNAL_WEBHOOK_TOKEN", "").strip()
+        or os.getenv("EOD_WEBHOOK_SECRET", "").strip()
+    )
+
+    headers: Dict[str, str] = {
+        "Content-Type": "application/json",
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+        headers["X-Internal-Webhook-Token"] = token
+
+    body_bytes = json.dumps(
+        {
+            "event": "PORTFOLIO_EPOCH_RESET",
+            "epoch_id": epoch_id,
+            "state_revision_id": state_revision_id,
+            "timestamp_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+    ).encode("utf-8")
+
     req = urllib_request.Request(
-        endpoint,
-        data=b"{}",
+        target_url,
+        data=body_bytes,
+        headers=headers,
         method="POST",
-        headers={
-            "X-Sirix-Scheduler-Token": clean_token,
-            "Content-Type": "application/json",
-        },
     )
     try:
-        with urllib_request.urlopen(req, timeout=15) as resp:
+        with opener(req, timeout=timeout_sec) as resp:
             status_code = getattr(resp, "status", 200)
-            logger.info("Cloud Run cache invalidation webhook succeeded (HTTP %s).", status_code)
-            return 200 <= status_code < 300
-    except (urllib_error.URLError, urllib_error.HTTPError, OSError) as exc:
-        logger.warning("Cloud Run cache invalidation webhook failed (%s): %s", endpoint, exc)
+            logger.info(
+                f"Cloud Run cache invalidation webhook succeeded ({target_url}, HTTP {status_code})."
+            )
+            return 200 <= int(status_code) < 300
+    except (urllib_error.URLError, urllib_error.HTTPError, TimeoutError, OSError) as exc:
+        logger.warning(
+            f"Non-blocking Cloud Run cache invalidation webhook failed ({target_url}): {exc}"
+        )
         return False
+
+
+# =============================================================================
+# 2. CORE PORTFOLIO EPOCH RESET ORCHESTRATOR (EXTENSIONS E.1 & E.2)
+# =============================================================================
 
 
 def execute_portfolio_epoch_reset(
     epoch_alias: str,
     confirm_reset: str,
+    starting_equity: float = 100_000.0,
+    triggered_by: str = "MANUAL_GHA_DISPATCH",
     target_date: Optional[date] = None,
-    triggered_by: str = "GITHUB_ACTIONS_MANUAL",
     dry_run: bool = False,
     settings: Optional[SystemSettings] = None,
+    storage_manager: Optional[GCSStateStorageManager] = None,
+    notifier: Optional[TelegramNotifier] = None,
+    webhook_opener: Callable[..., Any] = urllib_request.urlopen,
 ) -> Dict[str, Any]:
     """
-    Executes the full E.1 atomic Hard Epoch Reset across GCS, local state files,
-    user-scoped API contracts, NotificationHub (Telegram), and Cloud Run cache webhook.
+    Executes the E.1/E.2 Portfolio Epoch Reset & Multi-Layer Cache Invalidation flow:
+    1. Enforces explicit confirmation (`confirm_reset in ("RESET", "RESET_PORTFOLIO_100K")`)
+       and non-empty `epoch_alias`.
+    2. Captures pre-reset snapshot of all open positions across all portfolios/lenses
+       (`SYSTEM_LIQUIDATION`), prior closing equity, and active epoch history.
+    3. If `not dry_run`, backs up current state files to:
+       - Local: `data/backups/pre_reset_epoch_{old_id}_{timestamp}/`
+       - GCS: `backups/pre_reset_epoch_{old_id}_{timestamp}/`
+    4. Increments `epoch_id = old_epoch_id + 1`, generates a new `state_revision_id`,
+       closes the previous epoch entry, and appends the new Epoch record to
+       `portfolio_epochs.json`.
+    5. Simultaneously initializes/resets all three Style Parliament lenses
+       (`sniper`, `balanced`, `trend_rider`) to `$100,000.00` cash & `$100,000.00`
+       equity with `0` open positions and `0.0%` heat under the same synchronized
+       `epoch_id` and `state_revision_id`.
+    6. Appends a TWR-continuous epoch boundary point to `equity_history.json` and
+       resets the active epoch curve `equity_curve.json` to a single `$100,000.00` point.
+    7. Atomically writes all state artifacts with `Cache-Control: no-cache, no-store, must-revalidate, max-age=0`,
+       triggers the Cloud Run `/api/internal/invalidate-cache` webhook, and dispatches
+       the Telegram HTML notification.
     """
-    sanitized_alias = validate_reset_inputs(epoch_alias=epoch_alias, confirm_reset=confirm_reset)
-    resolved_settings = settings or get_settings()
+    normalized_confirm = (confirm_reset or "").strip()
+    if normalized_confirm not in VALID_RESET_CONFIRMATIONS:
+        raise ValueError(
+            f"PORTFOLIO_EPOCH_RESET_ABORTED: Invalid confirmation token '{confirm_reset}'. "
+            f"Expected 'RESET' or 'RESET_PORTFOLIO_100K'."
+        )
+
+    cleaned_alias = (epoch_alias or "").strip()
+    if not cleaned_alias:
+        raise ValueError("PORTFOLIO_EPOCH_RESET_ABORTED: epoch_alias must be a non-empty string.")
+
+    if starting_equity <= 0.0:
+        raise ValueError(f"starting_equity must be strictly positive (got {starting_equity}).")
+
+    cfg = settings if settings is not None else get_settings()
+    effective_dry_run = bool(dry_run) or bool(cfg.dry_run)
+    target_t0 = resolve_t0_date(target_date)
     now_utc = datetime.now(timezone.utc)
-    reset_iso_utc = utc_iso_z(now_utc)
+    now_iso = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
     compact_ts = now_utc.strftime("%Y%m%dT%H%M%SZ")
-    as_of = resolve_t0_date(target_date, reference_dt=now_utc)
 
-    bucket_name = (
-        os.environ.get("SIRIX_GCS_BUCKET", "").strip()
-        or os.environ.get("GCS_BUCKET_NAME", "").strip()
-        or None
+    data_dir = cfg.virtual_portfolio_path.parent
+    state_dir = data_dir / "state"
+    storage = (
+        storage_manager
+        if storage_manager is not None
+        else GCSStateStorageManager(settings=cfg, local_data_dir=data_dir)
     )
-    gcs_reader = StatelessGCSStateReader(
-        settings=resolved_settings,
-        bucket_name=bucket_name,
-        cache_ttl_seconds=0.0,
-    )
-    json_repo = JsonPortfolioStateRepository(settings=resolved_settings)
-    market_repo = ParquetMarketDataRepository(settings=resolved_settings)
-    storage_adapter = StateStorageAdapter(
-        gcs_bucket_name=bucket_name,
-        local_data_dir=(resolved_settings.base_dir / "data"),
+    state_repo = JsonPortfolioStateRepository(
+        state_file_path=cfg.virtual_portfolio_path,
+        settings=cfg,
     )
 
-    # Fail fast in production if a GCS bucket is configured but credentials/client are unavailable
-    if not dry_run and resolved_settings.environment == "production" and bucket_name:
-        if gcs_reader._get_gcs_client() is None:
-            raise RuntimeError(
-                f"CRITICAL: Production Epoch Reset requires live GCS access to bucket '{bucket_name}', "
-                "but the GCS client failed to initialize. Verify GCP_SA_KEY or Workload Identity Federation."
-            )
-
-    # Load existing epochs store & active portfolio state (GCS-first, local fallback)
-    raw_epochs_doc, _ = gcs_reader.read_portfolio_epochs()
-    epochs_store = PortfolioEpochsStoreSchema.model_validate(raw_epochs_doc)
-    old_epoch_id = int(epochs_store.active_epoch_id)
-    old_epoch_alias = str(epochs_store.active_epoch_alias)
-    new_epoch_id = old_epoch_id + 1
-    new_state_revision_id = f"epoch_{new_epoch_id}_{compact_ts}"
-
+    # 1. Load existing virtual portfolio state to inspect prior equity & open positions
+    existing_state: Optional[MultiTenantStateStoreSchema] = None
     try:
-        current_state, _ = gcs_reader.read_virtual_portfolio()
-    except Exception:
-        current_state = json_repo.load_or_initialize_state(as_of_date=as_of)
+        existing_state, _ = storage.read_virtual_portfolio()
+    except MalformedStateError:
+        try:
+            existing_state = state_repo.load_state()
+        except Exception:
+            existing_state = None
 
-    if not current_state.tenant_portfolios:
-        current_state = json_repo.load_or_initialize_state(as_of_date=as_of)
+    liquidated_positions: List[TripleBarrierPositionSchema] = []
+    closing_equity_before_reset: Optional[float] = None
+    seen_position_keys: set[tuple[str, str]] = set()
+    primary_user_id: UUID = DEFAULT_ADMIN_USER_ID
 
-    stored_mtm_prices = _load_stored_mtm_prices(storage_adapter)
-
-    # -------------------------------------------------------------------------
-    # STEP 1: Isolated Pre-Reset Backup Snapshot (GCS + Local)
-    # -------------------------------------------------------------------------
-    backup_prefix = f"backups/pre_reset_epoch_{old_epoch_id}_{compact_ts}"
-    objects_to_backup = [
-        "state/virtual_portfolio.json",
-        "state/state.json",
-        "state/portfolio_epochs.json",
-        "state/equity_history.json",
-        "state/equity_curve.json",
-        "state/trade_history.json",
-        "state/eod_telemetry.json",
-        "state/eod_heartbeat.json",
-        "state.json",
-        "portfolio_epochs.json",
-        "equity_history.json",
-        "trade_history.json",
-    ]
-    for uid in MANAGED_TENANT_USER_IDS:
-        objects_to_backup.extend(
-            [
-                f"users/{uid}/portfolio_state.json",
-                f"users/{uid}/positions_detail.json",
-                f"users/{uid}/audit_log.json",
-                f"users/{uid}/preferences.json",
-            ]
+    if existing_state is not None and existing_state.tenant_portfolios:
+        balanced_ledger = existing_state.get_lens_portfolio("balanced")
+        primary_ledger = (
+            balanced_ledger
+            if balanced_ledger is not None
+            else next(iter(existing_state.tenant_portfolios.values()))
         )
-    backed_up_gcs_keys: List[str] = []
-    if not dry_run:
-        backed_up_gcs_keys = gcs_reader.backup_objects_in_gcs(backup_prefix, objects_to_backup)
-        local_backup_dir = (resolved_settings.base_dir / "data" / backup_prefix).resolve()
-        local_backup_dir.mkdir(parents=True, exist_ok=True)
-        JsonPortfolioStateRepository._write_text_atomically(
-            local_backup_dir / "virtual_portfolio.json",
-            current_state.model_dump_json(indent=2),
-        )
-        JsonPortfolioStateRepository._write_text_atomically(
-            local_backup_dir / "portfolio_epochs.json",
-            epochs_store.model_dump_json(indent=2),
-        )
-    logger.info(
-        "Step 1/6 complete: Pre-reset backup prepared at %s (GCS objects copied: %d)",
-        backup_prefix,
-        len(backed_up_gcs_keys),
-    )
+        primary_user_id = primary_ledger.user_id
+        closing_equity_before_reset = round(float(primary_ledger.total_equity), 2)
+        for ledger in existing_state.tenant_portfolios.values():
+            for pos in ledger.open_positions.values():
+                pos_key = (str(ledger.lens_id or ledger.portfolio_id), pos.ticker)
+                if pos_key not in seen_position_keys:
+                    seen_position_keys.add(pos_key)
+                    liquidated_positions.append(pos)
 
-    # -------------------------------------------------------------------------
-    # STEP 2 & STEP 3: Force-Liquidate Open Positions & Compute Closing Equity
-    # -------------------------------------------------------------------------
-    all_liquidated_trades: List[ClosedTradeAuditSchema] = []
-    primary_closing_equity: Optional[float] = None
-    updated_portfolios: Dict[Any, VirtualPortfolioLedgerSchema] = {}
+    # 2. Load existing portfolio_epochs.json to determine old_epoch_id and new_epoch_id
+    epochs_doc, _ = storage.read_portfolio_epochs()
+    raw_epochs_list = list(epochs_doc.get("epochs", []))
+    if raw_epochs_list:
+        old_epoch_id = max(int(ep.get("epoch_id", 1)) for ep in raw_epochs_list)
+    else:
+        old_epoch_id = int(epochs_doc.get("active_epoch_id", 1) or 1)
 
-    for pid, ledger in current_state.tenant_portfolios.items():
-        liquidated_proceeds = 0.0
-        ledger_closed_trades = list(ledger.closed_trades_audit)
+    new_epoch_id = old_epoch_id + 1 if existing_state is not None else max(1, old_epoch_id)
+    if existing_state is not None and new_epoch_id <= old_epoch_id:
+        new_epoch_id = old_epoch_id + 1
 
-        for ticker, pos in sorted(ledger.open_positions.items()):
-            exit_price = _resolve_mark_to_market_price(pos, market_repo, stored_mtm_prices)
-            proceeds = round(exit_price * pos.shares, 2)
-            liquidated_proceeds += proceeds
-            realized_pnl = round((exit_price - pos.entry_price) * pos.shares, 2)
-            unit_risk = max(1e-6, pos.entry_price - pos.initial_stop_price)
-            realized_r = round((exit_price - pos.entry_price) / unit_risk, 4)
-            safe_exit_date = max(as_of, pos.entry_date)
+    state_revision_id = f"epoch_{new_epoch_id}_{compact_ts}"
+    backup_folder_name = f"pre_reset_epoch_{old_epoch_id}_{compact_ts}"
 
-            audit_record = ClosedTradeAuditSchema(
-                position_id=pos.position_id,
-                user_id=pos.user_id,
-                portfolio_id=pos.portfolio_id,
-                ticker=pos.ticker,
-                index_id=pos.index_id,
-                entry_date=pos.entry_date,
-                exit_date=safe_exit_date,
-                entry_price=pos.entry_price,
-                exit_price=exit_price,
-                shares=pos.shares,
-                bars_held=max(1, pos.bars_held),
-                exit_reason=ExitReason.EPOCH_RESET_LIQUIDATION,
-                realized_pnl_dollars=realized_pnl,
-                realized_r_multiple=realized_r,
+    # 3. Close previous epoch metadata and append new Epoch entry
+    updated_epochs: List[Dict[str, Any]] = []
+    for ep in raw_epochs_list:
+        ep_copy = dict(ep)
+        if int(ep_copy.get("epoch_id", 0)) == old_epoch_id and ep_copy.get("closed_at_utc") is None:
+            prior_start = float(ep_copy.get("starting_equity", 100_000.0) or 100_000.0)
+            closing_eq = (
+                closing_equity_before_reset
+                if closing_equity_before_reset is not None
+                else prior_start
             )
-            ledger_closed_trades.append(audit_record)
-            all_liquidated_trades.append(audit_record)
-
-        closing_equity = round(float(ledger.cash_balance) + liquidated_proceeds, 2)
-        if closing_equity <= 0.0:
-            closing_equity = round(float(ledger.total_equity), 2)
-
-        if pid == DEFAULT_ADMIN_PORTFOLIO_ID or primary_closing_equity is None:
-            primary_closing_equity = closing_equity
-
-        # STEP 4 (Ledger Reset): Clear open_positions, reset cash/equity to $100,000.00, 0% heat
-        reset_ledger = VirtualPortfolioLedgerSchema(
-            portfolio_id=ledger.portfolio_id,
-            user_id=ledger.user_id,
-            portfolio_name=ledger.portfolio_name,
-            as_of_date=as_of,
-            cash_balance=BASELINE_STARTING_EQUITY_USD,
-            total_equity=BASELINE_STARTING_EQUITY_USD,
-            max_portfolio_heat_pct=ledger.max_portfolio_heat_pct,
-            max_concurrent_positions=ledger.max_concurrent_positions,
-            subscribed_indices=list(ledger.subscribed_indices),
-            open_positions={},
-            closed_trades_audit=ledger_closed_trades,
-        )
-        updated_portfolios[pid] = reset_ledger
-
-    closing_equity_before_reset = (
-        primary_closing_equity
-        if primary_closing_equity is not None
-        else BASELINE_STARTING_EQUITY_USD
-    )
-    positions_liquidated_count = len(all_liquidated_trades)
-
-    # Seal prior epoch & open next epoch in portfolio_epochs.json
-    prior_starting_equity = BASELINE_STARTING_EQUITY_USD
-    updated_epoch_records: List[PortfolioEpochRecordSchema] = []
-    prior_found = False
-    for rec in epochs_store.epochs:
-        if rec.epoch_id == old_epoch_id:
-            prior_found = True
-            prior_starting_equity = float(rec.starting_equity)
-            prior_return_pct = (
-                round(
-                    ((closing_equity_before_reset - prior_starting_equity) / prior_starting_equity)
-                    * 100.0,
-                    4,
-                )
-                if prior_starting_equity > 0.0
+            ep_copy["closed_at_utc"] = now_iso
+            ep_copy["closing_equity_before_reset"] = round(closing_eq, 2)
+            ep_copy["epoch_return_pct"] = (
+                round(((closing_eq / prior_start) - 1.0) * 100.0, 4)
+                if prior_start > 0
                 else 0.0
             )
-            updated_epoch_records.append(
-                rec.model_copy(
-                    update={
-                        "closing_equity_before_reset": closing_equity_before_reset,
-                        "positions_liquidated_count": positions_liquidated_count,
-                        "closed_at_utc": reset_iso_utc,
-                        "epoch_return_pct": prior_return_pct,
-                    }
-                )
-            )
-        else:
-            updated_epoch_records.append(rec)
+        updated_epochs.append(ep_copy)
 
-    closed_epoch_return_pct = (
-        round(
-            ((closing_equity_before_reset - prior_starting_equity) / prior_starting_equity) * 100.0,
-            4,
-        )
-        if prior_starting_equity > 0.0
-        else 0.0
-    )
-    if not prior_found:
-        updated_epoch_records.append(
-            PortfolioEpochRecordSchema(
-                epoch_id=old_epoch_id,
-                epoch_alias=old_epoch_alias,
-                reset_timestamp_utc=current_state.last_updated_utc.isoformat().replace("+00:00", "Z"),
-                closing_equity_before_reset=closing_equity_before_reset,
-                starting_equity=prior_starting_equity,
-                positions_liquidated_count=positions_liquidated_count,
-                triggered_by="GENESIS",
-                closed_at_utc=reset_iso_utc,
-                epoch_return_pct=closed_epoch_return_pct,
-            )
-        )
+    new_epoch_record: Dict[str, Any] = {
+        "epoch_id": new_epoch_id,
+        "epoch_alias": cleaned_alias,
+        "reset_timestamp_utc": now_iso,
+        "as_of_date": target_t0.isoformat(),
+        "closing_equity_before_reset": closing_equity_before_reset,
+        "starting_equity": round(float(starting_equity), 2),
+        "positions_liquidated_count": len(liquidated_positions),
+        "liquidated_tickers": [pos.ticker for pos in liquidated_positions],
+        "style_lenses_synchronized": list(STYLE_LENS_ORDER),
+        "triggered_by": triggered_by,
+        "closed_at_utc": None,
+        "epoch_return_pct": 0.0,
+    }
+    updated_epochs.append(new_epoch_record)
 
-    new_epoch_record = PortfolioEpochRecordSchema(
-        epoch_id=new_epoch_id,
-        epoch_alias=sanitized_alias,
-        reset_timestamp_utc=reset_iso_utc,
-        closing_equity_before_reset=closing_equity_before_reset,
-        starting_equity=BASELINE_STARTING_EQUITY_USD,
-        positions_liquidated_count=positions_liquidated_count,
-        triggered_by=triggered_by if triggered_by in ("GENESIS", "GITHUB_ACTIONS_MANUAL", "PWA_AUTHORIZED_USER") else "GITHUB_ACTIONS_MANUAL",
-        closed_at_utc=None,
-        epoch_return_pct=0.0,
-    )
-    updated_epoch_records.append(new_epoch_record)
+    new_epochs_doc: Dict[str, Any] = {
+        "active_epoch_id": new_epoch_id,
+        "active_epoch_alias": cleaned_alias,
+        "state_revision_id": state_revision_id,
+        "last_reset_timestamp_utc": now_iso,
+        "epochs": updated_epochs,
+    }
 
-    updated_epochs_store = PortfolioEpochsStoreSchema(
-        active_epoch_id=new_epoch_id,
-        active_epoch_alias=sanitized_alias,
-        state_revision_id=new_state_revision_id,
-        epochs=updated_epoch_records,
-    )
-
-    reset_state_store = MultiTenantStateStoreSchema(
-        schema_version="2.1.0",
-        epoch_id=new_epoch_id,
-        epoch_alias=sanitized_alias,
-        state_revision_id=new_state_revision_id,
-        last_updated_utc=now_utc,
-        index_registry=current_state.index_registry,
-        tenant_portfolios=updated_portfolios,
-    )
-
-    state_revision_doc = StateRevisionMetadataSchema(
-        state_revision_id=new_state_revision_id,
-        epoch_id=new_epoch_id,
-        epoch_alias=sanitized_alias,
-        last_updated_utc=reset_iso_utc,
-        cash_balance=BASELINE_STARTING_EQUITY_USD,
-        total_equity=BASELINE_STARTING_EQUITY_USD,
-        portfolio_heat_pct=0.0,
-        open_positions_count=0,
-        kill_switch_status="ARMED_READY",
-        kill_switch_active=False,
-    )
-
-    # -------------------------------------------------------------------------
-    # STEP 5: Continuous TWR Equity History Update (0.00% jump on reset day)
-    # -------------------------------------------------------------------------
-    existing_history, _ = gcs_reader.read_equity_history()
-    normalized_history: List[Dict[str, Any]] = []
-    for raw_pt in existing_history:
-        if not isinstance(raw_pt, dict) or not raw_pt.get("date"):
-            continue
-        raw_val = float(raw_pt.get("raw_portfolio_value") or raw_pt.get("portfolio_nav") or BASELINE_STARTING_EQUITY_USD)
-        cum_ret = float(
-            raw_pt.get(
-                "cumulative_algo_return_pct",
-                round(((raw_val - BASELINE_STARTING_EQUITY_USD) / BASELINE_STARTING_EQUITY_USD) * 100.0, 4),
-            )
-        )
-        normalized_history.append(
-            {
-                "date": str(raw_pt["date"]),
-                "raw_portfolio_value": round(raw_val, 2),
-                "portfolio_nav": round(raw_val, 2),
-                "cumulative_algo_return_pct": round(cum_ret, 4),
-                "epoch_id": int(raw_pt.get("epoch_id", old_epoch_id)),
-                "epoch_marker": raw_pt.get("epoch_marker"),
-                "heat_pct": float(raw_pt.get("heat_pct", 0.0)),
-                "benchmark_iwm_norm": float(raw_pt.get("benchmark_iwm_norm", 100.0)),
-                "benchmark_mdy_norm": float(raw_pt.get("benchmark_mdy_norm", 100.0)),
-            }
-        )
-
-    continuous_twr_pct = _compute_continuous_twr(
-        existing_points=normalized_history,
-        prior_starting_equity=prior_starting_equity,
-        closing_equity_before_reset=closing_equity_before_reset,
-    )
-    last_iwm = float(normalized_history[-1]["benchmark_iwm_norm"]) if normalized_history else 100.0
-    last_mdy = float(normalized_history[-1]["benchmark_mdy_norm"]) if normalized_history else 100.0
-
-    reset_point = EquityHistoryPointSchema(
-        date=as_of.isoformat(),
-        raw_portfolio_value=BASELINE_STARTING_EQUITY_USD,
-        cumulative_algo_return_pct=continuous_twr_pct,
-        epoch_id=new_epoch_id,
-        epoch_marker=EpochMarkerSchema(epoch_id=new_epoch_id, alias=sanitized_alias),
-        heat_pct=0.0,
-        benchmark_iwm_norm=last_iwm,
-        benchmark_mdy_norm=last_mdy,
-    )
-    reset_point_dict = reset_point.model_dump(mode="json")
-    reset_point_dict["portfolio_nav"] = BASELINE_STARTING_EQUITY_USD
-
-    # Replace same-date entry if resetting on the same calendar date, else append
-    if normalized_history and normalized_history[-1]["date"] == as_of.isoformat():
-        normalized_history[-1] = reset_point_dict
+    # 4. Build clean $100,000.00 MultiTenantStateStoreSchema for all 3 Style Parliament lenses
+    if cfg.index_registry_path.is_file():
+        registry = load_index_registry(cfg.index_registry_path)
+    elif existing_state is not None and existing_state.index_registry:
+        registry = dict(existing_state.index_registry)
     else:
-        normalized_history.append(reset_point_dict)
+        registry = load_index_registry(cfg.index_registry_path)
 
-    # Append liquidated trades into state/trade_history.json
-    existing_trade_history = storage_adapter.read_root_json("state/trade_history.json")
-    trade_history_list: List[Dict[str, Any]] = (
-        list(existing_trade_history) if isinstance(existing_trade_history, list) else []
+    rearmed_registry: Dict[str, IndexConfigSchema] = {}
+    for idx_id, idx_cfg in registry.items():
+        should_activate = True if idx_id in ("RUT_2000", "SP_400") else idx_cfg.is_active
+        rearmed_registry[idx_id] = idx_cfg.model_copy(update={"is_active": should_activate})
+
+    active_index_ids = [
+        idx_id for idx_id, idx_cfg in rearmed_registry.items() if idx_cfg.is_active
+    ] or ["RUT_2000", "SP_400"]
+
+    clean_equity = round(float(starting_equity), 2)
+    reset_portfolios: Dict[UUID, VirtualPortfolioLedgerSchema] = {}
+
+    # Always synchronize and reset all 3 canonical Style Parliament lenses
+    for lens_id in STYLE_LENS_ORDER:
+        policy = DEFAULT_STYLE_POLICIES[lens_id]
+        lens_uuid = LENS_PORTFOLIO_IDS[lens_id]
+        existing_lens = (
+            existing_state.get_lens_portfolio(lens_id)
+            if existing_state is not None
+            else None
+        )
+        owner_uid = (
+            existing_lens.user_id if existing_lens is not None else primary_user_id
+        )
+        reset_portfolios[lens_uuid] = VirtualPortfolioLedgerSchema(
+            portfolio_id=lens_uuid,
+            user_id=owner_uid,
+            portfolio_name=policy.display_name,
+            lens_id=lens_id,
+            as_of_date=target_t0,
+            cash_balance=clean_equity,
+            total_equity=clean_equity,
+            max_portfolio_heat_pct=policy.max_portfolio_heat_fraction,
+            max_concurrent_positions=policy.max_open_positions,
+            max_position_notional_pct=policy.max_position_notional_pct,
+            subscribed_indices=active_index_ids,
+            open_positions={},
+            closed_trades_audit=[],
+        )
+
+    # Preserve and reset any additional custom tenant portfolios not part of the 3 canonical lens UUIDs
+    if existing_state is not None and existing_state.tenant_portfolios:
+        canonical_lens_uuids = set(LENS_PORTFOLIO_IDS.values())
+        for existing_ledger in existing_state.tenant_portfolios.values():
+            if (
+                existing_ledger.portfolio_id not in canonical_lens_uuids
+                and existing_ledger.lens_id not in STYLE_LENS_ORDER
+            ):
+                reset_portfolios[existing_ledger.portfolio_id] = (
+                    VirtualPortfolioLedgerSchema(
+                        portfolio_id=existing_ledger.portfolio_id,
+                        user_id=existing_ledger.user_id,
+                        portfolio_name=existing_ledger.portfolio_name,
+                        lens_id=existing_ledger.lens_id,
+                        as_of_date=target_t0,
+                        cash_balance=clean_equity,
+                        total_equity=clean_equity,
+                        max_portfolio_heat_pct=existing_ledger.max_portfolio_heat_pct,
+                        max_concurrent_positions=existing_ledger.max_concurrent_positions,
+                        max_position_notional_pct=existing_ledger.max_position_notional_pct,
+                        subscribed_indices=active_index_ids,
+                        open_positions={},
+                        closed_trades_audit=[],
+                    )
+                )
+
+    reset_state = MultiTenantStateStoreSchema(
+        schema_version=existing_state.schema_version if existing_state is not None else "1.0.0",
+        epoch_id=str(new_epoch_id),
+        state_revision_id=state_revision_id,
+        last_updated_utc=now_utc,
+        index_registry=rearmed_registry,
+        tenant_portfolios=reset_portfolios,
     )
-    for trade in all_liquidated_trades:
-        trade_entry = trade.model_dump(mode="json")
-        trade_entry["epoch_id"] = old_epoch_id
-        trade_entry["state_revision_id"] = new_state_revision_id
-        trade_history_list.append(trade_entry)
 
-    telemetry_payload: Dict[str, Any] = {
-        "eod_status": "IDLE",
-        "last_successful_eod_timestamp": reset_iso_utc,
-        "last_updated_utc": reset_iso_utc,
-        "last_trading_date_processed": as_of.isoformat(),
-        "trading_date": as_of.isoformat(),
+    # 5. Compute active epoch equity_curve.json and continuous TWR equity_history.json
+    existing_history, _ = storage.read_equity_history()
+    updated_equity_history = compute_twr_continuity_point(
+        existing_history=existing_history,
+        trading_date=target_t0,
+        starting_equity=clean_equity,
+        epoch_id=new_epoch_id,
+        closing_equity_before_reset=closing_equity_before_reset,
+    )
+    active_epoch_curve: List[Dict[str, Any]] = [
+        {
+            "date": target_t0.isoformat(),
+            "epoch_id": new_epoch_id,
+            "portfolio_nav": clean_equity,
+            "cash_balance": clean_equity,
+            "benchmark_iwm_norm": 100.0,
+            "benchmark_mdy_norm": 100.0,
+            "heat_pct": 0.0,
+        }
+    ]
+    state_revision_manifest: Dict[str, Any] = {
+        "epoch_id": new_epoch_id,
+        "epoch_alias": cleaned_alias,
+        "state_revision_id": state_revision_id,
+        "reset_timestamp_utc": now_iso,
+        "as_of_date": target_t0.isoformat(),
+        "total_equity": clean_equity,
+        "cash_balance": clean_equity,
+        "open_positions_count": 0,
+        "portfolio_heat_pct": 0.0,
+        "kill_switch_status": "ARMED_READY",
+        "kill_switch_active": False,
+        "style_parliament": {
+            lens_id: {
+                "portfolio_id": str(LENS_PORTFOLIO_IDS[lens_id]),
+                "display_name": DEFAULT_STYLE_POLICIES[lens_id].display_name,
+                "cash_balance": clean_equity,
+                "total_equity": clean_equity,
+                "open_positions_count": 0,
+                "portfolio_heat_pct": 0.0,
+            }
+            for lens_id in STYLE_LENS_ORDER
+        },
+    }
+    reset_telemetry_payload: Dict[str, Any] = {
+        "epoch_id": new_epoch_id,
+        "epoch_alias": cleaned_alias,
+        "state_revision_id": state_revision_id,
+        "last_successful_eod_timestamp": now_iso,
+        "last_updated_utc": now_iso,
+        "eod_status": "HEALTHY",
+        "kill_switch_status": "ARMED_READY",
+        "kill_switch_active": False,
+        "trading_date": target_t0.isoformat(),
+        "last_trading_date_processed": target_t0.isoformat(),
         "current_portfolio_heat_pct": 0.0,
         "portfolio_heat_pct": 0.0,
         "open_positions_count": 0,
-        "total_equity": BASELINE_STARTING_EQUITY_USD,
-        "cash_balance": BASELINE_STARTING_EQUITY_USD,
-        "kill_switch_status": "ARMED_READY",
-        "kill_switch_active": False,
-        "epoch_id": new_epoch_id,
-        "epoch_alias": sanitized_alias,
-        "state_revision_id": new_state_revision_id,
+        "total_equity": clean_equity,
+        "cash_balance": clean_equity,
+        "failure_reason": None,
     }
 
-    storage_backend_used = "DRY_RUN"
-    telegram_dispatched = False
-    cache_invalidated = False
+    backups_created: List[str] = []
+    webhook_notified = False
+    telegram_notified = False
 
-    if not dry_run:
-        # Persist root & state/* JSON artifacts with Layer 1 no-cache headers
-        json_repo.save_state(reset_state_store)
-        json_repo.save_eod_heartbeat(reset_state_store, trading_date=as_of, eod_status="IDLE")
-
-        epochs_payload = updated_epochs_store.model_dump(mode="json")
-        state_rev_payload = state_revision_doc.model_dump(mode="json")
-        vp_payload = json.loads(reset_state_store.model_dump_json())
-
-        write_backends = [
-            gcs_reader.write_json_atomically("state/virtual_portfolio.json", vp_payload),
-            gcs_reader.write_json_atomically("state/state.json", state_rev_payload),
-            gcs_reader.write_json_atomically("state/portfolio_epochs.json", epochs_payload),
-            gcs_reader.write_json_atomically("state/equity_history.json", normalized_history),
-            gcs_reader.write_json_atomically("state/equity_curve.json", normalized_history),
-            gcs_reader.write_json_atomically("state/trade_history.json", trade_history_list),
-            gcs_reader.write_json_atomically("state/eod_telemetry.json", telemetry_payload),
-            gcs_reader.write_json_atomically("state/eod_heartbeat.json", telemetry_payload),
+    if not effective_dry_run:
+        # 6A. Create pre-reset backup snapshot locally and in GCS
+        local_backup_dir = data_dir / "backups" / backup_folder_name
+        local_backup_dir.mkdir(parents=True, exist_ok=True)
+        candidate_files_to_backup = [
+            cfg.virtual_portfolio_path,
+            state_dir / "virtual_portfolio.json",
+            state_dir / "state.json",
+            state_dir / "portfolio_epochs.json",
+            state_dir / "equity_curve.json",
+            state_dir / "equity_history.json",
+            state_dir / "eod_telemetry.json",
+            state_dir / "eod_heartbeat.json",
         ]
-        storage_backend_used = "GCS" if all(b == "GCS" for b in write_backends) else "LOCAL_FALLBACK"
-        if resolved_settings.environment == "production" and bucket_name and storage_backend_used != "GCS":
-            raise RuntimeError(
-                f"CRITICAL: Production Epoch Reset expected GCS persistence to '{bucket_name}', "
-                f"but fell back to '{storage_backend_used}'."
+        seen_paths: set[Path] = set()
+        for src_file in candidate_files_to_backup:
+            resolved_src = src_file.resolve()
+            if resolved_src in seen_paths or not resolved_src.is_file():
+                continue
+            seen_paths.add(resolved_src)
+            dest_file = local_backup_dir / resolved_src.name
+            JsonPortfolioStateRepository._write_text_atomically(
+                dest_file,
+                resolved_src.read_text(encoding="utf-8"),
             )
+            backups_created.append(str(dest_file))
 
-        # Also mirror root-level E.1 paths in GCS & local data/ for direct contract reads
-        storage_adapter.write_root_json("state.json", state_rev_payload)
-        storage_adapter.write_root_json("portfolio_epochs.json", epochs_payload)
-        storage_adapter.write_root_json("equity_history.json", normalized_history)
-        storage_adapter.write_root_json("trade_history.json", trade_history_list)
-
-        # Update user-scoped telemetry contracts & re-arm kill_switch_active=False
-        primary_ledger = updated_portfolios.get(DEFAULT_ADMIN_PORTFOLIO_ID) or next(
-            iter(updated_portfolios.values())
+        gcs_backed_up = storage.backup_objects_in_gcs(
+            backup_prefix=f"backups/{backup_folder_name}",
+            object_names=(
+                "state/virtual_portfolio.json",
+                "state/state.json",
+                "state/portfolio_epochs.json",
+                "state/equity_curve.json",
+                "state/equity_history.json",
+                "state/eod_telemetry.json",
+                "state/eod_heartbeat.json",
+            ),
         )
-        exporter = SirixCloudExporter(storage_adapter=storage_adapter, market_repo=market_repo)
-        for uid in MANAGED_TENANT_USER_IDS:
-            exporter.export_all(
-                ledger=primary_ledger,
+        backups_created.extend(gcs_backed_up)
+
+        # 6B. Atomically persist canonical state files locally and to GCS with no-cache headers
+        state_dir.mkdir(parents=True, exist_ok=True)
+        state_repo.save_state(reset_state)
+        if cfg.virtual_portfolio_path.resolve() != (state_dir / "virtual_portfolio.json").resolve():
+            JsonPortfolioStateRepository(
+                state_file_path=state_dir / "virtual_portfolio.json",
+                settings=cfg,
+            ).save_state(reset_state)
+
+        virtual_portfolio_dict = json.loads(reset_state.model_dump_json())
+        storage.write_json_atomically(
+            "state/virtual_portfolio.json",
+            virtual_portfolio_dict,
+            local_path=state_dir / "virtual_portfolio.json",
+        )
+        storage.write_json_atomically(
+            "state/state.json",
+            state_revision_manifest,
+            local_path=state_dir / "state.json",
+        )
+        storage.write_json_atomically(
+            "state/portfolio_epochs.json",
+            new_epochs_doc,
+            local_path=state_dir / "portfolio_epochs.json",
+        )
+        storage.write_json_atomically(
+            "portfolio_epochs.json",
+            new_epochs_doc,
+            local_path=data_dir / "portfolio_epochs.json",
+        )
+        storage.write_json_atomically(
+            "state/equity_curve.json",
+            active_epoch_curve,
+            local_path=state_dir / "equity_curve.json",
+        )
+        storage.write_json_atomically(
+            "state/equity_history.json",
+            updated_equity_history,
+            local_path=state_dir / "equity_history.json",
+        )
+        storage.write_json_atomically(
+            "equity_history.json",
+            updated_equity_history,
+            local_path=data_dir / "equity_history.json",
+        )
+        storage.write_json_atomically(
+            "state/eod_telemetry.json",
+            reset_telemetry_payload,
+            local_path=state_dir / "eod_telemetry.json",
+        )
+        state_repo.save_eod_heartbeat(
+            state=reset_state,
+            trading_date=target_t0,
+            eod_status="HEALTHY",
+        )
+        storage.write_json_atomically(
+            "state/eod_heartbeat.json",
+            reset_telemetry_payload,
+            local_path=state_dir / "eod_heartbeat.json",
+        )
+
+        # 6C. Synchronize user-scoped F01-F04 UI snapshots & re-arm Kill-Switch
+        cloud_exporter = SirixCloudExporter(settings=cfg)
+        target_user_ids = (PRIMARY_SIRIX_USER_ID, "usr_sirix_pro", "usr_sirix_free")
+        for uid in target_user_ids:
+            existing_prefs = load_user_guardrails(
                 user_id=uid,
-                as_of_date=as_of,
-                initial_equity=BASELINE_STARTING_EQUITY_USD,
+                local_data_dir=cloud_exporter.storage.local_data_dir,
             )
-            raw_prefs = storage_adapter.read_user_json(uid, "preferences.json")
-            prefs_obj = (
-                UserPreferencesContract.model_validate(raw_prefs)
-                if raw_prefs is not None
-                else UserPreferencesContract()
-            )
-            rearmed_prefs = prefs_obj.model_copy(
+            rearmed_guardrails = existing_prefs.guardrails.model_copy(
                 update={
-                    "guardrails": prefs_obj.guardrails.model_copy(
-                        update={"kill_switch_active": False}
-                    )
+                    "kill_switch_active": False,
+                    "zero_override_enforced": True,
                 }
             )
-            storage_adapter.write_user_json(
+            rearmed_prefs = existing_prefs.model_copy(
+                update={"guardrails": rearmed_guardrails}
+            )
+            cloud_exporter.storage.write_user_json(
                 uid,
                 "preferences.json",
                 rearmed_prefs.model_dump(mode="json"),
             )
 
-        # ---------------------------------------------------------------------
-        # STEP 6: Dispatch Structured Telegram Alert via NotificationHub
-        # ---------------------------------------------------------------------
-        hub = NotificationHub(settings=resolved_settings)
-        telegram_dispatched = hub.dispatch_epoch_reset_summary(
-            closed_epoch_id=old_epoch_id,
-            closed_epoch_alias=old_epoch_alias,
-            closing_equity_before_reset=closing_equity_before_reset,
-            closed_epoch_return_pct=closed_epoch_return_pct,
-            new_epoch_id=new_epoch_id,
-            new_epoch_alias=sanitized_alias,
-            starting_equity=BASELINE_STARTING_EQUITY_USD,
-            cumulative_algo_return_pct=continuous_twr_pct,
-            liquidated_trades=all_liquidated_trades,
-            state_revision_id=new_state_revision_id,
-            reset_timestamp_utc=reset_iso_utc,
-            triggered_by=triggered_by,
+        balanced_reset_ledger = (
+            reset_state.get_lens_portfolio("balanced")
+            or next(iter(reset_state.tenant_portfolios.values()))
+        )
+        for uid in target_user_ids:
+            cloud_exporter.export_all(
+                ledger=balanced_reset_ledger,
+                user_id=uid,
+                approved_signals=[],
+                vetoed_signals=[],
+                as_of_date=target_t0,
+                initial_equity=clean_equity,
+            )
+
+        storage.invalidate_cache()
+
+        # 6D. Trigger Layer 2/3 Cloud Run cache invalidation webhook
+        webhook_notified = trigger_cache_invalidation_webhook(
+            epoch_id=new_epoch_id,
+            state_revision_id=state_revision_id,
+            opener=webhook_opener,
+        )
+    else:
+        logger.info(
+            f"[DRY-RUN] Portfolio Epoch Reset simulated for Epoch #{new_epoch_id} ('{cleaned_alias}') "
+            f"across lenses {list(STYLE_LENS_ORDER)}. Zero files or GCS blobs mutated."
         )
 
-        # Layer 2 Cloud Run Cache Invalidation Webhook
-        cache_invalidated = _trigger_cloud_run_invalidation(
-            cloud_run_url=os.environ.get("SIRIX_CLOUD_RUN_URL", ""),
-            scheduler_token=os.environ.get("INTERNAL_SCHEDULER_TOKEN", ""),
-        )
+    # 7. Dispatch Telegram Epoch Reset summary (non-blocking)
+    active_notifier = notifier if notifier is not None else TelegramNotifier(settings=cfg)
+    telegram_html = format_epoch_reset_telegram_html(
+        epoch_id=new_epoch_id,
+        epoch_alias=cleaned_alias,
+        reset_timestamp_utc=now_iso,
+        trading_date=target_t0,
+        closing_equity_before_reset=closing_equity_before_reset,
+        starting_equity=clean_equity,
+        liquidated_positions=liquidated_positions,
+        triggered_by=triggered_by,
+        dry_run=effective_dry_run,
+    )
+    if active_notifier.is_configured and not effective_dry_run:
+        try:
+            chat_id = _extract_secret_str(getattr(cfg, "telegram_chat_id", None))
+            telegram_notified = bool(
+                active_notifier._send_html_payload(chat_id=chat_id, text=telegram_html)
+            )
+        except Exception as tg_exc:
+            logger.warning(f"Non-blocking Telegram epoch reset notification failed: {tg_exc}")
 
-    summary = {
-        "status": "DRY_RUN_VALIDATED" if dry_run else "EPOCH_RESET_COMPLETED",
-        "storage_backend": storage_backend_used,
-        "gcs_objects_backed_up": len(backed_up_gcs_keys),
-        "closed_epoch_id": old_epoch_id,
-        "closed_epoch_alias": old_epoch_alias,
+    return {
+        "epoch_id": new_epoch_id,
+        "old_epoch_id": old_epoch_id,
+        "epoch_alias": cleaned_alias,
+        "state_revision_id": state_revision_id,
+        "reset_timestamp_utc": now_iso,
+        "as_of_date": target_t0.isoformat(),
         "closing_equity_before_reset": closing_equity_before_reset,
-        "closed_epoch_return_pct": closed_epoch_return_pct,
-        "positions_liquidated_count": positions_liquidated_count,
-        "new_epoch_id": new_epoch_id,
-        "new_epoch_alias": sanitized_alias,
-        "starting_equity": BASELINE_STARTING_EQUITY_USD,
-        "portfolio_heat_pct": 0.0,
-        "kill_switch_status": "ARMED_READY",
-        "cumulative_algo_return_pct": continuous_twr_pct,
-        "state_revision_id": new_state_revision_id,
-        "backup_prefix": backup_prefix,
-        "telegram_dispatched": telegram_dispatched,
-        "cache_invalidated": cache_invalidated,
-        "as_of_date": as_of.isoformat(),
-        "reset_timestamp_utc": reset_iso_utc,
+        "starting_equity": clean_equity,
+        "positions_liquidated_count": len(liquidated_positions),
+        "liquidated_tickers": [pos.ticker for pos in liquidated_positions],
+        "backups_created": backups_created,
+        "webhook_notified": webhook_notified,
+        "telegram_notified": telegram_notified,
+        "telegram_html": telegram_html,
+        "dry_run": effective_dry_run,
+        "portfolio_epochs": new_epochs_doc,
+        "equity_history": updated_equity_history,
+        "state": reset_state,
+        "lens_portfolios": {
+            lens_id: reset_state.get_lens_portfolio(lens_id)
+            for lens_id in STYLE_LENS_ORDER
+        },
     }
-    logger.info("E.1 Portfolio Epoch Reset Summary:\n%s", json.dumps(summary, indent=2))
-    return summary
 
 
-def build_cli_parser() -> argparse.ArgumentParser:
+# =============================================================================
+# 3. CLI ENTRYPOINT (scripts/reset_portfolio.py)
+# =============================================================================
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="SIRIX E.1 Controlled Portfolio Epoch Reset & 4-Layer Cache Invalidation"
+        description="SIRIX E.1/E.2 — Portfolio Epoch Reset & Multi-Layer Cache Invalidation CLI"
     )
     parser.add_argument(
         "--epoch-alias",
+        type=str,
         required=True,
-        help="Human-readable alias for the new trading epoch (min 3 chars, safe characters only).",
+        help="Human-readable label for the new portfolio epoch (e.g., 'Post-Audit Clean Launch').",
     )
     parser.add_argument(
         "--confirm-reset",
+        type=str,
         required=True,
-        help="Strict double-confirmation safeguard. Must equal 'RESET' exactly.",
+        help="Mandatory confirmation phrase ('RESET' or 'RESET_PORTFOLIO_100K').",
     )
     parser.add_argument(
-        "--date",
-        default=None,
-        help="Optional ISO settlement date override (YYYY-MM-DD).",
+        "--starting-equity",
+        type=float,
+        default=100_000.0,
+        help="Starting baseline equity in USD for the new epoch ($100,000.00 default).",
     )
     parser.add_argument(
         "--triggered-by",
-        default="GITHUB_ACTIONS_MANUAL",
-        choices=["GITHUB_ACTIONS_MANUAL", "PWA_AUTHORIZED_USER"],
-        help="Audit source identifier for portfolio_epochs.json.",
+        type=str,
+        default=os.getenv("GITHUB_ACTOR", "MANUAL_GHA_DISPATCH"),
+        help="Operator or workflow actor identifier recorded in the epoch audit log.",
+    )
+    parser.add_argument(
+        "--date",
+        type=str,
+        default=None,
+        help="Optional ISO YYYY-MM-DD settlement date override.",
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Validate inputs and simulate calculations without modifying GCS or local files.",
+        help="Simulate the epoch reset and print summary without mutating local files or GCS.",
     )
-    return parser
+    return parser.parse_args(argv)
 
 
-def main(argv: Optional[List[str]] = None) -> int:
-    parser = build_cli_parser()
-    args = parser.parse_args(argv)
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = parse_args(argv)
+    settings = get_settings()
+    configure_logging(
+        settings.log_level,
+        explicit_secrets=settings.get_explicit_secrets(),
+    )
 
-    parsed_date: Optional[date] = None
-    if args.date:
-        parsed_date = date.fromisoformat(args.date.strip())
+    raw_date = (args.date or "").strip()
+    target_date: Optional[date] = date.fromisoformat(raw_date) if raw_date else None
 
     try:
-        execute_portfolio_epoch_reset(
+        summary = execute_portfolio_epoch_reset(
             epoch_alias=args.epoch_alias,
             confirm_reset=args.confirm_reset,
-            target_date=parsed_date,
+            starting_equity=args.starting_equity,
             triggered_by=args.triggered_by,
+            target_date=target_date,
             dry_run=bool(args.dry_run),
+            settings=settings,
         )
-        return 0
-    except EpochResetValidationError as exc:
-        logger.error("EPOCH RESET ABORTED (PRE-FLIGHT VALIDATION FAILED): %s", exc)
+    except ValueError as val_err:
+        logger.error(str(val_err))
         return 1
-    except Exception as exc:
-        logger.exception("EPOCH RESET FAILED WITH UNEXPECTED ERROR: %s", exc)
-        return 1
+
+    logger.info(
+        f"Portfolio Epoch Reset complete: Epoch #{summary['epoch_id']} ('{summary['epoch_alias']}'), "
+        f"rev={summary['state_revision_id']}, starting_equity=${summary['starting_equity']:,.2f}, "
+        f"liquidated={summary['positions_liquidated_count']}, dry_run={summary['dry_run']}."
+    )
+    return 0
 
 
 if __name__ == "__main__":

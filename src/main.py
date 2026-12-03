@@ -53,10 +53,14 @@ try:
     )
     from src.schemas import (
         ClosedTradeAuditSchema,
+        DEFAULT_STYLE_POLICIES,
         DirectionalSignalSchema,
         IndexConfigSchema,
+        LENS_PORTFOLIO_IDS,
         MetaLabeledSignalSchema,
         MultiTenantStateStoreSchema,
+        STYLE_LENS_ORDER,
+        StyleLensId,
         TickerAuditRecordSchema,
         TripleBarrierPositionSchema,
         VirtualPortfolioLedgerSchema,
@@ -106,10 +110,14 @@ except ImportError:
     )
     from schemas import (  # type: ignore[no-redef]
         ClosedTradeAuditSchema,
+        DEFAULT_STYLE_POLICIES,
         DirectionalSignalSchema,
         IndexConfigSchema,
+        LENS_PORTFOLIO_IDS,
         MetaLabeledSignalSchema,
         MultiTenantStateStoreSchema,
+        STYLE_LENS_ORDER,
+        StyleLensId,
         TickerAuditRecordSchema,
         TripleBarrierPositionSchema,
         VirtualPortfolioLedgerSchema,
@@ -720,9 +728,9 @@ class QuantPipelineOrchestrator:
     ) -> MultiTenantStateStoreSchema:
         """
         If `state.tenant_portfolios` is empty on first cold-start boot, automatically
-        initializes a default primary shadow portfolio ($100,000 cash & total equity,
-        max_portfolio_heat_pct = settings.default_max_portfolio_heat_pct,
-        subscribed_indices = list(active_indices.keys())) and persists it via `state_repo.save_state`.
+        initializes the 3 Style Parliament virtual portfolios (`sniper`, `balanced`, `trend_rider`)
+        at $100,000.00 cash & total equity (with `balanced` mapped to `DEFAULT_ADMIN_PORTFOLIO_ID`)
+        and persists state via `state_repo.save_state`.
         """
         if state.tenant_portfolios:
             return state
@@ -733,23 +741,20 @@ class QuantPipelineOrchestrator:
         if not active_index_ids:
             active_index_ids = list(state.index_registry.keys())
 
-        default_ledger = VirtualPortfolioLedgerSchema(
-            portfolio_id=DEFAULT_ADMIN_PORTFOLIO_ID,
+        parliament_map = TenantPortfolioReconciler.build_style_parliament_portfolios(
             user_id=DEFAULT_ADMIN_USER_ID,
-            portfolio_name="Primary Swing Shadow Portfolio",
             as_of_date=as_of_date,
-            cash_balance=100_000.0,
-            total_equity=100_000.0,
-            max_portfolio_heat_pct=self.settings.default_max_portfolio_heat_pct,
-            max_concurrent_positions=10,
+            initial_equity=100_000.0,
             subscribed_indices=active_index_ids,
         )
-
-        updated_portfolios = dict(state.tenant_portfolios)
-        updated_portfolios[default_ledger.portfolio_id] = default_ledger
+        updated_portfolios: Dict[UUID, VirtualPortfolioLedgerSchema] = {
+            ledger.portfolio_id: ledger for ledger in parliament_map.values()
+        }
 
         initialized_state = MultiTenantStateStoreSchema(
             schema_version=state.schema_version,
+            epoch_id=state.epoch_id,
+            state_revision_id=state.state_revision_id,
             last_updated_utc=datetime.now(timezone.utc),
             index_registry=state.index_registry,
             tenant_portfolios=updated_portfolios,
@@ -759,7 +764,7 @@ class QuantPipelineOrchestrator:
             self.state_repo.save_state(initialized_state)
 
         self.logger.info(
-            f"Initialized default primary shadow portfolio ({default_ledger.portfolio_id}) "
+            f"Initialized Style Parliament portfolios ({list(STYLE_LENS_ORDER)}) "
             f"subscribed to indices: {active_index_ids}."
         )
         return initialized_state
@@ -1615,6 +1620,17 @@ class QuantPipelineOrchestrator:
                 total_closed_count += len(closed_today)
                 per_tenant_actions.append((ledger, opened_today, closed_today))
 
+        parliament_group = [
+            (ledger, opened_positions, closed_trades)
+            for ledger, opened_positions, closed_trades in per_tenant_actions
+            if ledger.lens_id in STYLE_LENS_ORDER
+        ]
+        non_parliament_group = [
+            (ledger, opened_positions, closed_trades)
+            for ledger, opened_positions, closed_trades in per_tenant_actions
+            if ledger.lens_id not in STYLE_LENS_ORDER
+        ]
+
         for ledger, opened_positions, closed_trades in per_tenant_actions:
             report_payload = TenantDailyReportPayload(
                 as_of_date=target_date,
@@ -1629,14 +1645,36 @@ class QuantPipelineOrchestrator:
                 final_stage_count=final_stage_count,
                 active_data_provider=active_data_provider,
                 alpaca_data_feed=alpaca_feed_tier,
+                parliament_actions=(
+                    parliament_group if ledger.lens_id in STYLE_LENS_ORDER else []
+                ),
             )
             tenant_reports[ledger.portfolio_id] = report_payload
+
+        payloads_to_dispatch: List[TenantDailyReportPayload] = []
+        if parliament_group:
+            primary_parliament_ledger = next(
+                (
+                    ledger
+                    for ledger, _, _ in parliament_group
+                    if ledger.lens_id == "balanced"
+                ),
+                parliament_group[0][0],
+            )
+            payloads_to_dispatch.append(
+                tenant_reports[primary_parliament_ledger.portfolio_id]
+            )
+        for ledger, _, _ in non_parliament_group:
+            payloads_to_dispatch.append(tenant_reports[ledger.portfolio_id])
+
+        for dispatch_payload in payloads_to_dispatch:
             try:
-                self.notifier.dispatch_tenant_report(report_payload)
+                self.notifier.dispatch_tenant_report(dispatch_payload)
             except Exception as notify_exc:
                 self.logger.error(
                     f"[Stage 6: TELEMETRY_AND_HEARTBEAT] Non-blocking Telegram dispatch "
-                    f"failed for portfolio {ledger.portfolio_id} (committed state preserved): {notify_exc}"
+                    f"failed for portfolio {dispatch_payload.ledger.portfolio_id} "
+                    f"(committed state preserved): {notify_exc}"
                 )
 
         heartbeat_badge = "[DRY-RUN] " if effective_dry_run else ""
@@ -1922,36 +1960,55 @@ class QuantPipelineOrchestrator:
             ] or ["RUT_2000", "SP_400"]
 
             reset_portfolios: Dict[UUID, VirtualPortfolioLedgerSchema] = {}
-            if state.tenant_portfolios:
-                for pid, existing_ledger in state.tenant_portfolios.items():
-                    reset_portfolios[pid] = VirtualPortfolioLedgerSchema(
-                        portfolio_id=existing_ledger.portfolio_id,
-                        user_id=existing_ledger.user_id,
-                        portfolio_name=existing_ledger.portfolio_name,
-                        as_of_date=target_date,
-                        cash_balance=round(float(initial_equity), 2),
-                        total_equity=round(float(initial_equity), 2),
-                        max_portfolio_heat_pct=existing_ledger.max_portfolio_heat_pct,
-                        max_concurrent_positions=existing_ledger.max_concurrent_positions,
-                        subscribed_indices=active_index_ids,
-                        open_positions={},
-                        closed_trades_audit=[],
-                    )
-            else:
-                default_ledger = VirtualPortfolioLedgerSchema(
-                    portfolio_id=DEFAULT_ADMIN_PORTFOLIO_ID,
-                    user_id=DEFAULT_ADMIN_USER_ID,
-                    portfolio_name="Primary Swing Shadow Portfolio",
+            clean_equity = round(float(initial_equity), 2)
+            for lens_id in STYLE_LENS_ORDER:
+                policy = DEFAULT_STYLE_POLICIES[lens_id]
+                lens_uuid = LENS_PORTFOLIO_IDS[lens_id]
+                existing_lens = state.get_lens_portfolio(lens_id)
+                owner_uid = (
+                    existing_lens.user_id
+                    if existing_lens is not None
+                    else DEFAULT_ADMIN_USER_ID
+                )
+                reset_portfolios[lens_uuid] = VirtualPortfolioLedgerSchema(
+                    portfolio_id=lens_uuid,
+                    user_id=owner_uid,
+                    portfolio_name=policy.display_name,
+                    lens_id=lens_id,
                     as_of_date=target_date,
-                    cash_balance=round(float(initial_equity), 2),
-                    total_equity=round(float(initial_equity), 2),
-                    max_portfolio_heat_pct=self.settings.default_max_portfolio_heat_pct,
-                    max_concurrent_positions=10,
+                    cash_balance=clean_equity,
+                    total_equity=clean_equity,
+                    max_portfolio_heat_pct=policy.max_portfolio_heat_fraction,
+                    max_concurrent_positions=policy.max_open_positions,
+                    max_position_notional_pct=policy.max_position_notional_pct,
                     subscribed_indices=active_index_ids,
                     open_positions={},
                     closed_trades_audit=[],
                 )
-                reset_portfolios[default_ledger.portfolio_id] = default_ledger
+            if state.tenant_portfolios:
+                canonical_uuids = set(LENS_PORTFOLIO_IDS.values())
+                for existing_ledger in state.tenant_portfolios.values():
+                    if (
+                        existing_ledger.portfolio_id not in canonical_uuids
+                        and existing_ledger.lens_id not in STYLE_LENS_ORDER
+                    ):
+                        reset_portfolios[existing_ledger.portfolio_id] = (
+                            VirtualPortfolioLedgerSchema(
+                                portfolio_id=existing_ledger.portfolio_id,
+                                user_id=existing_ledger.user_id,
+                                portfolio_name=existing_ledger.portfolio_name,
+                                lens_id=existing_ledger.lens_id,
+                                as_of_date=target_date,
+                                cash_balance=clean_equity,
+                                total_equity=clean_equity,
+                                max_portfolio_heat_pct=existing_ledger.max_portfolio_heat_pct,
+                                max_concurrent_positions=existing_ledger.max_concurrent_positions,
+                                max_position_notional_pct=existing_ledger.max_position_notional_pct,
+                                subscribed_indices=active_index_ids,
+                                open_positions={},
+                                closed_trades_audit=[],
+                            )
+                        )
 
             reset_state = MultiTenantStateStoreSchema(
                 schema_version=state.schema_version,

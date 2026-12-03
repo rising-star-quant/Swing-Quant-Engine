@@ -1,578 +1,1660 @@
 from __future__ import annotations
 
+from datetime import date, datetime, time
 from functools import lru_cache
 import json
 import logging
+import os
 from pathlib import Path
 import re
+import sys
 from typing import Any, Dict, List, Literal, Optional, Sequence
+from zoneinfo import ZoneInfo
 
+import pandas_market_calendars as mcal
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 try:
-    from src.schemas import IndexConfigSchema
+    from src.schemas import (
+        BALANCED_PORTFOLIO_ID,
+        DEFAULT_STYLE_POLICIES,
+        LENS_PORTFOLIO_IDS,
+        PORTFOLIO_ID_TO_LENS,
+        SNIPER_PORTFOLIO_ID,
+        STYLE_LENS_ORDER,
+        TREND_RIDER_PORTFOLIO_ID,
+        IndexConfigSchema,
+        IndexTier,
+        StyleLensId,
+        StylePolicyConfig,
+        get_style_policy,
+    )
 except ImportError:
-    from schemas import IndexConfigSchema  # type: ignore[no-redef]
+    from schemas import (  # type: ignore[no-redef]
+        BALANCED_PORTFOLIO_ID,
+        DEFAULT_STYLE_POLICIES,
+        LENS_PORTFOLIO_IDS,
+        PORTFOLIO_ID_TO_LENS,
+        SNIPER_PORTFOLIO_ID,
+        STYLE_LENS_ORDER,
+        TREND_RIDER_PORTFOLIO_ID,
+        IndexConfigSchema,
+        IndexTier,
+        StyleLensId,
+        StylePolicyConfig,
+        get_style_policy,
+    )
 
 
-DEFAULT_SANDBOX_JWT_SECRET = "SANDBOX_DEFAULT_JWT_SECRET_KEY_MIN_32_CHARS_LONG!"
+# =============================================================================
+# 1. SECRET-REDACTING LOG FILTER & STRUCTURED LOGGER
+# =============================================================================
+
+
+class SecretRedactingFilter(logging.Filter):
+    """
+    Logging filter that masks sensitive tokens, Alpaca API keys (PK.../AK...),
+    Telegram bot tokens, Bearer JWTs, PostgreSQL URI passwords, and explicit
+    runtime secrets before log records are emitted.
+    """
+
+    _ALPACA_KEY_RE = re.compile(r"\b(?:PK|AK)[A-Z0-9]{12,32}\b")
+    _TELEGRAM_TOKEN_RE = re.compile(r"\b\d{8,12}:[A-Za-z0-9_-]{30,50}\b")
+    _BEARER_JWT_RE = re.compile(
+        r"Bearer\s+[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
+    )
+    _POSTGRES_URI_RE = re.compile(
+        r"(postgresql(?:\+[a-z0-9]+)?://[^:\s]+:)([^@\s]+)(@)"
+    )
+    _GENERIC_KV_RE = re.compile(
+        r"(?i)(jwt_secret_key|telegram_bot_token|password|alpaca_secret_key)\s*[=:]\s*([^\s,;\"']+)"
+    )
+
+    def __init__(self, explicit_secrets: Optional[Sequence[str]] = None) -> None:
+        super().__init__()
+        self.explicit_secrets: List[str] = [
+            str(s) for s in (explicit_secrets or []) if s and len(str(s)) >= 6
+        ]
+
+    def _scrub_text(self, text: str) -> str:
+        scrubbed = text
+        for secret in self.explicit_secrets:
+            if secret in scrubbed:
+                scrubbed = scrubbed.replace(secret, "[REDACTED_SECRET]")
+        scrubbed = self._ALPACA_KEY_RE.sub("[REDACTED_ALPACA_KEY]", scrubbed)
+        scrubbed = self._TELEGRAM_TOKEN_RE.sub("[REDACTED_TELEGRAM_TOKEN]", scrubbed)
+        scrubbed = self._BEARER_JWT_RE.sub("Bearer [REDACTED_JWT]", scrubbed)
+        scrubbed = self._POSTGRES_URI_RE.sub(
+            r"\1[REDACTED_DB_PASSWORD]\3", scrubbed
+        )
+        scrubbed = self._GENERIC_KV_RE.sub(r"\1=[REDACTED_SECRET]", scrubbed)
+        return scrubbed
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            rendered = record.getMessage()
+        except Exception:
+            rendered = str(record.msg)
+
+        scrubbed = self._scrub_text(rendered)
+        if scrubbed != rendered:
+            record.msg = scrubbed
+            record.args = ()
+        elif isinstance(record.msg, str):
+            record.msg = self._scrub_text(record.msg)
+        return True
+
+
+SecretScrubbingFilter = SecretRedactingFilter
+
+
+def configure_logging(
+    level: str = "INFO",
+    explicit_secrets: Optional[Sequence[str]] = None,
+) -> logging.Logger:
+    """Configures root and application loggers with idempotent secret redaction."""
+    numeric_level = getattr(logging, level.upper(), logging.INFO)
+    redactor = SecretRedactingFilter(explicit_secrets=explicit_secrets)
+
+    root_logger = logging.getLogger()
+    root_logger.filters = [
+        f for f in root_logger.filters if not isinstance(f, SecretRedactingFilter)
+    ]
+    root_logger.addFilter(redactor)
+
+    logger = logging.getLogger("SwingQuantEngine")
+    logger.setLevel(numeric_level)
+
+    if not logger.handlers:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setLevel(numeric_level)
+        formatter = logging.Formatter(
+            fmt="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
+            datefmt="%Y-%m-%dT%H:%M:%SZ",
+        )
+        handler.setFormatter(formatter)
+        logger.addHandler(handler)
+
+    logger.filters = [
+        f for f in logger.filters if not isinstance(f, SecretRedactingFilter)
+    ]
+    logger.addFilter(redactor)
+    logger.propagate = False
+    return logger
+
+
+# =============================================================================
+# 2. SYSTEM SETTINGS & ENGINE SETTINGS (Pydantic BaseSettings)
+# =============================================================================
 
 
 class SystemSettings(BaseSettings):
     """
-    Centralized, type-safe environment and algorithmic engine settings
-    using Pydantic v2 BaseSettings.
+    Centralized runtime configuration for the Headless Daily Quantitative Engine,
+    Alpaca Primary Data Ingestion (`iex` / `sip`), Dynamic Universe Funnel,
+    Triple-Barrier Risk Engine, Style Parliament Lenses, and Multi-Tenant SaaS UI.
+    Reads environment variables and optional `.env` file.
     """
 
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
-        case_sensitive=False,
         extra="ignore",
+        case_sensitive=False,
     )
 
-    # Environment & Execution Mode
-    environment: str = Field(
-        default="sandbox",
-        pattern=r"^(sandbox|production|test)$",
-        description="Runtime tier: 'sandbox', 'production', or 'test'.",
+    # --- Runtime Environment ---
+    environment: Literal[
+        "development", "staging", "production", "sandbox", "test"
+    ] = Field(
+        default="production",
+        description="Execution environment mode",
     )
-    log_level: str = Field(
+    quant_env: Optional[
+        Literal["development", "staging", "production", "sandbox", "test"]
+    ] = Field(
+        default=None,
+        description="Optional alias for execution environment mode",
+    )
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = Field(
         default="INFO",
-        pattern=r"^(DEBUG|INFO|WARNING|ERROR|CRITICAL)$",
-        description="Logging level threshold.",
+        description="Structured logging verbosity level",
     )
     dry_run: bool = Field(
-        default=True,
-        description="If True, executes pipeline and sandbox gates without persisting state mutations.",
+        default=False,
+        description="If True, executes full quant pipeline without mutating production virtual_portfolio.json or GCS",
     )
 
-    # Paths & Persistence (Phase 1 Local Parquet & JSON Store)
+    # --- Alpaca Markets Primary Data Provider & Dynamic Universe Funnel ---
+    alpaca_api_key: Optional[SecretStr] = Field(
+        default=None,
+        description="Alpaca Markets API Key ID (injected via GitHub Secrets / Cloud Run env)",
+    )
+    alpaca_secret_key: Optional[SecretStr] = Field(
+        default=None,
+        description="Alpaca Markets API Secret Key (injected via GitHub Secrets / Cloud Run env)",
+    )
+    alpaca_data_feed: Literal["iex", "sip"] = Field(
+        default="iex",
+        description="Alpaca market data subscription feed ('iex' free tier default or 'sip' full tape)",
+    )
+    alpaca_adjustment: Literal["all", "split", "dividend", "raw"] = Field(
+        default="all",
+        description="Corporate action adjustment mode for Alpaca historical bars ('all' adjusts splits + dividends)",
+    )
+    alpaca_batch_size: int = Field(
+        default=200,
+        ge=1,
+        le=500,
+        description="Multi-symbol batch size per Alpaca StockHistoricalDataClient request",
+    )
+    enable_yfinance_fallback: bool = Field(
+        default=True,
+        description="Automatically fall back to Yahoo Finance if Alpaca credentials are unset or API fails",
+    )
+    universe_min_price: float = Field(
+        default=5.0,
+        ge=1.0,
+        le=500.0,
+        description="Stage-1/2 Dynamic Universe minimum share price filter ($5.00 default)",
+    )
+    universe_min_adv_30d: float = Field(
+        default=500_000.0,
+        ge=50_000.0,
+        description="Stage-2 Dynamic Universe minimum 30-day average daily share volume (500,000 shares default)",
+    )
+    universe_target_size: int = Field(
+        default=400,
+        ge=20,
+        le=1500,
+        description="Target size of the liquid Mid/Small-Cap dynamic trading universe ranked by Dollar Volume",
+    )
+    universe_refresh_days: int = Field(
+        default=7,
+        ge=1,
+        le=30,
+        description="Maximum age in calendar days before data/cache/active_universe.json is refreshed",
+    )
+
+    # --- Filesystem & Persistence Paths ---
     base_dir: Path = Field(
         default_factory=lambda: Path(__file__).resolve().parent.parent,
-        description="Repository root directory.",
+        description="Repository root directory",
+    )
+    data_dir: Optional[Path] = Field(
+        default=None,
+        description="Optional override for data directory",
+    )
+    state_file_path: Optional[Path] = Field(
+        default=None,
+        description="Optional alias for virtual_portfolio_path",
     )
     index_registry_path: Path = Field(
         default=Path("config/index_registry.json"),
-        description="Relative or absolute path to index registry JSON.",
+        description="Path to the modular Index Registry JSON configuration",
     )
-    parquet_data_dir: Path = Field(
+    parquet_storage_dir: Path = Field(
         default=Path("data/ohlcv_parquet"),
-        description="Directory storing rolling historical OHLCV Parquet files.",
+        description="Directory storing per-ticker 500-day rolling OHLCV Parquet files",
     )
     virtual_portfolio_path: Path = Field(
         default=Path("data/virtual_portfolio.json"),
-        description="Path to local single-tenant or default portfolio ledger JSON.",
+        description="Path to the multi-tenant Triple-Barrier virtual portfolio state JSON",
+    )
+    active_universe_cache_path: Path = Field(
+        default=Path("data/cache/active_universe.json"),
+        description="Path to the cached dynamic liquid Mid/Small-Cap universe JSON",
     )
 
-    # Quantitative Lookback & Risk Constants (Simons & López de Prado Invariants)
-    screening_lookback_days: int = Field(
-        default=250,
-        ge=200,
-        le=500,
-        description="Rolling lookback window for feature calculation and screening.",
+    # --- Cloud Persistence & UI Sync ---
+    gcs_bucket_name: str = Field(
+        default="",
+        description="Optional GCS bucket name for cloud state synchronization",
     )
+    gcs_state_prefix: str = Field(
+        default="state",
+        description="Object key prefix for GCS state files",
+    )
+    gcp_project_id: str = Field(
+        default="",
+        description="Optional GCP Project ID for GCS client initialization",
+    )
+    database_url: Optional[str] = Field(
+        default=None,
+        description="Optional PostgreSQL connection URI for Phase 2 RLS storage",
+    )
+
+    # --- Quantitative Pipeline & 500-Day Meta-Labeling Parameters ---
     backtest_lookback_days: int = Field(
         default=500,
         ge=250,
-        le=1000,
-        description="Rolling window for Walk-Forward out-of-sample Meta-Labeling simulation.",
+        le=2000,
+        description="Rolling trading-day window for walk-forward Meta-Labeling backtests (500 days default)",
     )
-    split_detection_tolerance: float = Field(
-        default=0.15,
-        gt=0.05,
-        le=0.50,
-        description="Maximum relative t-1 price difference before flagging a corporate action split.",
+    screening_lookback_days: int = Field(
+        default=65,
+        ge=30,
+        le=252,
+        description="Minimum daily bars required for Stage-1 vectorized feature calculation",
+    )
+    corporate_action_mismatch_threshold: float = Field(
+        default=0.0005,
+        gt=0.0,
+        le=0.05,
+        description="Relative Close_{t-1} discrepancy threshold (>0.05% = 0.0005) triggering a full 500-day Parquet rebuild",
+    )
+    min_primary_score_percentile: float = Field(
+        default=75.0,
+        ge=50.0,
+        le=99.0,
+        description="Minimum composite primary score percentile required to advance to Stage-2 Meta-Labeling",
     )
     top_n_candidates_per_index: int = Field(
-        default=10,
+        default=15,
         ge=1,
         le=50,
-        description="Maximum candidates passed to Meta-Labeling per index.",
+        description="Maximum shortlisted candidates per active index evaluated by the 500-day Meta-Labeling backtester",
+    )
+    round_trip_slippage_bps: float = Field(
+        default=15.0,
+        ge=0.0,
+        le=100.0,
+        description="Conservative round-trip execution slippage + commission estimate in basis points",
+    )
+
+    # --- Risk Engine & Portfolio Heat Guardrails ---
+    default_initial_equity: float = Field(
+        default=100_000.0,
+        gt=1_000.0,
+        description="Default initial virtual portfolio equity in USD",
+    )
+    default_max_risk_per_trade_pct: float = Field(
+        default=0.01,
+        gt=0.0,
+        le=0.025,
+        description="Default single-trade risk cap (1.0% of total portfolio equity)",
     )
     default_max_portfolio_heat_pct: float = Field(
         default=0.06,
         gt=0.0,
         le=0.15,
-        description="Jim Simons maximum portfolio heat ceiling (sum open risk / equity <= 6.0%).",
-    )
-    base_risk_per_trade_pct: float = Field(
-        default=0.01,
-        gt=0.001,
-        le=0.05,
-        description="Base risk per trade before conviction scaling (1.0% default).",
+        description="Default aggregate portfolio heat ceiling (6.0% of total portfolio equity)",
     )
 
-    # Data Ingestion Resilience
-    yfinance_batch_size: int = Field(
-        default=50,
-        ge=1,
-        le=200,
-        description="Maximum symbols requested in a single yfinance download chunk.",
+    # --- Security & JWT Authentication ---
+    jwt_secret_key: SecretStr = Field(
+        default=SecretStr("dev-fallback-jwt-secret-key-change-in-production-32chars"),
+        description="HMAC-SHA256 secret key for signing multi-tenant JWT session tokens",
     )
-    yfinance_max_retries: int = Field(
-        default=4,
-        ge=1,
-        le=10,
-        description="Maximum retry attempts on network or HTTP 429 errors.",
+    jwt_algorithm: Literal["HS256"] = Field(
+        default="HS256",
+        description="JWT signing algorithm",
     )
-    yfinance_base_backoff_sec: float = Field(
-        default=1.5,
-        ge=0.5,
-        le=10.0,
-        description="Exponential backoff base sleep duration in seconds.",
+    jwt_expiration_minutes: int = Field(
+        default=1440,
+        ge=15,
+        le=43200,
+        description="JWT session validity duration in minutes (24 hours default)",
     )
-
-    # Primary Market Data Provider Credentials (Step C.1 / D.3 Alpaca Data API v2)
-    alpaca_api_key: Optional[SecretStr] = Field(
-        default=None,
-        description="Alpaca Market Data API v2 Key ID encapsulated in SecretStr.",
-    )
-    alpaca_secret_key: Optional[SecretStr] = Field(
-        default=None,
-        description="Alpaca Market Data API v2 Secret Key encapsulated in SecretStr.",
-    )
-    alpaca_data_feed: Literal["iex", "sip"] = Field(
-        default="iex",
-        description="Alpaca Market Data feed tier ('iex' for Free Tier, 'sip' for Paid).",
+    jwt_access_token_expire_minutes: int = Field(
+        default=1440,
+        ge=15,
+        le=43200,
+        description="JWT access token expiration duration in minutes",
     )
 
-    # Telegram Notification Secrets
-    telegram_bot_token: Optional[str] = Field(
+    # --- Telegram Notification Configuration ---
+    telegram_bot_token: Optional[SecretStr] = Field(
         default=None,
-        description="Telegram Bot API token for outbound HTML dispatch.",
+        description="Telegram Bot API token from @BotFather (injected via GitHub Secrets)",
     )
     telegram_chat_id: Optional[str] = Field(
         default=None,
-        description="Telegram target chat identifier.",
+        description="Default admin Telegram chat/channel ID for daily EOD HTML reports",
+    )
+    telegram_timeout_seconds: float = Field(
+        default=10.0,
+        ge=2.0,
+        le=60.0,
+        description="HTTP timeout for Telegram Bot API requests",
+    )
+    telegram_max_retries: int = Field(
+        default=3,
+        ge=1,
+        le=5,
+        description="Maximum exponential backoff retries for transient Telegram HTTP errors",
     )
 
-    # Multi-Tenant Security & Future Cloud Migration (Argon2id / JWT / Supabase)
-    jwt_secret_key: str = Field(
-        default=DEFAULT_SANDBOX_JWT_SECRET,
-        min_length=32,
-        description="Cryptographic secret key for HS256 JWT validation.",
+    # --- Market Data Ingestion Resilience ---
+    yfinance_batch_size: int = Field(
+        default=50,
+        ge=1,
+        le=250,
+        description="Number of tickers downloaded per batch request to respect rate limits",
     )
-    jwt_algorithm: str = Field(
-        default="HS256",
-        description="Cryptographic algorithm for JWT generation.",
+    yfinance_max_retries: int = Field(
+        default=3,
+        ge=1,
+        le=6,
+        description="Exponential backoff retry count for Yahoo Finance API requests",
     )
-    jwt_access_token_expire_minutes: int = Field(
-        default=60,
-        ge=5,
-        le=1440,
-        description="Access token lifespan in minutes.",
+    yfinance_base_backoff_sec: float = Field(
+        default=1.5,
+        ge=0.0,
+        le=30.0,
+        description="Base exponential backoff interval in seconds for Yahoo Finance retries",
     )
-    supabase_url: Optional[str] = Field(
-        default=None,
-        description="Supabase / PostgreSQL cloud endpoint URL.",
-    )
-    supabase_service_key: Optional[str] = Field(
-        default=None,
-        description="Supabase service role secret key.",
-    )
-
-    @field_validator("jwt_secret_key", mode="before")
-    @classmethod
-    def coerce_empty_jwt_secret_key(cls, v: Any) -> Any:
-        """
-        Coerces unset or empty-string CI environment variables (e.g., JWT_SECRET_KEY="")
-        to a valid 32+ character sandbox default key so sandbox/test runs never crash,
-        while production enforcement is handled by the model_validator.
-        """
-        if v is None or (isinstance(v, str) and not v.strip()):
-            return DEFAULT_SANDBOX_JWT_SECRET
-        return v.strip() if isinstance(v, str) else v
-
-    @field_validator(
-        "telegram_bot_token",
-        "telegram_chat_id",
-        "supabase_url",
-        "supabase_service_key",
-        mode="before",
-    )
-    @classmethod
-    def normalize_optional_empty_strings(cls, v: Any) -> Optional[str]:
-        """
-        Normalizes empty or whitespace-only environment variables to None.
-        """
-        if v is None:
-            return None
-        if isinstance(v, str):
-            stripped = v.strip()
-            return stripped if stripped else None
-        return str(v)
-
-    @field_validator("alpaca_api_key", "alpaca_secret_key", mode="before")
-    @classmethod
-    def normalize_optional_secret_strings(cls, v: Any) -> Optional[SecretStr]:
-        """Normalizes unset or whitespace-only Alpaca credentials to None while preserving SecretStr."""
-        if v is None:
-            return None
-        if isinstance(v, SecretStr):
-            raw = v.get_secret_value().strip()
-            return SecretStr(raw) if raw else None
-        if isinstance(v, str):
-            stripped = v.strip()
-            return SecretStr(stripped) if stripped else None
-        coerced = str(v).strip()
-        return SecretStr(coerced) if coerced else None
 
     @field_validator("alpaca_data_feed", mode="before")
     @classmethod
-    def normalize_alpaca_data_feed(cls, v: Any) -> Any:
-        if v is None or (isinstance(v, str) and not v.strip()):
-            return "iex"
-        return v.strip().lower() if isinstance(v, str) else v
+    def normalize_alpaca_feed(cls, v: Any) -> str:
+        if isinstance(v, str):
+            return v.strip().lower()
+        return str(v)
 
-    @property
-    def has_alpaca_credentials(self) -> bool:
-        return bool(
-            self.alpaca_api_key
-            and self.alpaca_api_key.get_secret_value().strip()
-            and self.alpaca_secret_key
-            and self.alpaca_secret_key.get_secret_value().strip()
-        )
-
-    def get_explicit_secrets(self) -> List[str]:
-        """Returns non-empty runtime secret values for startup SecretRedactingFilter registration."""
-        candidates: List[str] = []
-        for secret_val in (self.alpaca_api_key, self.alpaca_secret_key):
-            if secret_val is not None:
-                raw = secret_val.get_secret_value().strip()
-                if raw:
-                    candidates.append(raw)
-        for plain_val in (
-            self.telegram_bot_token,
-            self.supabase_service_key,
-        ):
-            if plain_val and plain_val.strip():
-                candidates.append(plain_val.strip())
-        if self.jwt_secret_key and self.jwt_secret_key != DEFAULT_SANDBOX_JWT_SECRET:
-            candidates.append(self.jwt_secret_key)
-        return candidates
+    @field_validator(
+        "index_registry_path",
+        "parquet_storage_dir",
+        "virtual_portfolio_path",
+        "active_universe_cache_path",
+        mode="after",
+    )
+    @classmethod
+    def resolve_relative_paths(cls, v: Path) -> Path:
+        if v.is_absolute():
+            return v
+        repo_root = Path(__file__).resolve().parent.parent
+        return (repo_root / v).resolve()
 
     @model_validator(mode="after")
-    def resolve_paths_and_enforce_production_secrets(self) -> SystemSettings:
-        """
-        1. Enforces that production environments never run with default/placeholder JWT keys.
-        2. Resolves relative paths against base_dir and ensures target directories exist.
-        """
-        if self.environment == "production":
-            upper_secret = self.jwt_secret_key.upper()
-            if "SANDBOX_DEFAULT" in upper_secret or "CHANGE_ME" in upper_secret:
-                raise ValueError(
-                    "CRITICAL SECURITY VIOLATION: Production environment requires a strong, "
-                    "non-default JWT_SECRET_KEY (>= 32 characters). Default or placeholder keys "
-                    "('SANDBOX_DEFAULT' / 'CHANGE_ME') are strictly prohibited in production."
-                )
-
-        # Resolve index_registry_path
-        if not self.index_registry_path.is_absolute():
+    def sync_aliases_and_paths(self) -> SystemSettings:
+        if self.quant_env is not None and self.environment == "production":
+            object.__setattr__(self, "environment", self.quant_env)
+        if self.state_file_path is not None:
             object.__setattr__(
-                self,
-                "index_registry_path",
-                (self.base_dir / self.index_registry_path).resolve(),
+                self, "virtual_portfolio_path", Path(self.state_file_path).resolve()
             )
-
-        # Resolve parquet_data_dir
-        if not self.parquet_data_dir.is_absolute():
-            object.__setattr__(
-                self,
-                "parquet_data_dir",
-                (self.base_dir / self.parquet_data_dir).resolve(),
-            )
-
-        # Resolve virtual_portfolio_path
-        if not self.virtual_portfolio_path.is_absolute():
+        elif self.data_dir is not None:
+            resolved_data = Path(self.data_dir).resolve()
             object.__setattr__(
                 self,
                 "virtual_portfolio_path",
-                (self.base_dir / self.virtual_portfolio_path).resolve(),
+                resolved_data / "virtual_portfolio.json",
             )
-
-        # Ensure local persistence directories exist
-        self.ensure_directories()
-
         return self
+
+    @property
+    def has_alpaca_credentials(self) -> bool:
+        """Returns True if non-empty Alpaca API Key and Secret Key are configured."""
+        api_k = (
+            self.alpaca_api_key.get_secret_value().strip()
+            if self.alpaca_api_key is not None
+            else ""
+        )
+        sec_k = (
+            self.alpaca_secret_key.get_secret_value().strip()
+            if self.alpaca_secret_key is not None
+            else ""
+        )
+        return bool(api_k and sec_k)
+
+    @property
+    def style_policies(self) -> Dict[StyleLensId, StylePolicyConfig]:
+        """Returns the immutable Style Parliament policy configurations (`sniper`, `balanced`, `trend_rider`)."""
+        return dict(DEFAULT_STYLE_POLICIES)
+
+    def get_explicit_secrets(self) -> List[str]:
+        """Returns raw secret values for log redaction initialization."""
+        secrets: List[str] = []
+        if self.jwt_secret_key:
+            val = (
+                self.jwt_secret_key.get_secret_value()
+                if isinstance(self.jwt_secret_key, SecretStr)
+                else str(self.jwt_secret_key)
+            )
+            if val:
+                secrets.append(val)
+        if self.telegram_bot_token:
+            val = (
+                self.telegram_bot_token.get_secret_value()
+                if isinstance(self.telegram_bot_token, SecretStr)
+                else str(self.telegram_bot_token)
+            )
+            if val:
+                secrets.append(val)
+        if self.alpaca_api_key:
+            val = (
+                self.alpaca_api_key.get_secret_value()
+                if isinstance(self.alpaca_api_key, SecretStr)
+                else str(self.alpaca_api_key)
+            )
+            if val:
+                secrets.append(val)
+        if self.alpaca_secret_key:
+            val = (
+                self.alpaca_secret_key.get_secret_value()
+                if isinstance(self.alpaca_secret_key, SecretStr)
+                else str(self.alpaca_secret_key)
+            )
+            if val:
+                secrets.append(val)
+        return secrets
 
     def ensure_directories(self) -> None:
         """
-        Idempotently creates all configured local data, Parquet cache, state, and log
-        directories. Also reconciles `parquet_data_dir` when a test overrides `base_dir`
-        or `parquet_cache_dir` via `model_copy(update=...)`.
+        Idempotently creates all required runtime directories for Parquet storage,
+        virtual portfolio state (`data/` and `data/state/`), and universe cache (`data/cache/`).
+        Resolves relative paths against `self.base_dir` when customized in tests.
         """
-        custom_parquet_cache = getattr(self, "parquet_cache_dir", None)
-        if isinstance(custom_parquet_cache, Path):
-            resolved_cache = (
-                custom_parquet_cache
-                if custom_parquet_cache.is_absolute()
-                else (self.base_dir / custom_parquet_cache).resolve()
+        base = self.base_dir.resolve()
+        repo_root = Path(__file__).resolve().parent.parent
+
+        def _anchor(target: Path) -> Path:
+            if not target.is_absolute():
+                return (base / target).resolve()
+            if base != repo_root:
+                try:
+                    rel = target.relative_to(repo_root)
+                    return (base / rel).resolve()
+                except ValueError:
+                    return target
+            return target
+
+        parquet_dir = _anchor(self.parquet_storage_dir)
+        vp_path = _anchor(self.virtual_portfolio_path)
+        cache_path = _anchor(self.active_universe_cache_path)
+        data_dir = vp_path.parent
+        state_dir = data_dir / "state"
+        cache_dir = cache_path.parent
+
+        for directory in (parquet_dir, data_dir, state_dir, cache_dir):
+            directory.mkdir(parents=True, exist_ok=True)
+
+
+class EngineSettings(SystemSettings):
+    """
+    Strict EngineSettings subclass enforcing production JWT secret length
+    validation (>= 32 characters in production).
+    """
+
+    @model_validator(mode="after")
+    def validate_production_jwt_secret(self) -> EngineSettings:
+        effective_env = (self.quant_env or self.environment or "production").lower()
+        jwt_raw = (
+            self.jwt_secret_key.get_secret_value()
+            if isinstance(self.jwt_secret_key, SecretStr)
+            else str(self.jwt_secret_key or "")
+        )
+        if effective_env == "production" and len(jwt_raw.strip()) < 32:
+            raise ValueError(
+                "JWT_SECRET_KEY must be at least 32 characters in production."
             )
-            try:
-                self.parquet_data_dir.relative_to(self.base_dir.resolve())
-            except ValueError:
-                object.__setattr__(self, "parquet_data_dir", resolved_cache)
+        return self
 
-        self.parquet_data_dir.mkdir(parents=True, exist_ok=True)
-        self.virtual_portfolio_path.parent.mkdir(parents=True, exist_ok=True)
 
-        for extra_dir_attr in ("data_dir", "parquet_cache_dir", "state_dir", "logs_dir"):
-            extra_path = getattr(self, extra_dir_attr, None)
-            if isinstance(extra_path, Path):
-                target_dir = (
-                    extra_path
-                    if extra_path.is_absolute()
-                    else (self.base_dir / extra_path).resolve()
+def get_style_parliament_policies() -> Dict[StyleLensId, StylePolicyConfig]:
+    """Returns a copy of the canonical 3-lens Style Parliament policies (`sniper`, `balanced`, `trend_rider`)."""
+    return dict(DEFAULT_STYLE_POLICIES)
+
+
+# =============================================================================
+# 3. MODULAR INDEX REGISTRY LOADER & DEFAULT FALLBACKS
+# =============================================================================
+
+
+DEFAULT_INDEX_CONFIGS: Dict[str, Dict[str, Any]] = {
+    "RUT_2000": {
+        "index_id": "RUT_2000",
+        "display_name": "Russell 2000 Small-Cap Universe",
+        "benchmark_ticker": "IWM",
+        "tier": IndexTier.SMALL_CAP.value,
+        "is_active": True,
+        "min_price": 5.0,
+        "min_adv_30d": 500_000,
+        "max_relative_spread": 0.005,
+        "volume_surge_multiplier": 1.8,
+        "weight_momentum": 0.45,
+        "weight_volume": 0.35,
+        "weight_rs": 0.20,
+        "k_stop_atr": 2.0,
+        "k_profit_atr": 6.0,
+        "max_holding_bars": 14,
+        "static_tickers": [
+            "AEHR",
+            "ALKT",
+            "AMBA",
+            "ARWR",
+            "ASPN",
+            "ATEN",
+            "AVAV",
+            "AXNX",
+            "BALY",
+            "BCPC",
+            "BEAM",
+            "BGC",
+            "BOOT",
+            "BOX",
+            "BRZE",
+            "CALX",
+            "CARG",
+            "CATY",
+            "CELH",
+            "CENTA",
+            "CEVA",
+            "CHEF",
+            "CLSK",
+            "COHU",
+            "CORT",
+            "CPRX",
+            "CRGY",
+            "CRK",
+            "CRSR",
+            "CRVL",
+            "CSWI",
+            "CTRE",
+            "CVBF",
+            "CVCO",
+            "CWST",
+            "CYTK",
+            "DIOD",
+            "DORM",
+            "DRH",
+            "DUOL",
+            "DY",
+            "EAT",
+            "ELF",
+            "ENOV",
+            "ENSG",
+            "ENVA",
+            "EPRT",
+            "ESE",
+            "EVTC",
+            "EXLS",
+            "EXPI",
+            "EXTR",
+            "FBP",
+            "FELE",
+            "FHB",
+            "FIVE",
+            "FIZZ",
+            "FLGT",
+            "FLNC",
+            "FORM",
+            "FOUR",
+            "FROG",
+            "FRPT",
+            "FSS",
+            "FTAI",
+            "FTDR",
+            "FUL",
+            "FWRD",
+            "GATX",
+            "GBCI",
+            "GFF",
+            "GIII",
+            "GKOS",
+            "GMS",
+            "GOLF",
+            "GPI",
+            "GSHD",
+            "GTLS",
+            "GTY",
+            "GVA",
+            "HAE",
+            "HALO",
+            "HASI",
+            "HBI",
+            "HCC",
+            "HCSG",
+            "HEES",
+            "HIMS",
+            "HLIO",
+            "HLIT",
+            "HNI",
+            "HOMB",
+            "HP",
+            "HQY",
+            "HRMY",
+            "HSTM",
+            "HTH",
+            "HTLD",
+            "HUBG",
+            "HURN",
+            "HWKN",
+            "IBOC",
+            "IBP",
+            "ICFI",
+            "ICUI",
+            "IDCC",
+            "IESC",
+            "IGT",
+            "IIIN",
+            "INDB",
+            "INSM",
+            "INTA",
+            "IOSP",
+            "IPAR",
+            "IRMD",
+            "IRTC",
+            "ITGR",
+            "ITRI",
+            "JACK",
+            "JAMF",
+            "JBSS",
+            "JBT",
+            "JJSF",
+            "JOBY",
+            "JOE",
+            "KAI",
+            "KALU",
+            "KAR",
+            "KBH",
+            "KFRC",
+            "KFY",
+            "KLIC",
+            "KMT",
+            "KNF",
+            "KNX",
+            "KOP",
+            "KREF",
+            "KRG",
+            "KRYS",
+            "KSS",
+            "KTB",
+            "KTOS",
+            "KWR",
+            "LANC",
+            "LAUR",
+            "LAZR",
+            "LBRT",
+            "LCII",
+            "LEGH",
+            "LFUS",
+            "LGIH",
+            "LGND",
+            "LIVN",
+            "LMAT",
+            "LNN",
+            "LNTH",
+            "LOB",
+            "LOCO",
+            "LPG",
+            "LPSN",
+            "LPX",
+            "LQDT",
+            "LRN",
+            "LSPD",
+            "LSTR",
+            "LTH",
+            "LUMN",
+            "LXP",
+            "LYTS",
+            "MARA",
+            "MATW",
+            "MATX",
+            "MBC",
+            "MC",
+            "MCB",
+            "MCRI",
+            "MCS",
+            "MCW",
+            "MD",
+            "MDGL",
+            "MDRX",
+            "MEDP",
+            "MEI",
+            "MGEE",
+            "MGNI",
+            "MGRC",
+            "MGY",
+            "MHO",
+            "MIR",
+            "MITK",
+            "MKTW",
+            "MLAB",
+            "MLI",
+            "MLKN",
+            "MLNK",
+            "MMI",
+            "MMS",
+            "MMSI",
+            "MNRO",
+            "MOD",
+            "MODN",
+            "MOG-A",
+            "MOV",
+            "MP",
+            "MPB",
+            "MPW",
+            "MRCY",
+            "MRTN",
+            "MRVI",
+            "MSEX",
+            "MSGE",
+            "MTH",
+            "MTRN",
+            "MTSI",
+            "MTX",
+            "MUSA",
+            "MWA",
+            "MXL",
+            "MYE",
+            "MYGN",
+            "MYRG",
+            "NABL",
+            "NARI",
+            "NATL",
+            "NAVI",
+            "NBHC",
+            "NBR",
+            "NBTB",
+            "NCNO",
+            "NDLS",
+            "NE",
+            "NEO",
+            "NEOG",
+            "NEU",
+            "NEXT",
+            "NFBK",
+            "NGVT",
+            "NHC",
+            "NJR",
+            "NMIH",
+            "NMRK",
+            "NNOX",
+            "NNI",
+            "NODK",
+            "NOVT",
+            "NPK",
+            "NPO",
+            "NR",
+            "NRDS",
+            "NRGV",
+            "NSSC",
+            "NSIT",
+            "NTCT",
+            "NTGR",
+            "NTLA",
+            "NTST",
+            "NUVB",
+            "NVCR",
+            "NVEE",
+            "NVRI",
+            "NVRO",
+            "NVST",
+            "NVTS",
+            "NWBI",
+            "NWE",
+            "NWFL",
+            "NWN",
+            "NWPX",
+            "NX",
+            "NXRT",
+            "NXT",
+            "OBK",
+            "OCFC",
+            "OCUL",
+            "ODP",
+            "OFG",
+            "OFIX",
+            "OGN",
+            "OGS",
+            "OII",
+            "OIS",
+            "OLMA",
+            "OLN",
+            "OLPX",
+            "OMCL",
+            "OMER",
+            "OMF",
+            "ONB",
+            "ONL",
+            "ONTO",
+            "OOMA",
+            "OPCH",
+            "OPEN",
+            "OPK",
+            "ORA",
+            "ORGO",
+            "ORIC",
+            "ORRF",
+            "OSBC",
+            "OSIS",
+            "OSPN",
+            "OSUR",
+            "OSW",
+            "OTTR",
+            "OUT",
+            "OVLY",
+            "OVV",
+            "OXM",
+            "PACB",
+            "PACK",
+            "PAGP",
+            "PAGS",
+            "PAHC",
+            "PAR",
+            "PARR",
+            "PATK",
+            "PAYO",
+            "PBFS",
+            "PBH",
+            "PBF",
+            "PBI",
+            "PCRX",
+            "PCT",
+            "PCTY",
+            "PCVX",
+            "PD",
+            "PDCO",
+            "PDFS",
+            "PDLI",
+            "PDM",
+            "PEB",
+            "PEBO",
+            "PECO",
+            "PEN",
+            "PENG",
+            "PFBC",
+            "PFC",
+            "PFGC",
+            "PFIS",
+            "PFS",
+            "PFSI",
+            "PGC",
+            "PGNY",
+            "PGTI",
+            "PHAT",
+            "PHIN",
+            "PHR",
+            "PI",
+            "PII",
+            "PINC",
+            "PIPR",
+            "PJT",
+            "PK",
+            "PKBK",
+            "PKOH",
+            "PKST",
+            "PL",
+            "PLAB",
+            "PLAY",
+            "PLBC",
+            "PLCE",
+            "PLMR",
+            "PLNT",
+            "PLOW",
+            "PLPC",
+            "PLRX",
+            "PLSE",
+            "PLUS",
+            "PLXS",
+            "PLYM",
+            "PMT",
+            "PMTS",
+            "PNFP",
+            "PNM",
+            "PNTG",
+            "POWI",
+            "POWL",
+            "PPBI",
+            "PPG",
+            "PPTA",
+            "PR",
+            "PRA",
+            "PRAA",
+            "PRCT",
+            "PRDO",
+            "PRFT",
+            "PRG",
+            "PRGS",
+            "PRI",
+            "PRIM",
+            "PRK",
+            "PRLB",
+            "PRM",
+            "PRMW",
+            "PRO",
+            "PROF",
+            "PROV",
+            "PRPL",
+            "PRST",
+            "PRTA",
+            "PRTH",
+            "PRTS",
+            "PRVA",
+        ],
+    },
+    "SP_400": {
+        "index_id": "SP_400",
+        "display_name": "S&P MidCap 400 Universe",
+        "benchmark_ticker": "MDY",
+        "tier": IndexTier.MID_CAP.value,
+        "is_active": True,
+        "min_price": 5.0,
+        "min_adv_30d": 500_000,
+        "max_relative_spread": 0.005,
+        "volume_surge_multiplier": 1.8,
+        "weight_momentum": 0.45,
+        "weight_volume": 0.35,
+        "weight_rs": 0.20,
+        "k_stop_atr": 2.0,
+        "k_profit_atr": 6.0,
+        "max_holding_bars": 14,
+        "static_tickers": [
+            "AA",
+            "AAL",
+            "AAON",
+            "AAP",
+            "ABCB",
+            "ABG",
+            "ABM",
+            "ACHC",
+            "ACI",
+            "ACIW",
+            "ACLS",
+            "ACM",
+            "ADNT",
+            "ADUS",
+            "AEIS",
+            "AFG",
+            "AGCO",
+            "AGO",
+            "AIT",
+            "ALE",
+            "ALGM",
+            "ALK",
+            "ALLY",
+            "ALSN",
+            "ALTR",
+            "ALV",
+            "AM",
+            "AMED",
+            "AMG",
+            "AMKR",
+            "AMN",
+            "AMR",
+            "AMTM",
+            "AN",
+            "ANF",
+            "ANSS",
+            "AOS",
+            "APA",
+            "APAM",
+            "APG",
+            "APLE",
+            "APPF",
+            "AR",
+            "ARMK",
+            "ARW",
+            "ASB",
+            "ASGN",
+            "ASH",
+            "ASO",
+            "ATI",
+            "ATR",
+            "AUB",
+            "AVNT",
+            "AVT",
+            "AVTR",
+            "AWI",
+            "AXS",
+            "AXTA",
+            "AYI",
+            "AZEK",
+            "AZPN",
+            "AZTA",
+            "B",
+            "BC",
+            "BCO",
+            "BDC",
+            "BERY",
+            "BHF",
+            "BILL",
+            "BIO",
+            "BJ",
+            "BKD",
+            "BKH",
+            "BKU",
+            "BL",
+            "BLD",
+            "BLDR",
+            "BLKB",
+            "BMI",
+            "BOKF",
+            "BRBR",
+            "BRKR",
+            "BRX",
+            "BSIG",
+            "BURL",
+            "BWA",
+            "BWXT",
+            "BYD",
+            "CACI",
+            "CADE",
+            "CAR",
+            "CASY",
+            "CATY",
+            "CBSH",
+            "CBT",
+            "CBZ",
+            "CC",
+            "CCCS",
+            "CCK",
+            "CDP",
+            "CELH",
+            "CFR",
+            "CG",
+            "CGNX",
+            "CHDN",
+            "CHE",
+            "CHH",
+            "CHRD",
+            "CHWY",
+            "CHX",
+            "CIEN",
+            "CIVI",
+            "CLF",
+            "CLH",
+            "CLVT",
+            "CMC",
+            "CMA",
+            "CNH",
+            "CNK",
+            "CNM",
+            "CNO",
+            "CNX",
+            "CNXC",
+            "COHR",
+            "COKE",
+            "COLB",
+            "COLM",
+            "COTY",
+            "CPRI",
+            "CR",
+            "CRI",
+            "CROX",
+            "CRS",
+            "CRUS",
+            "CSAN",
+            "CSL",
+            "CUBE",
+            "CUZ",
+            "CVLT",
+            "CW",
+            "CWEN",
+            "CWH",
+            "CXT",
+            "CYTK",
+            "DAR",
+            "DBX",
+            "DCI",
+            "KMX",
+            "M",
+            "MAN",
+            "MANH",
+            "MAS",
+            "MASI",
+            "MAT",
+            "MDU",
+            "MEDP",
+            "MIDD",
+            "MKSI",
+            "MLI",
+            "MMS",
+            "MP",
+            "MPW",
+            "MSA",
+            "MSM",
+            "MTDR",
+            "MTG",
+            "MTN",
+            "MTSI",
+            "MTZ",
+            "MUR",
+            "MUSA",
+            "NATI",
+            "NBIX",
+            "NCLH",
+            "NCNO",
+            "NEOG",
+            "NEU",
+            "NFG",
+            "NJR",
+            "NLY",
+            "NMRK",
+            "NNN",
+            "NOV",
+            "NOVT",
+            "NSA",
+            "NSIT",
+            "NTCT",
+            "NTNX",
+            "NTR",
+            "NUVL",
+            "NVST",
+            "NVT",
+            "NWE",
+            "NWL",
+            "NXST",
+            "NXT",
+            "NYT",
+            "OC",
+            "OGE",
+            "OGN",
+            "OGS",
+            "OHI",
+            "OII",
+            "OLN",
+            "OMCL",
+            "OMF",
+            "ONB",
+            "ONTO",
+            "OPCH",
+            "ORA",
+            "ORI",
+            "OSK",
+            "OVV",
+            "OZK",
+            "PAG",
+            "PATK",
+            "PAYC",
+            "PB",
+            "PBF",
+            "PCH",
+            "PCTY",
+            "PEB",
+            "PEN",
+            "PFGC",
+            "PFSI",
+            "PII",
+            "PIPR",
+            "PK",
+            "PLNT",
+            "PLXS",
+            "PNFP",
+            "PNM",
+            "POST",
+            "POWI",
+            "POWL",
+            "PPC",
+            "PR",
+            "PRGO",
+            "PRI",
+            "PRM",
+            "PRO",
+            "PSMT",
+            "PSN",
+            "PSTG",
+            "PVH",
+            "PXD",
+            "QLYS",
+            "QRVO",
+            "R",
+            "RAMP",
+            "RBC",
+            "RCM",
+            "RDN",
+            "REG",
+            "REXR",
+            "REYN",
+            "RGA",
+            "RGEN",
+            "RGLD",
+            "RH",
+            "RHI",
+            "RIG",
+            "RLI",
+            "RMBS",
+            "RNR",
+            "ROIC",
+            "ROIV",
+            "RPM",
+            "RRC",
+            "RRX",
+            "RS",
+            "RUN",
+            "RUSHA",
+            "RVMD",
+            "RXO",
+            "RYAN",
+            "RYN",
+            "SAIA",
+            "SAIC",
+            "SAM",
+            "SANM",
+            "SBRA",
+            "SCCO",
+            "SCI",
+            "SEIC",
+            "SF",
+            "SFM",
+            "SGI",
+            "SHC",
+            "SIG",
+            "SIGI",
+            "SITE",
+            "SITM",
+            "SKX",
+            "SLAB",
+            "SLGN",
+            "SLM",
+            "SM",
+            "SMAR",
+            "SMCI",
+            "SMG",
+            "SNDR",
+            "SNV",
+            "SNX",
+            "SON",
+            "SPB",
+            "SPXC",
+            "SR",
+            "SRC",
+            "SRCL",
+            "SRPT",
+            "SSB",
+            "SSD",
+            "SSNC",
+            "ST",
+            "STAG",
+            "STE",
+            "STLD",
+            "STVN",
+            "STWD",
+            "SWI",
+            "SWN",
+            "SWX",
+            "SYNA",
+            "SYNH",
+            "SYY",
+            "TDC",
+            "TDW",
+            "TECH",
+            "TER",
+            "TEX",
+            "TFSL",
+            "THC",
+            "THG",
+            "THO",
+            "THRM",
+            "TKR",
+            "TMHC",
+            "TNDM",
+            "TNL",
+            "TOL",
+            "TPC",
+            "TPH",
+            "TPX",
+            "TREX",
+            "TRGP",
+            "TRMB",
+            "TRN",
+            "TRNO",
+            "TROW",
+            "TRU",
+            "TTC",
+            "TTEK",
+            "TTMI",
+            "TWLO",
+            "TXNM",
+            "TXRH",
+            "UAA",
+            "UFPI",
+            "UGI",
+            "UHAL",
+            "UMB",
+            "UMBF",
+            "UNFI",
+            "UNM",
+            "URBN",
+            "USFD",
+            "UTHR",
+            "VAC",
+            "VAL",
+            "VC",
+            "VCTR",
+            "VECO",
+            "VFC",
+            "VIAV",
+            "VICR",
+            "VIRT",
+            "VLY",
+            "VMI",
+            "VNO",
+            "VNT",
+            "VONT",
+            "VOYA",
+            "VRNS",
+            "VRRM",
+            "VRTS",
+            "VSH",
+            "VST",
+            "VVV",
+            "W",
+            "WABC",
+            "WAL",
+            "WBS",
+            "WCC",
+            "WEN",
+            "WEX",
+            "WFRD",
+            "WH",
+            "WHR",
+            "WING",
+            "WK",
+            "WLK",
+            "WMG",
+            "WMS",
+            "WOLF",
+            "WOR",
+            "WPC",
+            "WRB",
+            "WRK",
+            "WSC",
+            "WSM",
+            "WSO",
+            "WTFC",
+            "WTRG",
+            "WU",
+            "WWD",
+            "X",
+            "XPO",
+            "XRAY",
+            "YETI",
+            "ZBRA",
+            "ZI",
+            "ZION",
+        ],
+    },
+    "SP_500": {
+        "index_id": "SP_500",
+        "display_name": "S&P 500 Large-Cap Expansion Universe",
+        "benchmark_ticker": "SPY",
+        "tier": IndexTier.LARGE_CAP.value,
+        "is_active": False,
+        "min_price": 10.0,
+        "min_adv_30d": 1_000_000,
+        "max_relative_spread": 0.003,
+        "volume_surge_multiplier": 1.8,
+        "weight_momentum": 0.45,
+        "weight_volume": 0.35,
+        "weight_rs": 0.20,
+        "k_stop_atr": 2.0,
+        "k_profit_atr": 6.0,
+        "max_holding_bars": 14,
+        "static_tickers": [
+            "AAPL",
+            "MSFT",
+            "NVDA",
+            "AMZN",
+            "META",
+            "GOOGL",
+            "BRK-B",
+            "LLY",
+            "AVGO",
+            "JPM",
+            "TSLA",
+            "UNH",
+            "XOM",
+            "V",
+            "PG",
+            "MA",
+            "COST",
+            "JNJ",
+            "HD",
+            "MRK",
+        ],
+    },
+}
+
+
+def load_index_registry(
+    registry_path: Optional[Path] = None,
+) -> Dict[str, IndexConfigSchema]:
+    """
+    Loads and validates the modular Index Registry from `config/index_registry.json`.
+    Falls back to `DEFAULT_INDEX_CONFIGS` if the file does not exist yet.
+    """
+    settings = get_settings()
+    target_path = (
+        registry_path if registry_path is not None else settings.index_registry_path
+    )
+
+    raw_data: Dict[str, Any]
+    if target_path.exists() and target_path.is_file():
+        with target_path.open("r", encoding="utf-8") as fh:
+            loaded = json.load(fh)
+            if not isinstance(loaded, dict):
+                raise ValueError(
+                    f"Index Registry at '{target_path}' must be a JSON object mapping index_id -> config."
                 )
-                target_dir.mkdir(parents=True, exist_ok=True)
-
-
-
-def load_index_registry(registry_path: Path) -> Dict[str, IndexConfigSchema]:
-    """
-    Reads, parses, and validates the index registry JSON file.
-    Validates each entry against IndexConfigSchema and ensures key consistency.
-    """
-    if not registry_path.exists():
-        raise FileNotFoundError(
-            f"Index registry configuration file not found at: {registry_path.resolve()}"
-        )
-
-    try:
-        raw_text = registry_path.read_text(encoding="utf-8")
-        data = json.loads(raw_text)
-    except Exception as exc:
-        raise ValueError(f"Failed to parse index registry JSON at {registry_path}: {exc}") from exc
-
-    if not isinstance(data, dict) or not data:
-        raise ValueError(
-            f"Index registry at {registry_path} must be a non-empty JSON object mapping index IDs to configurations."
-        )
+            raw_data = loaded
+    else:
+        raw_data = DEFAULT_INDEX_CONFIGS
 
     validated_registry: Dict[str, IndexConfigSchema] = {}
-    for index_key, raw_cfg in data.items():
-        if not isinstance(raw_cfg, dict):
-            raise ValueError(f"Registry entry '{index_key}' must be a dictionary configuration.")
-
-        cfg_schema = IndexConfigSchema.model_validate(raw_cfg)
-
-        if cfg_schema.index_id != index_key:
+    for idx_key, cfg_payload in raw_data.items():
+        if not isinstance(cfg_payload, dict):
             raise ValueError(
-                f"Index registry key mismatch: Dictionary key '{index_key}' does not match schema index_id '{cfg_schema.index_id}'."
+                f"Invalid configuration payload for index '{idx_key}': expected dict."
             )
-
-        validated_registry[index_key] = cfg_schema
-
-    if not validated_registry:
-        raise ValueError(f"No valid index configurations found in registry at {registry_path}.")
+        payload = dict(cfg_payload)
+        payload.setdefault("index_id", idx_key)
+        schema_obj = IndexConfigSchema.model_validate(payload)
+        if schema_obj.index_id != idx_key:
+            raise ValueError(
+                f"Index Registry key '{idx_key}' does not match inner index_id '{schema_obj.index_id}'."
+            )
+        validated_registry[idx_key] = schema_obj
 
     return validated_registry
 
 
+def get_active_indices(
+    settings: Optional[SystemSettings] = None,
+) -> Dict[str, IndexConfigSchema]:
+    """Returns only the enabled (`is_active=True`) indices from the Index Registry."""
+    cfg = settings if settings is not None else get_settings()
+    registry = load_index_registry(cfg.index_registry_path)
+    return {idx_id: idx_cfg for idx_id, idx_cfg in registry.items() if idx_cfg.is_active}
+
+
 @lru_cache(maxsize=1)
 def get_settings() -> SystemSettings:
-    """Returns a cached singleton instance of SystemSettings."""
-    return SystemSettings()
+    """Singleton accessor for validated SystemSettings."""
+    settings = SystemSettings()
+    configure_logging(
+        level=settings.log_level,
+        explicit_secrets=settings.get_explicit_secrets(),
+    )
+    return settings
 
 
-def get_active_indices(settings: Optional[SystemSettings] = None) -> Dict[str, IndexConfigSchema]:
+# =============================================================================
+# 4. US MARKET CALENDAR & EOD SETTLEMENT GATE (NYSE)
+# =============================================================================
+
+
+class MarketCalendarService:
     """
-    Loads the index registry and returns only indices configured with is_active=True.
-    """
-    cfg = settings or get_settings()
-    registry = load_index_registry(cfg.index_registry_path)
-    return {idx_id: index_cfg for idx_id, index_cfg in registry.items() if index_cfg.is_active}
-
-
-class EngineSettings(BaseSettings):
-    """
-    Centralized, type-safe environment configuration per Step D.3 (Alpaca v2 Edition)
-    using Pydantic v2 BaseSettings. All sensitive credentials are encapsulated in
-    SecretStr to prevent accidental exposure in stack traces, logs, or serialized dicts.
+    NYSE trading calendar & EOD settlement verification service.
+    Prevents wasted executions on US market holidays/weekends and guarantees
+    that `T_0` resolves strictly to the latest settled NYSE trading session.
     """
 
-    model_config = SettingsConfigDict(
-        env_file=".env",
-        env_file_encoding="utf-8",
-        populate_by_name=True,
-        extra="ignore",
-        frozen=True,
-    )
+    NYSE_TZ = ZoneInfo("America/New_York")
+    EOD_SETTLEMENT_CUTOFF_ET = time(16, 15)  # 16:15 ET (15 mins after 16:00 close)
 
-    # Operational Environment
-    quant_env: Literal["development", "staging", "production", "test"] = Field(
-        default="production", validation_alias="QUANT_ENV"
-    )
-    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = Field(
-        default="INFO", validation_alias="LOG_LEVEL"
-    )
+    def __init__(self) -> None:
+        self._nyse = mcal.get_calendar("NYSE")
 
-    # Storage & Cache Paths
-    state_store_path: Path = Field(
-        default=Path("data/state/virtual_portfolio.json"),
-        validation_alias="STATE_STORE_PATH",
-    )
-    parquet_cache_path: Path = Field(
-        default=Path("data/cache/market_data_window.parquet"),
-        validation_alias="PARQUET_CACHE_PATH",
-    )
-    excluded_tickers_path: Path = Field(
-        default=Path("config/excluded_tickers.txt"),
-        validation_alias="EXCLUDED_TICKERS_PATH",
-    )
+    def is_nyse_trading_day(self, target_date: date) -> bool:
+        """Returns True if `target_date` is an official NYSE open trading session."""
+        schedule = self._nyse.schedule(
+            start_date=target_date.isoformat(),
+            end_date=target_date.isoformat(),
+        )
+        return not schedule.empty
 
-    # Primary Market Data Provider Credentials (Step C.1 Alpaca Data API v2)
-    alpaca_api_key: Optional[SecretStr] = Field(
-        default=None, validation_alias="ALPACA_API_KEY"
-    )
-    alpaca_secret_key: Optional[SecretStr] = Field(
-        default=None, validation_alias="ALPACA_SECRET_KEY"
-    )
-    alpaca_data_feed: Literal["iex", "sip"] = Field(
-        default="iex", validation_alias="ALPACA_DATA_FEED"
-    )
+    def should_execute_eod_pipeline(
+        self,
+        reference_dt: Optional[datetime] = None,
+        force_run: Optional[bool] = None,
+    ) -> tuple[bool, date, str]:
+        """
+        Determines whether the EOD pipeline should execute for the current New York date.
+        Honors `FORCE_RUN=true` or `--force-run` for sandbox/weekend testing.
+        """
+        now_et = (
+            reference_dt.astimezone(self.NYSE_TZ)
+            if reference_dt is not None
+            else datetime.now(self.NYSE_TZ)
+        )
+        ny_date = now_et.date()
 
-    # Encrypted Dispatch Credentials (Step E.1 Telegram Integration)
-    telegram_bot_token: Optional[SecretStr] = Field(
-        default=None, validation_alias="TELEGRAM_BOT_TOKEN"
-    )
-    telegram_chat_id: Optional[SecretStr] = Field(
-        default=None, validation_alias="TELEGRAM_CHAT_ID"
-    )
+        env_force = os.getenv("FORCE_RUN", "false").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        effective_force = force_run if force_run is not None else env_force
 
-    # Phase 2 Multi-Tenant Database & JWT Signing Secrets
-    database_url: Optional[SecretStr] = Field(
-        default=None, validation_alias="DATABASE_URL"
-    )
-    jwt_secret_key: SecretStr = Field(
-        default=SecretStr("change-me-in-production-min-32-bytes-cryptographic-key"),
-        validation_alias="JWT_SECRET_KEY",
-    )
-    jwt_expiration_minutes: int = Field(
-        default=60, ge=5, le=1440, validation_alias="JWT_EXPIRATION_MINUTES"
-    )
+        is_open_day = self.is_nyse_trading_day(ny_date)
+        if is_open_day:
+            return True, ny_date, f"NYSE open session on {ny_date.isoformat()}"
 
-    @field_validator(
-        "alpaca_api_key",
-        "alpaca_secret_key",
-        "telegram_bot_token",
-        "telegram_chat_id",
-        "database_url",
-        mode="before",
-    )
-    @classmethod
-    def normalize_optional_secrets(cls, v: Any) -> Optional[SecretStr]:
-        if v is None:
-            return None
-        if isinstance(v, SecretStr):
-            raw = v.get_secret_value().strip()
-            return SecretStr(raw) if raw else None
-        if isinstance(v, str):
-            stripped = v.strip()
-            return SecretStr(stripped) if stripped else None
-        coerced = str(v).strip()
-        return SecretStr(coerced) if coerced else None
+        if effective_force:
+            resolved_t0 = self.resolve_latest_settled_trading_date(reference_dt=now_et)
+            return (
+                True,
+                resolved_t0,
+                f"NYSE closed on {ny_date.isoformat()} (FORCE_RUN active; resolved T_0={resolved_t0.isoformat()})",
+            )
 
-    @field_validator("alpaca_data_feed", mode="before")
-    @classmethod
-    def normalize_feed(cls, v: Any) -> Any:
-        if v is None or (isinstance(v, str) and not v.strip()):
-            return "iex"
-        return v.strip().lower() if isinstance(v, str) else v
-
-    @property
-    def has_alpaca_credentials(self) -> bool:
-        return bool(
-            self.alpaca_api_key
-            and self.alpaca_api_key.get_secret_value().strip()
-            and self.alpaca_secret_key
-            and self.alpaca_secret_key.get_secret_value().strip()
+        return (
+            False,
+            ny_date,
+            f"NYSE market closed on {ny_date.isoformat()} (weekend or US holiday)",
         )
 
-    def get_explicit_secrets(self) -> List[str]:
-        """Collects non-empty SecretStr raw values for SecretRedactingFilter registration."""
-        values: List[str] = []
-        for field_val in (
-            self.alpaca_api_key,
-            self.alpaca_secret_key,
-            self.telegram_bot_token,
-            self.database_url,
-            self.jwt_secret_key,
+    def resolve_latest_settled_trading_date(
+        self,
+        reference_dt: Optional[datetime] = None,
+    ) -> date:
+        """
+        Resolves `T_0` to the most recent completed NYSE trading day.
+        If invoked on a trading day before 16:15 ET, returns the previous NYSE session.
+        """
+        now_et = (
+            reference_dt.astimezone(self.NYSE_TZ)
+            if reference_dt is not None
+            else datetime.now(self.NYSE_TZ)
+        )
+        end_date = now_et.date()
+        start_date = date.fromordinal(end_date.toordinal() - 20)
+
+        schedule = self._nyse.schedule(
+            start_date=start_date.isoformat(),
+            end_date=end_date.isoformat(),
+        )
+        if schedule.empty:
+            return end_date
+
+        valid_dates: List[date] = [ts.date() for ts in schedule.index]
+        latest_session = valid_dates[-1]
+
+        if (
+            latest_session == end_date
+            and now_et.time() < self.EOD_SETTLEMENT_CUTOFF_ET
+            and len(valid_dates) >= 2
         ):
-            if field_val is not None:
-                raw = field_val.get_secret_value().strip()
-                if raw:
-                    values.append(raw)
-        return values
+            return valid_dates[-2]
 
-    @field_validator("jwt_secret_key")
-    @classmethod
-    def enforce_strong_jwt_secret_in_prod(cls, v: SecretStr, info: Any) -> SecretStr:
-        env = info.data.get("quant_env", "production")
-        raw_secret = v.get_secret_value()
-        if env == "production" and len(raw_secret) < 32:
-            raise ValueError(
-                "SECURITY VIOLATION: JWT_SECRET_KEY must be at least 32 characters in production."
-            )
-        return v
-
-    def ensure_directories(self) -> None:
-        """Idempotently creates parent directories for state_store_path and parquet_cache_path."""
-        self.state_store_path.parent.mkdir(parents=True, exist_ok=True)
-        self.parquet_cache_path.parent.mkdir(parents=True, exist_ok=True)
+        return latest_session
 
 
-
-class SecretRedactingFilter(logging.Filter):
-    """
-    Intercepts all Python log messages and masks sensitive credential patterns
-    (Alpaca API Keys/Secrets, Telegram Bot Tokens, Bearer JWTs, and PostgreSQL URIs)
-    before they can be written to stdout, GitHub Actions, or Cloud Run logs.
-    """
-
-    # Matches Alpaca Key IDs (PK... for Paper, AK... for Live)
-    _ALPACA_KEY_REGEX = re.compile(r"\b[PA]K[A-Z0-9]{18,22}\b")
-    # Matches Telegram Bot tokens (e.g., 123456789:ABCdefGHIjklMNOpqrSTUvwxYZ123456789)
-    _TELEGRAM_TOKEN_REGEX = re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b")
-    # Matches Bearer tokens
-    _BEARER_REGEX = re.compile(r"(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE)
-    # Matches PostgreSQL connection credentials
-    _PG_URI_REGEX = re.compile(r"(postgres(?:ql(?:\+psycopg)?)?://[^:]+:)([^@]+)(@)")
-
-    def __init__(self, explicit_secrets: Optional[Sequence[str]] = None) -> None:
-        super().__init__()
-        cleaned = [
-            s.strip()
-            for s in (explicit_secrets or [])
-            if isinstance(s, str) and len(s.strip()) >= 6
-        ]
-        # Sort longest-first so composite secrets redact cleanly before shorter substrings
-        self.explicit_secrets: List[str] = sorted(set(cleaned), key=len, reverse=True)
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        msg = record.getMessage()
-        redacted = self._redact_text(msg)
-        if redacted != msg:
-            record.msg = redacted
-            record.args = ()
-        elif isinstance(record.msg, str):
-            redacted_template = self._redact_text(record.msg)
-            if redacted_template != record.msg:
-                record.msg = redacted_template
-
-        if record.exc_text:
-            record.exc_text = self._redact_text(record.exc_text)
-        return True
-
-    def _redact_text(self, text: str) -> str:
-        sanitized = self._ALPACA_KEY_REGEX.sub("[REDACTED_ALPACA_KEY]", text)
-        sanitized = self._TELEGRAM_TOKEN_REGEX.sub("[REDACTED_TELEGRAM_TOKEN]", sanitized)
-        sanitized = self._BEARER_REGEX.sub(r"\1[REDACTED_JWT]", sanitized)
-        sanitized = self._PG_URI_REGEX.sub(r"\1[REDACTED_DB_PASSWORD]\3", sanitized)
-        for secret in self.explicit_secrets:
-            if secret in sanitized:
-                sanitized = sanitized.replace(secret, "[REDACTED_SECRET]")
-        return sanitized
-
+__all__ = [
+    "BALANCED_PORTFOLIO_ID",
+    "DEFAULT_INDEX_CONFIGS",
+    "DEFAULT_STYLE_POLICIES",
+    "EngineSettings",
+    "LENS_PORTFOLIO_IDS",
+    "MarketCalendarService",
+    "PORTFOLIO_ID_TO_LENS",
+    "SNIPER_PORTFOLIO_ID",
+    "STYLE_LENS_ORDER",
+    "SecretRedactingFilter",
+    "SecretScrubbingFilter",
+    "StyleLensId",
+    "StylePolicyConfig",
+    "SystemSettings",
+    "TREND_RIDER_PORTFOLIO_ID",
+    "configure_logging",
+    "get_active_indices",
+    "get_settings",
+    "get_style_parliament_policies",
+    "get_style_policy",
+    "load_index_registry",
+]
