@@ -1,1 +1,40 @@
-[]
+[
+  {
+    "trade_id": "52b45fea-86d4-4ed9-b921-7a247484509d",
+    "position_id": "795b8921-e53e-4747-9a8f-8af556835249",
+    "user_id": "00000000-0000-4000-8000-000000000001",
+    "portfolio_id": "00000000-0000-4000-8000-000000000101",
+    "ticker": "BSCQ",
+    "index_id": "RUT_2000",
+    "entry_date": "2026-11-30",
+    "exit_date": "2026-12-02",
+    "entry_price": 19.52,
+    "exit_price": 19.52,
+    "shares": 1,
+    "bars_held": 1,
+    "exit_reason": "EPOCH_RESET_LIQUIDATION",
+    "realized_pnl_dollars": 0.0,
+    "realized_r_multiple": 0.0,
+    "epoch_id": 5,
+    "state_revision_id": "epoch_6_20261203T030358Z"
+  },
+  {
+    "trade_id": "a3196c5e-41c9-4a4d-8db8-4b614baf9d1d",
+    "position_id": "ede6b508-d165-402a-a8fb-c9b900f60d83",
+    "user_id": "00000000-0000-4000-8000-000000000001",
+    "portfolio_id": "00000000-0000-4000-8000-000000000101",
+    "ticker": "SHV",
+    "index_id": "RUT_2000",
+    "entry_date": "2026-11-30",
+    "exit_date": "2026-12-02",
+    "entry_price": 110.35,
+    "exit_price": 109.99,
+    "shares": 906,
+    "bars_held": 1,
+    "exit_reason": "EPOCH_RESET_LIQUIDATION",
+    "realized_pnl_dollars": -326.16,
+    "realized_r_multiple": -8.867,
+    "epoch_id": 5,
+    "state_revision_id": "epoch_6_20261203T030358Z"
+  }
+]

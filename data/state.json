@@ -1,8 +1,8 @@
 {
-  "state_revision_id": "epoch_5_20261121T232839Z",
-  "epoch_id": 5,
-  "epoch_alias": "New Start",
-  "last_updated_utc": "2026-11-21T23:28:39.577075Z",
+  "state_revision_id": "epoch_6_20261203T030358Z",
+  "epoch_id": 6,
+  "epoch_alias": "Remove eft",
+  "last_updated_utc": "2026-12-03T03:03:58.568280Z",
   "cash_balance": 100000.0,
   "total_equity": 100000.0,
   "portfolio_heat_pct": 0.0,
