@@ -13,3 +13,4 @@ lxml>=5.1.0
 html5lib>=1.1
 pytest>=8.1.0
 pytest-cov>=5.0.0
+pandas-market-calendars>=4.4.0
