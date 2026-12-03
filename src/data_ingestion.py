@@ -1075,18 +1075,16 @@ class DataIngestionPipeline:
             logger.warning(f"Unable to read ticker exclusion denylist '{denylist_path}': {exc}")
         return excluded
     def _load_active_universe_cache(self) -> Optional[Dict[str, List[str]]]:
-        candidates = [self.settings.base_dir / "data" / "cache" / "active_universe.json",
-            Path("data/cache/active_universe.json")]
-        for cache_path in candidates:
-            if not cache_path.is_file():
-                continue
-            try:
-                raw_payload = json.loads(cache_path.read_text(encoding="utf-8"))
-                normalized = SmartSlidingWindowOrchestrator.normalize_universe_tiers(raw_payload)
-                if any(normalized.values()):
-                    return normalized
-            except Exception as exc:
-                logger.warning(f"Failed reading cached active universe '{cache_path}': {exc}")
+        cache_path = self.settings.base_dir / "data" / "cache" / "active_universe.json"
+        if not cache_path.is_file():
+            return None
+        try:
+            raw_payload = json.loads(cache_path.read_text(encoding="utf-8"))
+            normalized = SmartSlidingWindowOrchestrator.normalize_universe_tiers(raw_payload)
+            if any(normalized.values()):
+                return normalized
+        except Exception as exc:
+            logger.warning(f"Failed reading cached active universe '{cache_path}': {exc}")
         return None
     def sync_universe_ohlcv(
         self, active_indices: Dict[str, IndexConfigSchema], excluded_tickers: Set[str],

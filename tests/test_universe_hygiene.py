@@ -540,6 +540,7 @@ def test_parquet_repository_load_ohlcv_max_bars_and_delta_sync_universe_ohlcv(
     tmp_path: Path,
 ) -> None:
     settings = SystemSettings(
+        base_dir=tmp_path,
         parquet_data_dir=tmp_path / "data" / "parquet",
         virtual_portfolio_path=tmp_path / "data" / "virtual_portfolio.json",
         index_registry_path=tmp_path / "config" / "index_registry.json",
