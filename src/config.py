@@ -293,10 +293,41 @@ class SystemSettings(BaseSettings):
             )
 
         # Ensure local persistence directories exist
+        self.ensure_directories()
+
+        return self
+
+    def ensure_directories(self) -> None:
+        """
+        Idempotently creates all configured local data, Parquet cache, state, and log
+        directories. Also reconciles `parquet_data_dir` when a test overrides `base_dir`
+        or `parquet_cache_dir` via `model_copy(update=...)`.
+        """
+        custom_parquet_cache = getattr(self, "parquet_cache_dir", None)
+        if isinstance(custom_parquet_cache, Path):
+            resolved_cache = (
+                custom_parquet_cache
+                if custom_parquet_cache.is_absolute()
+                else (self.base_dir / custom_parquet_cache).resolve()
+            )
+            try:
+                self.parquet_data_dir.relative_to(self.base_dir.resolve())
+            except ValueError:
+                object.__setattr__(self, "parquet_data_dir", resolved_cache)
+
         self.parquet_data_dir.mkdir(parents=True, exist_ok=True)
         self.virtual_portfolio_path.parent.mkdir(parents=True, exist_ok=True)
 
-        return self
+        for extra_dir_attr in ("data_dir", "parquet_cache_dir", "state_dir", "logs_dir"):
+            extra_path = getattr(self, extra_dir_attr, None)
+            if isinstance(extra_path, Path):
+                target_dir = (
+                    extra_path
+                    if extra_path.is_absolute()
+                    else (self.base_dir / extra_path).resolve()
+                )
+                target_dir.mkdir(parents=True, exist_ok=True)
+
 
 
 def load_index_registry(registry_path: Path) -> Dict[str, IndexConfigSchema]:
@@ -486,6 +517,12 @@ class EngineSettings(BaseSettings):
                 "SECURITY VIOLATION: JWT_SECRET_KEY must be at least 32 characters in production."
             )
         return v
+
+    def ensure_directories(self) -> None:
+        """Idempotently creates parent directories for state_store_path and parquet_cache_path."""
+        self.state_store_path.parent.mkdir(parents=True, exist_ok=True)
+        self.parquet_cache_path.parent.mkdir(parents=True, exist_ok=True)
+
 
 
 class SecretRedactingFilter(logging.Filter):

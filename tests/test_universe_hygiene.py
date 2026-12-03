@@ -693,6 +693,8 @@ def test_local_fallback_and_pipeline_and_orchestrator_exclude_non_equity_funds_w
     settings = get_settings().model_copy(
         update={
             "base_dir": tmp_path,
+            "parquet_data_dir": tmp_path / "data" / "parquet_cache",
+            "virtual_portfolio_path": tmp_path / "data" / "state" / "virtual_portfolio.json",
             "data_dir": tmp_path / "data",
             "parquet_cache_dir": tmp_path / "data" / "parquet_cache",
             "state_dir": tmp_path / "data" / "state",

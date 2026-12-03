@@ -1,1 +1,12 @@
 @import "tailwindcss";
+
+@layer base {
+  html,
+  body {
+    direction: rtl;
+    text-align: right;
+    font-family: 'Heebo', 'Assistant', Arial, sans-serif;
+    color: #000000;
+    background: transparent;
+  }
+}
