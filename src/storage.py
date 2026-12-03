@@ -111,8 +111,10 @@ class MarketDataRepository(ABC):
         self,
         ticker: str,
         lookback_days: Optional[int] = None,
+        max_bars: Optional[int] = None,
+        as_of_date: Optional[date] = None,
     ) -> Optional[pd.DataFrame]:
-        """Loads cached OHLCV history for a ticker, optionally sliced to trailing lookback_days."""
+        """Loads cached OHLCV history for a ticker, optionally sliced to trailing lookback_days / max_bars."""
 
     @abstractmethod
     def get_latest_cached_date(self, ticker: str) -> Optional[date]:
@@ -292,10 +294,13 @@ class ParquetMarketDataRepository(MarketDataRepository):
         self,
         ticker: str,
         lookback_days: Optional[int] = None,
+        max_bars: Optional[int] = None,
+        as_of_date: Optional[date] = None,
     ) -> Optional[pd.DataFrame]:
         """
-        Loads cached OHLCV DataFrame from Parquet, validating schema integrity and optionally
-        slicing the trailing `lookback_days` rows (e.g., 250 for screening, 500 for backtesting).
+        Loads cached OHLCV DataFrame from Parquet, validating schema integrity, optionally
+        filtering rows up to `as_of_date`, and slicing the trailing `max_bars` or `lookback_days`
+        rows (e.g., 250 for screening, 500 for backtesting).
         """
         clean_ticker = self._sanitize_ticker(ticker)
         file_path = self._get_file_path(clean_ticker)
@@ -304,6 +309,8 @@ class ParquetMarketDataRepository(MarketDataRepository):
 
         if lookback_days is not None and lookback_days <= 0:
             raise StorageError(f"lookback_days must be a positive integer, got {lookback_days}.")
+        if max_bars is not None and max_bars <= 0:
+            raise StorageError(f"max_bars must be a positive integer, got {max_bars}.")
 
         try:
             loaded_df = pd.read_parquet(file_path, engine="pyarrow")
@@ -313,8 +320,15 @@ class ParquetMarketDataRepository(MarketDataRepository):
             ) from exc
 
         validated_df = self._validate_and_normalize_ohlcv(clean_ticker, loaded_df)
-        if lookback_days is not None:
-            return validated_df.tail(lookback_days).copy()
+        if as_of_date is not None:
+            cutoff_ts = pd.Timestamp(as_of_date).normalize()
+            validated_df = validated_df.loc[validated_df.index <= cutoff_ts].copy()
+
+        effective_limit: Optional[int] = (
+            max_bars if max_bars is not None else lookback_days
+        )
+        if effective_limit is not None:
+            return validated_df.tail(effective_limit).copy()
         return validated_df
 
     def get_latest_cached_date(self, ticker: str) -> Optional[date]:

@@ -204,11 +204,17 @@ class _InMemoryMarketRepo(MarketDataRepository):
         self,
         ticker: str,
         lookback_days: Optional[int] = None,
+        max_bars: Optional[int] = None,
+        as_of_date: Optional[date] = None,
     ) -> Optional[pd.DataFrame]:
         df = self._store.get(ticker.upper())
         if df is None:
             return None
-        return df.tail(lookback_days).copy() if lookback_days else df.copy()
+        working = df.copy()
+        if as_of_date is not None and isinstance(working.index, pd.DatetimeIndex):
+            working = working.loc[working.index <= pd.Timestamp(as_of_date).normalize()]
+        effective_limit = max_bars if max_bars is not None else lookback_days
+        return working.tail(effective_limit).copy() if effective_limit else working.copy()
 
     def get_latest_cached_date(self, ticker: str) -> Optional[date]:
         df = self._store.get(ticker.upper())

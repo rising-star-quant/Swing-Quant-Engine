@@ -1169,8 +1169,8 @@ class DataIngestionPipeline:
                 try:
                     self._upsert_to_repository(ticker, df)
                     if ticker not in benchmark_tickers and ticker not in excluded_tickers:
-                        cached_eval_df = self.repository.load_ohlcv(
-                            ticker, max_bars=30, as_of_date=as_of_date)
+                        cached_eval_df = self._load_cached_ohlcv_window(
+                            ticker=ticker, max_bars=30, as_of_date=as_of_date)
                         if is_low_volatility_non_equity_ohlcv(
                             cached_eval_df, min_atr_to_close_ratio=MIN_ATR_TO_CLOSE_RATIO):
                             low_volatility_excluded.add(ticker)
@@ -1209,6 +1209,23 @@ class DataIngestionPipeline:
             verified_index_constituents[idx_id] = [
                 t for t in candidates if t in synced_tickers and t not in low_volatility_excluded]
         return verified_index_constituents
+    def _load_cached_ohlcv_window(
+        self, ticker: str, max_bars: int = 30, as_of_date: Optional[date] = None,
+    ) -> Optional[pd.DataFrame]:
+        try:
+            return self.repository.load_ohlcv(
+                ticker, max_bars=max_bars, as_of_date=as_of_date)
+        except TypeError:
+            try:
+                loaded = self.repository.load_ohlcv(ticker, lookback_days=max_bars)
+            except TypeError:
+                loaded = self.repository.load_ohlcv(ticker)
+            if loaded is None or loaded.empty:
+                return loaded
+            working = loaded
+            if as_of_date is not None and isinstance(working.index, pd.DatetimeIndex):
+                working = working.loc[working.index <= pd.Timestamp(as_of_date).normalize()]
+            return working.tail(max_bars).copy()
     def _upsert_to_repository(self, ticker: str, df: pd.DataFrame) -> None:
         if isinstance(self.repository, ParquetMarketDataRepository):
             self.repository.upsert_ohlcv(

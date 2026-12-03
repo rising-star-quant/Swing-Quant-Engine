@@ -534,3 +534,135 @@ def test_quantitative_atr_to_close_price_action_gate_rejects_low_volatility_mmfs
         featured_df=featured_multi, index_cfg=sp400_cfg, constituent_tickers=["SGOV", "GKOS"],
         as_of_date=as_of)
     assert [s.ticker for s in vec_signals] == ["GKOS"]
+
+
+def test_parquet_repository_load_ohlcv_max_bars_and_delta_sync_universe_ohlcv(
+    tmp_path: Path,
+) -> None:
+    settings = SystemSettings(
+        parquet_data_dir=tmp_path / "data" / "parquet",
+        virtual_portfolio_path=tmp_path / "data" / "virtual_portfolio.json",
+        index_registry_path=tmp_path / "config" / "index_registry.json",
+    )
+    settings.ensure_directories()
+    repo = ParquetMarketDataRepository(settings=settings)
+
+    t0 = date(2026, 11, 23)
+    t1 = date(2026, 11, 24)
+    initial_dates = pd.date_range(end=t0, periods=60, freq="B")
+    initial_df = pd.DataFrame(
+        {
+            "Open": np.full(len(initial_dates), 100.0),
+            "High": np.full(len(initial_dates), 102.0),
+            "Low": np.full(len(initial_dates), 99.0),
+            "Close": np.full(len(initial_dates), 101.0),
+            "Volume": np.full(len(initial_dates), 300_000.0),
+        },
+        index=initial_dates,
+    )
+    repo.save_ohlcv("GKOS", initial_df)
+    repo.save_ohlcv("MDY", initial_df)
+
+    sliced_max_bars = repo.load_ohlcv("GKOS", max_bars=30, as_of_date=t0)
+    assert sliced_max_bars is not None
+    assert len(sliced_max_bars) == 30
+    assert sliced_max_bars.index[-1].date() == t0
+
+    earlier_cutoff = initial_dates[-10].date()
+    sliced_as_of = repo.load_ohlcv("GKOS", max_bars=15, as_of_date=earlier_cutoff)
+    assert sliced_as_of is not None
+    assert len(sliced_as_of) == 15
+    assert sliced_as_of.index[-1].date() == earlier_cutoff
+
+    with pytest.raises(Exception):
+        repo.load_ohlcv("GKOS", max_bars=0)
+
+    sp400_cfg = IndexConfigSchema(
+        index_id="SP_400",
+        display_name="S&P MidCap 400",
+        benchmark_ticker="MDY",
+        tier=IndexTier.MID_CAP,
+        min_price=5.0,
+        min_adv_30d=100_000.0,
+        k_stop_atr=2.0,
+        k_profit_atr=5.0,
+    )
+
+    class _DeltaStubProvider(MarketDataProvider):
+        def __init__(self) -> None:
+            self.calls: List[Tuple[List[str], date, date]] = []
+
+        def fetch_index_constituents(self, index_config: IndexConfigSchema) -> List[str]:
+            return ["GKOS", "SGOV"]
+
+        def fetch_daily_ohlcv_batch(
+            self,
+            tickers: Sequence[str],
+            start_date: date,
+            end_date: date,
+        ) -> Dict[str, pd.DataFrame]:
+            batch = list(tickers)
+            self.calls.append((batch, start_date, end_date))
+            dates = pd.date_range(start=start_date, end=end_date, freq="B")
+            out: Dict[str, pd.DataFrame] = {}
+            for sym in batch:
+                if sym == "SGOV":
+                    out[sym] = pd.DataFrame(
+                        {
+                            "Open": np.full(len(dates), 100.00),
+                            "High": np.full(len(dates), 100.04),
+                            "Low": np.full(len(dates), 99.96),
+                            "Close": np.full(len(dates), 100.00),
+                            "Volume": np.full(len(dates), 400_000.0),
+                        },
+                        index=dates,
+                    )
+                else:
+                    out[sym] = pd.DataFrame(
+                        {
+                            "Open": np.full(len(dates), 100.0),
+                            "High": np.full(len(dates), 102.0),
+                            "Low": np.full(len(dates), 99.0),
+                            "Close": np.full(len(dates), 101.0),
+                            "Volume": np.full(len(dates), 300_000.0),
+                        },
+                        index=dates,
+                    )
+            return out
+
+        def fetch_current_quotes_spread_proxy(
+            self,
+            tickers: Sequence[str],
+        ) -> Dict[str, float]:
+            return {t: 0.0005 for t in tickers}
+
+    low_vol_initial = pd.DataFrame(
+        {
+            "Open": np.full(len(initial_dates), 100.00),
+            "High": np.full(len(initial_dates), 100.04),
+            "Low": np.full(len(initial_dates), 99.96),
+            "Close": np.full(len(initial_dates), 100.00),
+            "Volume": np.full(len(initial_dates), 400_000.0),
+        },
+        index=initial_dates,
+    )
+    repo.save_ohlcv("SGOV", low_vol_initial)
+
+    delta_provider = _DeltaStubProvider()
+    pipeline = DataIngestionPipeline(
+        provider=delta_provider,
+        repository=repo,
+        settings=settings,
+    )
+    synced = pipeline.sync_universe_ohlcv(
+        active_indices={"SP_400": sp400_cfg},
+        excluded_tickers=set(),
+        as_of_date=t1,
+    )
+    assert synced == {"SP_400": ["GKOS"]}
+    assert repo.load_ohlcv("SGOV") is None
+    gkos_after_delta = repo.load_ohlcv("GKOS", max_bars=5, as_of_date=t1)
+    assert gkos_after_delta is not None
+    assert len(gkos_after_delta) == 5
+    assert gkos_after_delta.index[-1].date() == t1
+
