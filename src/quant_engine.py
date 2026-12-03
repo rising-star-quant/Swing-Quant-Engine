@@ -79,7 +79,8 @@ class FeatureEngineer:
         df["HIGH_15_PREV"] = high.shift(1).rolling(window=15, min_periods=15).max()
         denom_mom = (df["ATR_14"] * np.sqrt(20.0)).replace(0.0, np.nan)
         df["M_vol_adj"] = (close - close.shift(20)) / denom_mom
-        df["V_zscore"] = (volume - df["VOL_SMA_20"]) / df["VOL_STD_20"].replace(0.0, np.nan)
+        raw_v_zscore = (volume - df["VOL_SMA_20"]) / df["VOL_STD_20"].replace(0.0, np.nan)
+        df["V_zscore"] = raw_v_zscore.where(df["VOL_STD_20"] > 0.0, 0.0).where(df["VOL_SMA_20"].notna())
         bench_close_60 = aligned_bench_close.shift(60).replace(0.0, np.nan)
         bench_ratio_60 = (aligned_bench_close / bench_close_60).replace(0.0, np.nan)
         asset_ratio_60 = close / close.shift(60).replace(0.0, np.nan)
@@ -893,8 +894,14 @@ class VectorizedFeatureEngine:
             lambda s: s.shift(1).rolling(20, min_periods=20).mean())
         df["vol_std_20"] = grouped["volume"].transform(
             lambda s: s.shift(1).rolling(20, min_periods=20).std(ddof=1))
+        unshifted_vol_sma_20 = grouped["volume"].transform(
+            lambda s: s.rolling(20, min_periods=20).mean())
+        unshifted_vol_std_20 = grouped["volume"].transform(
+            lambda s: s.rolling(20, min_periods=20).std(ddof=1))
         df["volume_ratio_20"] = df["volume"] / df["vol_sma_20"].replace(0, np.nan)
-        df["volume_zscore"] = (df["volume"] - df["vol_sma_20"]) / df["vol_std_20"].replace(0, np.nan)
+        shifted_v_z = (df["volume"] - df["vol_sma_20"]) / df["vol_std_20"].replace(0, np.nan)
+        unshifted_v_z = (df["volume"] - unshifted_vol_sma_20) / unshifted_vol_std_20.replace(0, np.nan)
+        df["volume_zscore"] = shifted_v_z.fillna(unshifted_v_z).fillna(0.0)
         close_20d_ago = grouped["close"].shift(20)
         df["vol_adj_momentum"] = (df["close"] - close_20d_ago) / (df["atr_14"] * np.sqrt(20.0)
         ).replace(0, np.nan)

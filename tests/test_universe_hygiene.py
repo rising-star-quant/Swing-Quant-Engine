@@ -500,20 +500,31 @@ def test_quantitative_atr_to_close_price_action_gate_rejects_low_volatility_mmfs
     as_of = date(2026, 11, 24)
     dates = pd.date_range(end=as_of, periods=220, freq="B")
     n = len(dates)
+    vol_oscillation = np.where(np.arange(n - 1) % 2 == 0, 580_000.0, 620_000.0)
     mmf_closes = np.linspace(100.0, 100.40, n)
     mmf_df = pd.DataFrame(
-        { "Open": mmf_closes - 0.03, "High": mmf_closes + 0.06, "Low": mmf_closes - 0.06,
-        "Close": mmf_closes,
-        "Volume": np.concatenate([np.full(n - 1, 600_000.0), np.array([1_500_000.0])]), },
-        index=dates)
+        {
+            "Open": mmf_closes - 0.03,
+            "High": mmf_closes + 0.06,
+            "Low": mmf_closes - 0.06,
+            "Close": mmf_closes,
+            "Volume": np.concatenate([vol_oscillation, np.array([1_500_000.0])]),
+        },
+        index=dates,
+    )
     assert is_low_volatility_non_equity_ohlcv(mmf_df) is True
     eq_closes = np.linspace(80.0, 120.0, n)
     eq_closes[-1] = 124.0
     eq_df = pd.DataFrame(
-        { "Open": eq_closes - 0.60, "High": eq_closes + 1.20, "Low": eq_closes - 1.00,
-        "Close": eq_closes,
-        "Volume": np.concatenate([np.full(n - 1, 600_000.0), np.array([1_800_000.0])]), },
-        index=dates)
+        {
+            "Open": eq_closes - 0.60,
+            "High": eq_closes + 1.20,
+            "Low": eq_closes - 1.00,
+            "Close": eq_closes,
+            "Volume": np.concatenate([vol_oscillation, np.array([1_800_000.0])]),
+        },
+        index=dates,
+    )
     assert is_low_volatility_non_equity_ohlcv(eq_df) is False
     bench_closes = np.linspace(90.0, 105.0, n)
     bench_df = pd.DataFrame(
