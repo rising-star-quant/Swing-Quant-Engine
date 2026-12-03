@@ -79,8 +79,7 @@ class FeatureEngineer:
         df["HIGH_15_PREV"] = high.shift(1).rolling(window=15, min_periods=15).max()
         denom_mom = (df["ATR_14"] * np.sqrt(20.0)).replace(0.0, np.nan)
         df["M_vol_adj"] = (close - close.shift(20)) / denom_mom
-        raw_v_zscore = (volume - df["VOL_SMA_20"]) / df["VOL_STD_20"].replace(0.0, np.nan)
-        df["V_zscore"] = raw_v_zscore.where(df["VOL_STD_20"] > 0.0, 0.0).where(df["VOL_SMA_20"].notna())
+        df["V_zscore"] = (volume - df["VOL_SMA_20"]) / df["VOL_STD_20"].replace(0.0, np.nan)
         bench_close_60 = aligned_bench_close.shift(60).replace(0.0, np.nan)
         bench_ratio_60 = (aligned_bench_close / bench_close_60).replace(0.0, np.nan)
         asset_ratio_60 = close / close.shift(60).replace(0.0, np.nan)
@@ -624,10 +623,18 @@ class MetaLabelingBacktestEngine:
                     triggered = PrimaryScreeningEngine._passes_index_pipeline(row, index_cfg)
                 else:
                     close_i = float(closes[i])
+                    vol_i = float(row["Volume"]) if not pd.isna(row["Volume"]) else 0.0
+                    vol_sma_20_i = float(row["VOL_SMA_20"]) if not pd.isna(row["VOL_SMA_20"]) else vol_i
+                    high_15_prev_i = float(row["HIGH_15_PREV"]) if not pd.isna(row["HIGH_15_PREV"]) else close_i
                     sma_50_i = float(row["SMA_50"]) if not pd.isna(row["SMA_50"]) else close_i
                     sma_20_i = float(row["SMA_20"]) if not pd.isna(row["SMA_20"]) else close_i
                     m_vol_i = float(row["M_vol_adj"]) if not pd.isna(row["M_vol_adj"]) else 0.0
-                    triggered = (close_i > sma_50_i) and (close_i > sma_20_i) and (m_vol_i >= 0.25)
+                    triggered = (
+                        (close_i > sma_50_i)
+                        and (close_i > sma_20_i)
+                        and (m_vol_i >= 0.25)
+                        and ((vol_i > vol_sma_20_i * 1.05) or (close_i >= high_15_prev_i))
+                    )
                 if triggered:
                     entry_price = float(closes[i])
                     entry_atr = float(atrs[i])
