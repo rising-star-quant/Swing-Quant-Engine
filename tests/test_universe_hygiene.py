@@ -1,21 +1,38 @@
 from __future__ import annotations
+
 from datetime import date, timedelta
 import json
 from pathlib import Path
-from typing import Dict, List, Sequence
+from typing import Dict, List, Sequence, Tuple
 from unittest.mock import patch
+
 import httpx
 import numpy as np
 import pandas as pd
 import pytest
-from src.config import get_settings
+
+from src.config import SystemSettings, get_settings
 from src.data_ingestion import (
-    KNOWN_BOND_FUND_TICKERS, KNOWN_ETF_TICKERS, KNOWN_MONEY_MARKET_FUND_TICKERS,
-    MIN_ATR_TO_CLOSE_RATIO, AlpacaDataProvider, BaseMarketDataProvider, CompositeMarketDataProvider,
-    DataIngestionError, DataIngestionPipeline, ETFConstituentHolding, MarketDataProvider,
-    ParquetMarketDataRepository, SmartSlidingWindowOrchestrator, YFinanceDataProvider,
-    YFinanceMarketDataProvider, classify_excluded_instrument, has_operating_company_name,
-    is_excluded_non_equity_instrument, is_low_volatility_non_equity_ohlcv)
+    KNOWN_BOND_FUND_TICKERS,
+    KNOWN_ETF_TICKERS,
+    KNOWN_MONEY_MARKET_FUND_TICKERS,
+    MIN_ATR_TO_CLOSE_RATIO,
+    AlpacaDataProvider,
+    BaseMarketDataProvider,
+    CompositeMarketDataProvider,
+    DataIngestionError,
+    DataIngestionPipeline,
+    ETFConstituentHolding,
+    MarketDataProvider,
+    ParquetMarketDataRepository,
+    SmartSlidingWindowOrchestrator,
+    YFinanceDataProvider,
+    YFinanceMarketDataProvider,
+    classify_excluded_instrument,
+    has_operating_company_name,
+    is_excluded_non_equity_instrument,
+    is_low_volatility_non_equity_ohlcv,
+)
 from src.quant_engine import PrimaryScreeningEngine, VectorizedFeatureEngine
 from src.schemas import IndexConfigSchema, IndexTier
 def _make_rut_index_config() -> IndexConfigSchema:
