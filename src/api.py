@@ -1,103 +1,58 @@
 from __future__ import annotations
 
-from datetime import datetime, time as dt_time, timedelta, timezone
+from datetime import datetime, timezone
 import logging
 import math
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional
-from uuid import UUID
+from typing import Any, Dict, List, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
-try:
-    from src.config import SecretRedactingFilter, SystemSettings, get_settings
-    from src.market_time import compute_next_eod_run_utc
-    from src.schemas import (
-        ActivePositionDTO,
-        AuditLedgerResponse,
-        AuditTradeDTO,
-        AuditTradeExitReasonLiteral,
-        AuthSessionStatusResponse,
-        EODExecutionStatus,
-        EpochMarkerSchema,
-        EquityCurvePointDTO,
-        EquityHistoryPointSchema,
-        ExitReason,
-        IndexSourceLiteral,
-        InternalTriggerEODResponse,
-        LoginRequest,
-        LoginResponse,
-        MultiTenantStateStoreSchema,
-        PortfolioEpochsStoreSchema,
-        PortfolioSummaryResponse,
-        SystemHealthTelemetry,
-        TripleBarrierPositionSchema,
-        VirtualPortfolioLedgerSchema,
-    )
-    from src.security import (
-        AuthenticationError,
-        AuthorizationError,
-        RateLimitExceededError,
-        SESSION_COOKIE_NAME,
-        SchedulerAuthError,
-        SecurityViolationError,
-        SingleOriginCookieSessionManager,
-        SlidingWindowLoginRateLimiter,
-        verify_internal_scheduler_token,
-    )
-    from src.storage import (
-        DEFAULT_ADMIN_PORTFOLIO_ID,
-        MalformedStateError,
-        StateCorruptionError,
-        StatelessGCSStateReader,
-        StorageError,
-    )
-except ImportError:
-    from config import SecretRedactingFilter, SystemSettings, get_settings  # type: ignore[no-redef]
-    from market_time import compute_next_eod_run_utc  # type: ignore[no-redef]
-    from schemas import (  # type: ignore[no-redef]
-        ActivePositionDTO,
-        AuditLedgerResponse,
-        AuditTradeDTO,
-        AuditTradeExitReasonLiteral,
-        AuthSessionStatusResponse,
-        EODExecutionStatus,
-        EpochMarkerSchema,
-        EquityCurvePointDTO,
-        EquityHistoryPointSchema,
-        ExitReason,
-        IndexSourceLiteral,
-        InternalTriggerEODResponse,
-        LoginRequest,
-        LoginResponse,
-        MultiTenantStateStoreSchema,
-        PortfolioEpochsStoreSchema,
-        PortfolioSummaryResponse,
-        SystemHealthTelemetry,
-        TripleBarrierPositionSchema,
-        VirtualPortfolioLedgerSchema,
-    )
-    from security import (  # type: ignore[no-redef]
-        AuthenticationError,
-        AuthorizationError,
-        RateLimitExceededError,
-        SESSION_COOKIE_NAME,
-        SchedulerAuthError,
-        SecurityViolationError,
-        SingleOriginCookieSessionManager,
-        SlidingWindowLoginRateLimiter,
-        verify_internal_scheduler_token,
-    )
-    from storage import (  # type: ignore[no-redef]
-        DEFAULT_ADMIN_PORTFOLIO_ID,
-        MalformedStateError,
-        StateCorruptionError,
-        StatelessGCSStateReader,
-        StorageError,
-    )
+from src.config import SecretRedactingFilter, SystemSettings, get_settings
+from src.market_time import compute_next_eod_run_utc
+from src.schemas import (
+    ActivePositionDTO,
+    AuditLedgerResponse,
+    AuditTradeDTO,
+    AuditTradeExitReasonLiteral,
+    AuthSessionStatusResponse,
+    EODExecutionStatus,
+    EpochMarkerSchema,
+    EquityCurvePointDTO,
+    EquityHistoryPointSchema,
+    ExitReason,
+    IndexSourceLiteral,
+    InternalTriggerEODResponse,
+    LoginRequest,
+    LoginResponse,
+    MultiTenantStateStoreSchema,
+    PortfolioEpochsStoreSchema,
+    PortfolioSummaryResponse,
+    SystemHealthTelemetry,
+    TripleBarrierPositionSchema,
+    VirtualPortfolioLedgerSchema,
+)
+from src.security import (
+    AuthenticationError,
+    AuthorizationError,
+    RateLimitExceededError,
+    SESSION_COOKIE_NAME,
+    SchedulerAuthError,
+    SecurityViolationError,
+    SingleOriginCookieSessionManager,
+    SlidingWindowLoginRateLimiter,
+    verify_internal_scheduler_token,
+)
+from src.storage import (
+    DEFAULT_ADMIN_PORTFOLIO_ID,
+    MalformedStateError,
+    StateCorruptionError,
+    StatelessGCSStateReader,
+    StorageError,
+)
 
 logger = logging.getLogger("SIRIX.UnifiedAPI")
 
