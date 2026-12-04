@@ -1447,7 +1447,7 @@ async def patch_user_preferences(
 app.include_router(v1_router)
 
 from pathlib import Path
-from fastapi import Request
+from fastapi import Request, Response
 from fastapi.responses import FileResponse, HTMLResponse
 
 @app.get("/api/health", status_code=200)
@@ -1457,9 +1457,9 @@ async def sirix_health_check() -> dict[str, str]:
 
 _STATIC_GUI_DIR = Path("/app/static_gui").resolve()
 
-@app.get("/", include_in_schema=False)
-@app.get("/{spa_path:path}", include_in_schema=False)
-async def serve_pwa_spa(request: Request, spa_path: str = "") -> FileResponse | HTMLResponse:
+@app.get("/", include_in_schema=False, response_model=None)
+@app.get("/{spa_path:path}", include_in_schema=False, response_model=None)
+async def serve_pwa_spa(request: Request, spa_path: str = "") -> Response:
     clean_rel = spa_path.lstrip("/")
     if clean_rel and _STATIC_GUI_DIR.is_dir():
         candidate = (_STATIC_GUI_DIR / clean_rel).resolve()
