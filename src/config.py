@@ -530,7 +530,13 @@ class SystemSettings(BaseSettings):
 
         for directory in (parquet_dir, data_dir, state_dir, cache_dir):
             directory.mkdir(parents=True, exist_ok=True)
-
+            
+    @property
+    def parquet_data_dir(self) -> Path:
+        root = getattr(self, "data_dir", None) or (self.base_dir / "data")
+        target = Path(root) / "ohlcv_parquet"
+        target.mkdir(parents=True, exist_ok=True)
+        return target
 
 class EngineSettings(SystemSettings):
     """
