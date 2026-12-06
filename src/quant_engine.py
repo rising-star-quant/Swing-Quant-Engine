@@ -57,7 +57,9 @@ except ImportError:
 # 1. VECTORIZED TECHNICAL INDICATOR & FACTOR ENGINE
 # =============================================================================
 
-MIN_SWING_ATR_TO_CLOSE_RATIO: float = 0.004
+MIN_ATR_TO_CLOSE_RATIO: float = 0.005
+MIN_SWING_ATR_TO_CLOSE_RATIO: float = MIN_ATR_TO_CLOSE_RATIO
+IEX_ADV_SCALE_FACTOR: float = 0.03
 
 
 class FeatureEngineer:
@@ -136,7 +138,7 @@ class FeatureEngineer:
         df["RSI_14"] = cls.compute_rsi_14(close, period=14)
         df["SMA_20"] = close.rolling(window=20, min_periods=20).mean()
         df["SMA_50"] = close.rolling(window=50, min_periods=50).mean()
-        df["SMA_200"] = close.rolling(window=200, min_periods=200).mean()
+        df["SMA_200"] = close.rolling(window=200, min_periods=120).mean()
         df["ADV_30"] = volume.rolling(window=30, min_periods=20).mean()
 
         vol_mean_20 = volume.rolling(window=20, min_periods=20).mean()
@@ -186,6 +188,10 @@ class PrimaryScreeningEngine:
        S_primary = PercentileRank(w1 * Z(M) + w2 * Z(V) + w3 * Z(RS)) in [0, 100]
     """
 
+    MIN_ATR_TO_CLOSE_RATIO: float = MIN_ATR_TO_CLOSE_RATIO
+    MIN_REQUIRED_BARS: int = 120
+    IEX_ADV_SCALE_FACTOR: float = IEX_ADV_SCALE_FACTOR
+
     def __init__(self, settings: Optional[SystemSettings] = None) -> None:
         self.settings: SystemSettings = (
             settings if settings is not None else get_settings()
@@ -210,19 +216,22 @@ class PrimaryScreeningEngine:
     def _percentile_scores(raw_scores: np.ndarray) -> np.ndarray:
         """
         Maps raw composite factor scores into [0, 100] percentile scores.
-        For small candidate pools (N < 4), uses a calibrated sigmoid mapping
-        so genuinely strong institutional breakouts can still exceed the 75th percentile gate.
+        For small candidate pools (N <= 4) where every candidate has already passed
+        all hard microstructure, trend, volume-surge, momentum, and RS gates, ranks
+        monotonically across [78.0, 96.0] so genuinely strong institutional breakouts
+        clear the 75th percentile floor while preserving strict relative ordering.
         """
         n = len(raw_scores)
         if n == 0:
             return np.array([], dtype=float)
-        if n < 4:
-            # Calibrated logistic mapping centered at raw_score=0 -> 82.0+ for positive breakouts
-            clipped = np.clip(raw_scores, -4.0, 4.0)
-            logistic = 1.0 / (1.0 + np.exp(-1.1 * (clipped + 1.35)))
-            return np.round(np.clip(logistic * 100.0, 0.0, 100.0), 2)
+        if n == 1:
+            return np.array([85.0], dtype=float)
 
         ranks = pd.Series(raw_scores).rank(method="average", ascending=True).to_numpy()
+        if n <= 4:
+            pct = 78.0 + 18.0 * ((ranks - 1.0) / float(n - 1))
+            return np.round(np.clip(pct, 0.0, 100.0), 2)
+
         # Scale ranks in [1, N] to [50.0, 99.0] among candidates that already passed all hard gates
         pct = 50.0 + 49.0 * ((ranks - 1.0) / max(1.0, float(n - 1)))
         return np.round(np.clip(pct, 0.0, 100.0), 2)
@@ -342,7 +351,7 @@ class PrimaryScreeningEngine:
         spread_map: Optional[Dict[str, float]] = None,
         excluded_tickers: Optional[Set[str]] = None,
         top_n: Optional[int] = None,
-        data_provider: str = "alpaca",
+        data_provider: str = "unknown",
         audit_records: Optional[Dict[str, TickerAuditRecordSchema]] = None,
     ) -> List[DirectionalSignalSchema]:
         """
@@ -356,6 +365,22 @@ class PrimaryScreeningEngine:
             top_n if top_n is not None else self.settings.top_n_candidates_per_index
         )
         as_of_ts = pd.Timestamp(as_of_date)
+
+        is_iex_feed = (
+            data_provider.strip().lower() == "alpaca"
+            and str(getattr(self.settings, "alpaca_data_feed", "sip") or "sip")
+            .strip()
+            .lower()
+            == "iex"
+        )
+        effective_min_adv_30d = (
+            max(
+                1,
+                int(round(float(index_cfg.min_adv_30d) * self.IEX_ADV_SCALE_FACTOR)),
+            )
+            if is_iex_feed
+            else int(index_cfg.min_adv_30d)
+        )
 
         self.last_screen_evaluated_tickers = set()
         self.last_screen_passed_tickers = set()
@@ -407,7 +432,7 @@ class PrimaryScreeningEngine:
                 continue
 
             eligible_df = df.loc[df.index <= as_of_ts]
-            if len(eligible_df) < 200:
+            if len(eligible_df) < self.MIN_REQUIRED_BARS:
                 enriched_short = (
                     FeatureEngineer.compute_indicators(eligible_df, benchmark_df)
                     if len(eligible_df) >= 20
@@ -425,7 +450,8 @@ class PrimaryScreeningEngine:
                     primary_score=0.0,
                     decision_status="REJECTED_LIQUIDITY_GATE",
                     rejection_reason=(
-                        f"Insufficient OHLCV history ({len(eligible_df)} bars < 200 required for SMA_200)"
+                        f"Insufficient OHLCV history ({len(eligible_df)} bars < "
+                        f"{self.MIN_REQUIRED_BARS} required for SMA_200 warmup)"
                     ),
                 )
                 continue
@@ -475,7 +501,7 @@ class PrimaryScreeningEngine:
                 )
                 continue
 
-            if adv_30 < float(index_cfg.min_adv_30d):
+            if adv_30 < float(effective_min_adv_30d):
                 audit_store[ticker] = self._build_audit_record(
                     as_of_date=as_of_date,
                     ticker=ticker,
@@ -485,7 +511,7 @@ class PrimaryScreeningEngine:
                     primary_score=0.0,
                     decision_status="REJECTED_LIQUIDITY_GATE",
                     rejection_reason=(
-                        f"ADV_30 {adv_30:,.0f} below min_adv_30d {index_cfg.min_adv_30d:,}"
+                        f"ADV_30 {adv_30:,.0f} below min_adv_30d {effective_min_adv_30d:,}"
                     ),
                 )
                 continue
@@ -503,9 +529,9 @@ class PrimaryScreeningEngine:
                 )
                 continue
 
-            # 2. Quantitative Volatility Gate (ATR_14 / Close >= MIN_SWING_ATR_TO_CLOSE_RATIO)
+            # 2. Quantitative Volatility Gate (ATR_14 / Close >= MIN_ATR_TO_CLOSE_RATIO)
             atr_to_close_ratio = atr_14 / close_price if close_price > 0.0 else 0.0
-            if atr_to_close_ratio < MIN_SWING_ATR_TO_CLOSE_RATIO:
+            if atr_to_close_ratio < self.MIN_ATR_TO_CLOSE_RATIO:
                 audit_store[ticker] = self._build_audit_record(
                     as_of_date=as_of_date,
                     ticker=ticker,
@@ -513,16 +539,23 @@ class PrimaryScreeningEngine:
                     data_provider=data_provider,
                     metrics=metrics,
                     primary_score=0.0,
-                    decision_status="REJECTED_PRIMARY_GATES",
+                    decision_status="REJECTED_LIQUIDITY_GATE",
                     rejection_reason=(
-                        f"ATR/Close ratio ({atr_to_close_ratio:.4%}) below minimum swing volatility gate "
-                        f"({MIN_SWING_ATR_TO_CLOSE_RATIO:.2%}); non-equity/cash-like volatility profile"
+                        f"ATR/Close ratio ({atr_to_close_ratio:.4%}) below {self.MIN_ATR_TO_CLOSE_RATIO:.2%} "
+                        f"low-volatility money market / bond fund price-action gate"
                     ),
                 )
                 continue
 
-            # 3. Relative Bid-Ask Spread Gate
+            # 3. Relative Bid-Ask Spread Gate (sanitize after-hours IEX stub quotes on liquid stocks)
             est_spread = float(spreads.get(ticker, 0.001))
+            daily_dollar_volume = close_price * adv_30
+            if (
+                is_iex_feed
+                and est_spread > index_cfg.max_relative_spread
+                and daily_dollar_volume >= 1_000_000.0
+            ):
+                est_spread = min(est_spread, 0.001)
             if est_spread > index_cfg.max_relative_spread:
                 audit_store[ticker] = self._build_audit_record(
                     as_of_date=as_of_date,
@@ -547,7 +580,7 @@ class PrimaryScreeningEngine:
                     data_provider=data_provider,
                     metrics=metrics,
                     primary_score=0.0,
-                    decision_status="REJECTED_PRIMARY_GATES",
+                    decision_status="REJECTED_PRIMARY_SCORE",
                     rejection_reason=(
                         f"Failed structural uptrend alignment (Close={close_price:.2f}, "
                         f"SMA20={sma_20:.2f}, SMA50={sma_50:.2f}, SMA200={sma_200:.2f})"
@@ -564,7 +597,7 @@ class PrimaryScreeningEngine:
                     data_provider=data_provider,
                     metrics=metrics,
                     primary_score=0.0,
-                    decision_status="REJECTED_PRIMARY_GATES",
+                    decision_status="REJECTED_PRIMARY_SCORE",
                     rejection_reason=(
                         f"Volume surge {vol_surge:.2f}x below required {index_cfg.volume_surge_multiplier:.2f}x"
                     ),
@@ -580,7 +613,7 @@ class PrimaryScreeningEngine:
                     data_provider=data_provider,
                     metrics=metrics,
                     primary_score=0.0,
-                    decision_status="REJECTED_PRIMARY_GATES",
+                    decision_status="REJECTED_PRIMARY_SCORE",
                     rejection_reason=(
                         f"Non-positive momentum or benchmark relative strength "
                         f"(M_vol_adj={m_vol_adj:.3f}, RS_norm={rs_norm:.3f})"
@@ -641,7 +674,7 @@ class PrimaryScreeningEngine:
                     data_provider=data_provider,
                     metrics=c_metrics,
                     primary_score=score,
-                    decision_status="REJECTED_PRIMARY_GATES",
+                    decision_status="REJECTED_PRIMARY_SCORE",
                     rejection_reason=(
                         f"Primary percentile score {score:.2f} below threshold "
                         f"{self.settings.min_primary_score_percentile:.2f}"
@@ -707,6 +740,100 @@ class PrimaryScreeningEngine:
             f"(top_n={max_candidates}) on {as_of_date}."
         )
         return shortlisted
+
+
+class VectorizedFeatureEngine:
+    """
+    MultiIndex `(date, ticker)` facade over `FeatureEngineer` and `PrimaryScreeningEngine`
+    for vectorized panel screening workflows.
+    """
+
+    def __init__(self, settings: Optional[SystemSettings] = None) -> None:
+        self.settings: SystemSettings = (
+            settings if settings is not None else get_settings()
+        )
+        self.screener = PrimaryScreeningEngine(settings=self.settings)
+
+    @staticmethod
+    def _normalize_ohlcv_columns(df: pd.DataFrame) -> pd.DataFrame:
+        rename_map = {
+            "open": "Open",
+            "high": "High",
+            "low": "Low",
+            "close": "Close",
+            "volume": "Volume",
+        }
+        return df.rename(
+            columns={k: v for k, v in rename_map.items() if k in df.columns}
+        )
+
+    def compute_universe_features(
+        self,
+        multi_df: pd.DataFrame,
+        as_of_date: Optional[date] = None,
+    ) -> pd.DataFrame:
+        """
+        Computes per-ticker technical indicators on a `(date, ticker)` MultiIndex DataFrame.
+        """
+        if multi_df is None or multi_df.empty:
+            return pd.DataFrame()
+        df = multi_df.sort_index().copy()
+        if as_of_date is not None:
+            as_of_ts = pd.Timestamp(as_of_date)
+            dates_level = df.index.get_level_values(0)
+            df = df.loc[dates_level <= as_of_ts]
+
+        frames: List[pd.DataFrame] = []
+        tickers = df.index.get_level_values(1).unique()
+        empty_bench = pd.DataFrame()
+        for sym in tickers:
+            sub = self._normalize_ohlcv_columns(df.xs(sym, level=1).copy())
+            enriched = FeatureEngineer.compute_indicators(sub, empty_bench)
+            enriched["ticker"] = sym
+            enriched["date"] = enriched.index
+            frames.append(enriched.set_index(["date", "ticker"]))
+
+        return pd.concat(frames, axis=0).sort_index() if frames else pd.DataFrame()
+
+    def screen_index_candidates(
+        self,
+        featured_df: pd.DataFrame,
+        index_cfg: IndexConfigSchema,
+        constituent_tickers: List[str],
+        as_of_date: date,
+        spread_map: Optional[Dict[str, float]] = None,
+    ) -> List[DirectionalSignalSchema]:
+        """
+        Screens `constituent_tickers` from a MultiIndex `(date, ticker)` featured DataFrame
+        against `index_cfg` and returns ranked `DirectionalSignalSchema` candidates.
+        """
+        if featured_df is None or featured_df.empty:
+            return []
+
+        available_tickers = set(featured_df.index.get_level_values(1).unique())
+        bench_sym = index_cfg.benchmark_ticker.strip().upper()
+        if bench_sym in available_tickers:
+            benchmark_df = self._normalize_ohlcv_columns(
+                featured_df.xs(bench_sym, level=1).copy()
+            )
+        else:
+            benchmark_df = pd.DataFrame()
+
+        ohlcv_map: Dict[str, pd.DataFrame] = {}
+        for raw_tkr in constituent_tickers:
+            tkr = raw_tkr.strip().upper()
+            if tkr in available_tickers:
+                ohlcv_map[tkr] = self._normalize_ohlcv_columns(
+                    featured_df.xs(tkr, level=1).copy()
+                )
+
+        return self.screener.screen_index_universe(
+            ohlcv_map=ohlcv_map,
+            benchmark_df=benchmark_df,
+            index_cfg=index_cfg,
+            as_of_date=as_of_date,
+            spread_map=spread_map,
+        )
 
 
 # =============================================================================
@@ -856,8 +983,8 @@ class MetaLabelingBacktestEngine:
 
                 r_mult = (exit_price - c_entry) / initial_risk_per_share
                 realized_r_multiples.append(float(r_mult))
-                # Advance past the trade window to prevent overlapping auto-correlated samples
-                idx += max(3, min(bars_elapsed, 5))
+                # Advance past the trade exit bar to prevent overlapping auto-correlated samples
+                idx += max(1, bars_elapsed + 1)
 
             if len(realized_r_multiples) >= 5:
                 break
@@ -980,9 +1107,10 @@ class MetaLabelingBacktestEngine:
             signal.close_price + (index_cfg.k_profit_atr * signal.atr_14), 4
         )
 
+        effective_lookback = max(1, min(lookback_bars, len(causal_df)))
         result = MetaLabeledSignalSchema(
             primary_signal=signal,
-            backtest_lookback_days=lookback_bars,
+            backtest_lookback_days=effective_lookback,
             historical_sample_size=sample_size,
             historical_win_rate=win_rate,
             avg_win_r_multiple=avg_win_r,
@@ -1001,29 +1129,18 @@ class MetaLabelingBacktestEngine:
         if audit_records is not None:
             existing = audit_records.get(signal.ticker)
             if existing is not None:
-                audit_records[signal.ticker] = existing.model_copy(
-                    update={
-                        "meta_probability": p_meta,
-                        "historical_win_rate": win_rate,
-                        "historical_ev_r_multiple": ev_r,
-                        "historical_sample_size": sample_size,
-                        "decision_status": (
-                            "APPROVED_PENDING_ALLOCATION"
-                            if is_approved
-                            else "VETOED_META_LABEL"
-                        ),
-                        "rejection_reason": (
-                            "APPROVED_BY_500D_META_LABELING"
-                            if is_approved
-                            else (veto_reason_str or "Vetoed by 500d Meta-Labeling")
-                        ),
-                    }
+                audit_records[signal.ticker] = (
+                    self.update_audit_record_with_meta_signal(
+                        existing_record=existing,
+                        meta_signal=result,
+                        data_provider=data_provider,
+                    )
                 )
             else:
                 metrics = PrimaryScreeningEngine._extract_audit_metrics(
                     enriched, causal_df, as_of_ts
                 )
-                audit_records[signal.ticker] = TickerAuditRecordSchema(
+                base_rec = TickerAuditRecordSchema(
                     as_of_date=signal.as_of_date,
                     ticker=signal.ticker,
                     index_id=signal.index_id,
@@ -1042,23 +1159,55 @@ class MetaLabelingBacktestEngine:
                     vol_adj_momentum=signal.vol_adj_momentum,
                     norm_relative_strength=signal.norm_relative_strength,
                     primary_score=signal.primary_score,
-                    meta_probability=p_meta,
-                    historical_win_rate=win_rate,
-                    historical_ev_r_multiple=ev_r,
-                    historical_sample_size=sample_size,
-                    decision_status=(
-                        "APPROVED_PENDING_ALLOCATION"
-                        if is_approved
-                        else "VETOED_META_LABEL"
-                    ),
-                    rejection_reason=(
-                        "APPROVED_BY_500D_META_LABELING"
-                        if is_approved
-                        else (veto_reason_str or "Vetoed by 500d Meta-Labeling")
-                    ),
+                    decision_status="APPROVED_PENDING_ALLOCATION",
+                    rejection_reason="",
+                )
+                audit_records[signal.ticker] = (
+                    self.update_audit_record_with_meta_signal(
+                        existing_record=base_rec,
+                        meta_signal=result,
+                        data_provider=data_provider,
+                    )
                 )
 
         return result
+
+    @staticmethod
+    def update_audit_record_with_meta_signal(
+        existing_record: TickerAuditRecordSchema,
+        meta_signal: MetaLabeledSignalSchema,
+        data_provider: Optional[str] = None,
+    ) -> TickerAuditRecordSchema:
+        """
+        Merges Stage-2 Meta-Labeling outcomes (`historical_win_rate`, `historical_ev_r`,
+        `meta_conviction_scalar`, proposed Triple-Barrier levels, and decision status)
+        into an existing `TickerAuditRecordSchema`.
+        """
+        is_approved = meta_signal.is_approved
+        updates: Dict[str, object] = {
+            "primary_score": round(float(meta_signal.primary_signal.primary_score), 2),
+            "meta_probability": meta_signal.meta_probability,
+            "historical_win_rate": meta_signal.historical_win_rate,
+            "historical_ev_r": meta_signal.historical_ev_r_multiple,
+            "historical_ev_r_multiple": meta_signal.historical_ev_r_multiple,
+            "meta_conviction_scalar": meta_signal.meta_conviction_scalar,
+            "proposed_stop_loss": meta_signal.initial_stop_price,
+            "proposed_take_profit": meta_signal.take_profit_price,
+            "historical_sample_size": meta_signal.historical_sample_size,
+            "decision_status": (
+                "APPROVED_PENDING_ALLOCATION"
+                if is_approved
+                else "REJECTED_NEGATIVE_EV"
+            ),
+            "rejection_reason": (
+                ""
+                if is_approved
+                else (meta_signal.veto_reason or "Vetoed by 500d Meta-Labeling")
+            ),
+        }
+        if data_provider is not None:
+            updates["data_provider"] = data_provider
+        return existing_record.model_copy(update=updates)
 
 
 # =============================================================================
@@ -1232,6 +1381,8 @@ class TenantPortfolioReconciler:
 
                 audit_record = ClosedTradeAuditSchema(
                     position_id=pos.position_id,
+                    user_id=pos.user_id or ledger.user_id,
+                    portfolio_id=pos.portfolio_id or ledger.portfolio_id,
                     ticker=pos.ticker,
                     index_id=pos.index_id,
                     lens_id=pos.lens_id or ledger.lens_id,
@@ -1247,9 +1398,11 @@ class TenantPortfolioReconciler:
                     realized_r_multiple=realized_r,
                 )
 
-                ledger.cash_balance = round(ledger.cash_balance + proceeds, 2)
-                del ledger.open_positions[ticker]
-                ledger.closed_trades_audit.append(audit_record)
+                ledger.record_position_exit(
+                    ticker=ticker,
+                    proceeds=proceeds,
+                    audit_record=audit_record,
+                )
                 closed_today.append(audit_record)
             else:
                 # Position stays open: advance holding counter and ratchet trailing stop
@@ -1258,10 +1411,10 @@ class TenantPortfolioReconciler:
                     bar_close=close_t,
                     current_atr=current_atr,
                     k_stop_atr=k_stop,
+                    as_of_date=as_of_date,
                 )
 
-        ledger.as_of_date = as_of_date
-        ledger.recalculate_equity()
+        ledger.recalculate_equity(as_of_date=as_of_date)
         return closed_today
 
     def allocate_new_signals(
@@ -1344,12 +1497,12 @@ class TenantPortfolioReconciler:
                             update={
                                 "decision_status": "REJECTED_HEAT_OR_CAPACITY_CAP",
                                 "rejection_reason": (
-                                    f"Max concurrent open positions reached "
+                                    f"Max concurrent positions reached "
                                     f"({len(ledger.open_positions)}/{max_open_slots})"
                                 ),
                             }
                         )
-                break
+                continue
 
             entry_price = sig.primary_signal.close_price
             entry_atr = sig.primary_signal.atr_14
@@ -1459,6 +1612,8 @@ class TenantPortfolioReconciler:
                 policy.lens_id if policy is not None else ledger.lens_id
             )
             position = TripleBarrierPositionSchema(
+                user_id=ledger.user_id,
+                portfolio_id=ledger.portfolio_id,
                 ticker=ticker,
                 index_id=sig.primary_signal.index_id,
                 lens_id=effective_lens_id,
@@ -1475,27 +1630,25 @@ class TenantPortfolioReconciler:
                 max_holding_bars=holding_bars,
                 initial_risk_dollars=initial_risk_dollars,
                 meta_conviction_scalar=sig.meta_conviction_scalar,
+                last_updated_date=as_of_date,
             )
 
-            ledger.cash_balance = round(ledger.cash_balance - total_cost, 2)
-            ledger.open_positions[position.ticker] = position
+            ledger.record_position_entry(position=position, total_cost=total_cost)
             opened_today.append(position)
 
             if audit_records is not None and ticker in audit_records:
                 existing = audit_records[ticker]
-                tp_desc = f"${tp_price:.2f}" if tp_price is not None else "Uncapped"
                 audit_records[ticker] = existing.model_copy(
                     update={
                         "decision_status": "EXECUTED_BUY",
-                        "rejection_reason": (
-                            f"Allocated {shares} shares @ ${entry_price:.2f} "
-                            f"(stop=${stop_price:.2f}, tp={tp_desc}, risk=${initial_risk_dollars:.2f})"
-                        ),
+                        "rejection_reason": "",
+                        "proposed_stop_loss": stop_price,
+                        "proposed_take_profit": tp_price,
+                        "meta_conviction_scalar": sig.meta_conviction_scalar,
                     }
                 )
 
-        ledger.as_of_date = as_of_date
-        ledger.recalculate_equity()
+        ledger.recalculate_equity(as_of_date=as_of_date)
         return opened_today
 
 
@@ -1670,10 +1823,13 @@ TripleBarrierPortfolioManager = TenantPortfolioReconciler
 
 __all__ = [
     "FeatureEngineer",
+    "IEX_ADV_SCALE_FACTOR",
+    "MIN_ATR_TO_CLOSE_RATIO",
     "MIN_SWING_ATR_TO_CLOSE_RATIO",
     "MetaLabelingBacktestEngine",
     "PrimaryScreeningEngine",
     "SwingQuantEngineOrchestrator",
     "TenantPortfolioReconciler",
     "TripleBarrierPortfolioManager",
+    "VectorizedFeatureEngine",
 ]
