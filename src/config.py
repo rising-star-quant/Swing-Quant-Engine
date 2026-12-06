@@ -11,9 +11,13 @@ import sys
 from typing import Any, Dict, List, Literal, Optional, Sequence
 from zoneinfo import ZoneInfo
 
-import pandas_market_calendars as mcal
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+try:
+    import pandas_market_calendars as mcal
+except ImportError:
+    mcal = None  # type: ignore[assignment]
 
 try:
     from src.schemas import (
@@ -258,6 +262,10 @@ class SystemSettings(BaseSettings):
         default=Path("data/ohlcv_parquet"),
         description="Directory storing per-ticker 500-day rolling OHLCV Parquet files",
     )
+    parquet_data_dir: Optional[Path] = Field(
+        default=None,
+        description="Optional alias for parquet_storage_dir used by ParquetMarketDataRepository",
+    )
     virtual_portfolio_path: Path = Field(
         default=Path("data/virtual_portfolio.json"),
         description="Path to the multi-tenant Triple-Barrier virtual portfolio state JSON",
@@ -303,6 +311,12 @@ class SystemSettings(BaseSettings):
         gt=0.0,
         le=0.05,
         description="Relative Close_{t-1} discrepancy threshold (>0.05% = 0.0005) triggering a full 500-day Parquet rebuild",
+    )
+    split_detection_tolerance: float = Field(
+        default=0.15,
+        gt=0.0,
+        le=0.50,
+        description="Relative t-1 close divergence tolerance triggering CorporateActionSplitDetectedError",
     )
     min_primary_score_percentile: float = Field(
         default=75.0,
@@ -442,6 +456,30 @@ class SystemSettings(BaseSettings):
                 "virtual_portfolio_path",
                 resolved_data / "virtual_portfolio.json",
             )
+
+        base = self.base_dir.resolve()
+        repo_root = Path(__file__).resolve().parent.parent
+        if self.parquet_data_dir is not None:
+            p_dir = Path(self.parquet_data_dir)
+            resolved_parquet = (
+                p_dir.resolve() if p_dir.is_absolute() else (base / p_dir).resolve()
+            )
+            object.__setattr__(self, "parquet_data_dir", resolved_parquet)
+            object.__setattr__(self, "parquet_storage_dir", resolved_parquet)
+        elif self.data_dir is not None:
+            resolved_parquet = (Path(self.data_dir).resolve() / "ohlcv_parquet").resolve()
+            object.__setattr__(self, "parquet_data_dir", resolved_parquet)
+            object.__setattr__(self, "parquet_storage_dir", resolved_parquet)
+        else:
+            p_storage = self.parquet_storage_dir
+            if base != repo_root:
+                try:
+                    rel = p_storage.relative_to(repo_root)
+                    p_storage = (base / rel).resolve()
+                except ValueError:
+                    p_storage = p_storage.resolve()
+            object.__setattr__(self, "parquet_data_dir", p_storage)
+            object.__setattr__(self, "parquet_storage_dir", p_storage)
         return self
 
     @property
@@ -521,7 +559,8 @@ class SystemSettings(BaseSettings):
                     return target
             return target
 
-        parquet_dir = _anchor(self.parquet_storage_dir)
+        parquet_target = self.parquet_data_dir or self.parquet_storage_dir
+        parquet_dir = _anchor(parquet_target)
         vp_path = _anchor(self.virtual_portfolio_path)
         cache_path = _anchor(self.active_universe_cache_path)
         data_dir = vp_path.parent
@@ -530,13 +569,6 @@ class SystemSettings(BaseSettings):
 
         for directory in (parquet_dir, data_dir, state_dir, cache_dir):
             directory.mkdir(parents=True, exist_ok=True)
-            
-    @property
-    def parquet_data_dir(self) -> Path:
-        root = getattr(self, "data_dir", None) or (self.base_dir / "data")
-        target = Path(root) / "ohlcv_parquet"
-        target.mkdir(parents=True, exist_ok=True)
-        return target
 
 class EngineSettings(SystemSettings):
     """
