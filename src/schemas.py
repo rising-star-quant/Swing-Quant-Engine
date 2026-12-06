@@ -1090,7 +1090,16 @@ class VirtualPortfolioLedgerSchema(BaseModel):
             self.cash_balance + self.open_positions_market_value, 2
         )
         return self.total_equity
-
+    def record_position_entry(
+        self,
+        position: TripleBarrierPositionSchema,
+        total_cost: float,
+    ) -> None:
+        """Atomically deducts entry cost from cash, adds the position, and updates total_equity."""
+        self.cash_balance = round(self.cash_balance - float(total_cost), 2)
+        self.open_positions[position.ticker] = position
+        self.recalculate_equity(as_of_date=position.entry_date)
+        
     @model_validator(mode="after")
     def validate_ledger_consistency(self) -> VirtualPortfolioLedgerSchema:
         for key_ticker, pos in self.open_positions.items():
