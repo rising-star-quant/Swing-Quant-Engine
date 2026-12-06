@@ -1612,8 +1612,6 @@ class TenantPortfolioReconciler:
                 policy.lens_id if policy is not None else ledger.lens_id
             )
             position = TripleBarrierPositionSchema(
-                user_id=ledger.user_id,
-                portfolio_id=ledger.portfolio_id,
                 ticker=ticker,
                 index_id=sig.primary_signal.index_id,
                 lens_id=effective_lens_id,
@@ -1630,7 +1628,6 @@ class TenantPortfolioReconciler:
                 max_holding_bars=holding_bars,
                 initial_risk_dollars=initial_risk_dollars,
                 meta_conviction_scalar=sig.meta_conviction_scalar,
-                last_updated_date=as_of_date,
             )
 
             ledger.record_position_entry(position=position, total_cost=total_cost)
