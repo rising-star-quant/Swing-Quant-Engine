@@ -580,7 +580,7 @@ class PrimaryScreeningEngine:
                     data_provider=data_provider,
                     metrics=metrics,
                     primary_score=0.0,
-                    decision_status="REJECTED_PRIMARY_SCORE",
+                    decision_status="REJECTED_PRIMARY_GATES",
                     rejection_reason=(
                         f"Failed structural uptrend alignment (Close={close_price:.2f}, "
                         f"SMA20={sma_20:.2f}, SMA50={sma_50:.2f}, SMA200={sma_200:.2f})"
@@ -597,7 +597,7 @@ class PrimaryScreeningEngine:
                     data_provider=data_provider,
                     metrics=metrics,
                     primary_score=0.0,
-                    decision_status="REJECTED_PRIMARY_SCORE",
+                    decision_status="REJECTED_PRIMARY_GATES",
                     rejection_reason=(
                         f"Volume surge {vol_surge:.2f}x below required {index_cfg.volume_surge_multiplier:.2f}x"
                     ),
@@ -613,7 +613,7 @@ class PrimaryScreeningEngine:
                     data_provider=data_provider,
                     metrics=metrics,
                     primary_score=0.0,
-                    decision_status="REJECTED_PRIMARY_SCORE",
+                    decision_status="REJECTED_PRIMARY_GATES",
                     rejection_reason=(
                         f"Non-positive momentum or benchmark relative strength "
                         f"(M_vol_adj={m_vol_adj:.3f}, RS_norm={rs_norm:.3f})"
