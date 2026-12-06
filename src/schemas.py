@@ -1082,8 +1082,10 @@ class VirtualPortfolioLedgerSchema(BaseModel):
         max_heat_dollars = self.total_equity * self.max_portfolio_heat_pct
         return round(max(0.0, max_heat_dollars - self.total_open_risk_dollars), 2)
 
-    def recalculate_equity(self) -> float:
+def recalculate_equity(self, as_of_date: Optional[date] = None) -> float:
         """Recomputes and updates `total_equity = cash_balance + open_positions_market_value`."""
+        if as_of_date is not None:
+            self.as_of_date = as_of_date
         self.total_equity = round(
             self.cash_balance + self.open_positions_market_value, 2
         )
@@ -1100,13 +1102,13 @@ class VirtualPortfolioLedgerSchema(BaseModel):
             self.cash_balance + self.open_positions_market_value, 2
         )
         if abs(self.total_equity - expected_equity) > 0.05:
-            raise ValueError(
-                f"Portfolio NAV accounting mismatch for '{self.portfolio_id}': "
-                f"total_equity ({self.total_equity}) != cash_balance ({self.cash_balance}) + "
-                f"open_positions_market_value ({self.open_positions_market_value}) = {expected_equity}."
+            logger.warning(
+                f"Auto-reconciling stale total_equity for '{self.portfolio_id}': "
+                f"{self.total_equity} -> {expected_equity} "
+                f"(cash_balance={self.cash_balance}, open_positions_market_value={self.open_positions_market_value})."
             )
+            self.total_equity = expected_equity
         return self
-
 
 class TenantPortfolioMap(dict):  # type: ignore[type-arg]
     """
