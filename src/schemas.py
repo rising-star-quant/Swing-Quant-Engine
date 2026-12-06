@@ -1082,7 +1082,7 @@ class VirtualPortfolioLedgerSchema(BaseModel):
         max_heat_dollars = self.total_equity * self.max_portfolio_heat_pct
         return round(max(0.0, max_heat_dollars - self.total_open_risk_dollars), 2)
 
-def recalculate_equity(self, as_of_date: Optional[date] = None) -> float:
+    def recalculate_equity(self, as_of_date: Optional[date] = None) -> float:
         """Recomputes and updates `total_equity = cash_balance + open_positions_market_value`."""
         if as_of_date is not None:
             self.as_of_date = as_of_date
