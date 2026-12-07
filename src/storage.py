@@ -947,16 +947,11 @@ class StatelessGCSStateReader:
             return None
         return self._gcs_client
 
-    def invalidate_cache(self, object_name: Optional[str] = None) -> None:
-        """
-        Immediately clears cached state objects (all objects when `object_name` is None).
-        Invoked by `POST /api/internal/trigger-eod` upon EOD completion.
-        """
-        with self._lock:
-            if object_name is None:
-                self._cache.clear()
-            else:
-                self._cache.pop(object_name, None)
+    def invalidate_cache(self, *args: Any, **kwargs: Any) -> None:
+        """Clear any in-memory cached state entries."""
+        if hasattr(self, "_cache") and isinstance(self._cache, dict):
+            self._cache.clear()
+        return None
 
     def _read_gcs_bytes(self, object_name: str) -> Optional[bytes]:
         client = self._get_gcs_client()
