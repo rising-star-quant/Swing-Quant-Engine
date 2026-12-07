@@ -608,13 +608,13 @@ def test_composite_provider_routes_primary_and_fails_over_cleanly(
     comp_empty = CompositeMarketDataProvider(primary=primary_empty, fallback=fallback_empty)
 
     di_logger = logging.getLogger("SwingQuantEngine.DataIngestion")
-        prev_propagate = di_logger.propagate
-        di_logger.propagate = True
-        try:
-            with caplog.at_level(logging.ERROR, logger="SwingQuantEngine.DataIngestion"):
-                out_err = comp_err.fetch_ohlcv_batch(["AAPL"], d0, d0)
-        finally:
-            di_logger.propagate = prev_propagate
+    prev_propagate = di_logger.propagate
+    di_logger.propagate = True
+    try:
+        with caplog.at_level(logging.ERROR, logger="SwingQuantEngine.DataIngestion"):
+            out_err = comp_err.fetch_ohlcv_batch(["AAPL"], d0, d0)
+    finally:
+        di_logger.propagate = prev_propagate
 
     assert comp_empty.active_provider_name == "yfinance"
     assert out_empty.loc[(pd.Timestamp(d0), "AAPL"), "close"] == pytest.approx(224.5)
