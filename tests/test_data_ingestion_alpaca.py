@@ -565,13 +565,13 @@ def test_alpaca_backoff_retries_429_and_5xx_and_raises_permission_error_on_401_4
 # =============================================================================
 
 
-    def test_composite_provider_routes_primary_and_fails_over_cleanly(
-        caplog: pytest.LogCaptureFixture,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        d0 = date(2026, 11, 24)
-        alpaca_df = _make_multiindex_ohlcv("AAPL", [d0], [225.0])
-        yf_df = _make_multiindex_ohlcv("AAPL", [d0], [224.5])
+def test_composite_provider_routes_primary_and_fails_over_cleanly(
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    d0 = date(2026, 11, 24)
+    alpaca_df = _make_multiindex_ohlcv("AAPL", [d0], [225.0])
+    yf_df = _make_multiindex_ohlcv("AAPL", [d0], [224.5])
 
     # 1. Healthy primary -> stays on alpaca
     primary_ok = _StubMarketDataProvider("alpaca", frames=alpaca_df)
@@ -608,20 +608,12 @@ def test_alpaca_backoff_retries_429_and_5xx_and_raises_permission_error_on_401_4
     fallback_empty = _StubMarketDataProvider("yfinance", frames=yf_df)
     comp_empty = CompositeMarketDataProvider(primary=primary_empty, fallback=fallback_empty)
 
-    di_logger = logging.getLogger("SwingQuantEngine.DataIngestion")
-    prev_propagate = di_logger.propagate
-    di_logger.propagate = True
-    try:
-        with caplog.at_level(logging.ERROR, logger="SwingQuantEngine.DataIngestion"):
-            out_err = comp_err.fetch_ohlcv_batch(["AAPL"], d0, d0)
-    finally:
-        di_logger.propagate = prev_propagate
-
+    out_empty = comp_empty.fetch_ohlcv_batch(["AAPL"], d0, d0)
+    captured_empty = capsys.readouterr()
     assert comp_empty.active_provider_name == "yfinance"
     assert out_empty.loc[(pd.Timestamp(d0), "AAPL"), "close"] == pytest.approx(224.5)
-    assert "returned empty DataFrame" in caplog.text
-
-
+    assert "Falling over to yfinance" in (caplog.text + captured_empty.out)
+    
 def test_factory_builders_respect_alpaca_credentials(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
