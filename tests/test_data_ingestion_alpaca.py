@@ -569,10 +569,9 @@ def test_alpaca_backoff_retries_429_and_5xx_and_raises_permission_error_on_401_4
         caplog: pytest.LogCaptureFixture,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-    
-    d0 = date(2026, 11, 24)
-    alpaca_df = _make_multiindex_ohlcv("AAPL", [d0], [225.0])
-    yf_df = _make_multiindex_ohlcv("AAPL", [d0], [224.5])
+        d0 = date(2026, 11, 24)
+        alpaca_df = _make_multiindex_ohlcv("AAPL", [d0], [225.0])
+        yf_df = _make_multiindex_ohlcv("AAPL", [d0], [224.5])
 
     # 1. Healthy primary -> stays on alpaca
     primary_ok = _StubMarketDataProvider("alpaca", frames=alpaca_df)
