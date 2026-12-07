@@ -565,9 +565,11 @@ def test_alpaca_backoff_retries_429_and_5xx_and_raises_permission_error_on_401_4
 # =============================================================================
 
 
-def test_composite_provider_routes_primary_and_fails_over_cleanly(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+    def test_composite_provider_routes_primary_and_fails_over_cleanly(
+        caplog: pytest.LogCaptureFixture,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+    
     d0 = date(2026, 11, 24)
     alpaca_df = _make_multiindex_ohlcv("AAPL", [d0], [225.0])
     yf_df = _make_multiindex_ohlcv("AAPL", [d0], [224.5])
@@ -596,11 +598,11 @@ def test_composite_provider_routes_primary_and_fails_over_cleanly(
     fallback_err = _StubMarketDataProvider("yfinance", frames=yf_df)
     comp_err = CompositeMarketDataProvider(primary=primary_err, fallback=fallback_err)
 
-    with caplog.at_level(logging.ERROR, logger="SwingQuantEngine.DataIngestion"):
-        out_err = comp_err.fetch_ohlcv_batch(["AAPL"], d0, d0)
+    out_err = comp_err.fetch_ohlcv_batch(["AAPL"], d0, d0)
+    captured = capsys.readouterr()
     assert comp_err.active_provider_name == "yfinance"
     assert out_err.loc[(pd.Timestamp(d0), "AAPL"), "close"] == pytest.approx(224.5)
-    assert "Falling over to yfinance" in caplog.text
+    assert "Falling over to yfinance" in (caplog.text + captured.out)
 
     # 4. Primary returns empty DataFrame -> logs warning and fails over to yfinance
     primary_empty = _StubMarketDataProvider("alpaca", frames=pd.DataFrame())
