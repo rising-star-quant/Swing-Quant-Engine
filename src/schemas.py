@@ -886,7 +886,8 @@ class TripleBarrierPositionSchema(BaseModel):
         self,
         bar_close: float,
         current_atr: float,
-        k_stop_atr: float = 2.0,
+        k_stop_atr: float,
+        as_of_date: Optional[date] = None,
     ) -> float:
         """
         Updates `current_price`, `highest_close_since_entry`, and ratchets `trailing_stop_price`
