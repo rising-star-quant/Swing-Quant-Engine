@@ -24,9 +24,9 @@ def execute_portfolio_epoch_reset(
     if confirm_reset != "RESET":
         raise ValueError("Confirmation token must be exact string 'RESET'.")
 
-    active_settings = settings or EngineSettings()
-    now_utc = datetime.now(timezone.utc)
-    reset_timestamp_utc = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+   active_settings = settings or EngineSettings()
+   now_utc = datetime.now(timezone.utc)
+   reset_timestamp_utc = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
    as_of_date = resolve_t0_date(target_date=target_date, reference_dt=now_utc).isoformat()
 
     state_file = getattr(active_settings, "state_file_path", None) or getattr(
