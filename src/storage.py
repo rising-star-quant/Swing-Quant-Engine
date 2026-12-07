@@ -1331,4 +1331,6 @@ class GCSStateStorageManager:
         return []
 
     def invalidate_cache(self):
-        pass
+        if hasattr(self, "_cache") and isinstance(self._cache, dict):
+            self._cache.clear()
+        return None
