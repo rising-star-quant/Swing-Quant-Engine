@@ -173,7 +173,7 @@ class JWTManager:
             )
 
         payload = JWTTokenPayload(
-            sub=user.user_id,
+            sub=str(user.user_id),
             role=user.role,
             exp=exp,
             iat=iat,
@@ -188,7 +188,7 @@ class JWTManager:
 
         return jwt.encode(
             claims,
-            self.settings.jwt_secret_key,
+            self.settings.jwt_secret_key.get_secret_value(),
             algorithm=self.settings.jwt_algorithm,
         )
 

@@ -1,0 +1,14 @@
+{
+  "ui": {
+    "language": "he",
+    "theme": "obsidian-dark"
+  },
+  "guardrails": {
+    "max_portfolio_heat_pct": 6.0,
+    "risk_per_trade_pct": 1.0,
+    "time_barrier_days": 14,
+    "earnings_blackout_days": 5,
+    "zero_override_enforced": true,
+    "kill_switch_active": false
+  }
+}

@@ -468,7 +468,7 @@ class MetaLabeledSignalSchema(BaseModel):
     )
     backtest_lookback_days: int = Field(
         default=500,
-        ge=250,
+        ge=120,
         le=2000,
         description="Rolling trading-day lookback window used for walk-forward evaluation (500 days default)",
     )
@@ -1553,3 +1553,105 @@ class UserPreferencesDocumentDTO(BaseModel):
     updated_at_utc: datetime
     notifications: UserNotificationPreferencesDTO
     guardrails: SystemGuardrailsReadOnlyDTO
+
+
+# ==============================================================================
+# API / Telemetry DTO Schemas (for src/api.py & PWA Dashboard)
+# ==============================================================================
+
+AuditTradeExitReasonLiteral = ExitReason
+IndexSourceLiteral = Literal["SP_500", "SP_400", "RUT_2000"]
+
+class EODExecutionStatus(str, Enum):
+    SUCCESS = "SUCCESS"
+    PARTIAL = "PARTIAL"
+    FAILED = "FAILED"
+    SKIPPED = "SKIPPED"
+    DRY_RUN = "DRY_RUN"
+
+class EquityHistoryPointSchema(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    as_of_date: str
+    total_equity: float
+    cash_balance: float = 0.0
+    open_positions_value: float = 0.0
+    daily_return_pct: float = 0.0
+    drawdown_pct: float = 0.0
+
+class AuditTradeDTO(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    trade_id: str
+    position_id: str
+    ticker: str
+    index_id: str = ""
+    lens_id: Optional[str] = None
+    entry_date: str
+    exit_date: str
+    entry_price: float
+    exit_price: float
+    shares: int
+    bars_held: int
+    exit_reason: str
+    realized_pnl_dollars: float
+    realized_pnl_pct: float
+    realized_r_multiple: float = 0.0
+
+class AuditLedgerResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    lens_id: Optional[str] = None
+    total_trades: int = 0
+    trades: List[AuditTradeDTO] = Field(default_factory=list)
+
+class PortfolioSummaryResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    lens_id: Optional[str] = None
+    total_equity: float = 100000.0
+    cash_balance: float = 100000.0
+    open_positions_value: float = 0.0
+    realized_pnl_dollars: float = 0.0
+    unrealized_pnl_dollars: float = 0.0
+    active_positions: List[ActivePositionDTO] = Field(default_factory=list)
+    equity_curve: List[EquityCurvePointDTO] = Field(default_factory=list)
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    username: Optional[str] = None
+    password: str
+
+class LoginResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    authenticated: bool = True
+    role: str = "ADMIN"
+    message: str = "Authenticated"
+
+class AuthSessionStatusResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    authenticated: bool
+    role: Optional[str] = None
+    expires_at_utc: Optional[str] = None
+
+class InternalTriggerEODResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    status: str
+    as_of_date: str
+    message: str = ""
+    details: Dict[str, Any] = Field(default_factory=dict)
+
+class SystemHealthTelemetry(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    status: str = "HEALTHY"
+    timestamp_utc: str = ""
+    last_eod_date: Optional[str] = None
+    last_eod_status: Optional[str] = None
+    details: Dict[str, Any] = Field(default_factory=dict)
+
+class EpochMarkerSchema(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    epoch_id: str
+    label: str
+    created_at_utc: str
+    initial_capital: float = 100000.0
+
+class PortfolioEpochsStoreSchema(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    epochs: List[EpochMarkerSchema] = Field(default_factory=list)

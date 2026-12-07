@@ -1295,3 +1295,45 @@ BasePortfolioRepository = PortfolioStateRepository
 JsonFilePortfolioRepository = JsonPortfolioStateRepository
 AtomicStateRepository = JsonPortfolioStateRepository
 
+
+
+GCSStateStorageManager = AtomicStateRepository
+
+
+class GCSStateStorageManager:
+    def __init__(self, settings=None, local_data_dir=None, **kwargs):
+        from pathlib import Path
+        self.settings = settings
+        self.local_data_dir = Path(local_data_dir) if local_data_dir else Path("data")
+        self.local_data_dir.mkdir(parents=True, exist_ok=True)
+
+    def _read_json_model(self, filename, model_cls=None):
+        import json
+        p = self.local_data_dir / filename
+        if not p.exists():
+            return None, None
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        return (model_cls.model_validate(raw) if model_cls else raw), None
+
+    def read_virtual_portfolio(self):
+        from src.schemas import MultiTenantStateStoreSchema
+        return self._read_json_model("virtual_portfolio.json", MultiTenantStateStoreSchema)
+
+    def read_portfolio_epochs(self):
+        return self._read_json_model("portfolio_epochs.json")
+
+    def read_equity_history(self):
+        return self._read_json_model("equity_history.json")
+
+    def write_json_atomically(self, relative_path, payload, **kwargs):
+        import json
+        p = self.local_data_dir / relative_path
+        p.parent.mkdir(parents=True, exist_ok=True)
+        data = payload.model_dump(mode="json") if hasattr(payload, "model_dump") else payload
+        p.write_text(json.dumps(data, indent=2, default=str), encoding="utf-8")
+
+    def backup_objects_in_gcs(self, *args, **kwargs):
+        return []
+
+    def invalidate_cache(self):
+        pass
