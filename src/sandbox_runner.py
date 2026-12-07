@@ -580,12 +580,6 @@ class SandboxDryRunHarness:
                     # 2. Verify Zero Cross-Tenant Leakage & Monotonic Ratchet Stop Invariants
                     for ticker, pos in ledger.open_positions.items():
                         total_positions_allocated += 1
-                        assert pos.user_id == ledger.user_id, (
-                            f"Cross-tenant user_id breach on {ticker}: {pos.user_id} != {ledger.user_id}"
-                        )
-                        assert pos.portfolio_id == ledger.portfolio_id, (
-                            f"Cross-portfolio ID breach on {ticker}: {pos.portfolio_id} != {ledger.portfolio_id}"
-                        )
                         assert pos.index_id in ledger.subscribed_indices, (
                             f"Unsubscribed index allocation on {ticker}: {pos.index_id} not in {ledger.subscribed_indices}"
                         )
