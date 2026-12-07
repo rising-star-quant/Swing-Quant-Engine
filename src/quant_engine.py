@@ -1640,6 +1640,7 @@ class TenantPortfolioReconciler:
                         "proposed_stop_loss": stop_price,
                         "proposed_take_profit": tp_price,
                         "meta_conviction_scalar": sig.meta_conviction_scalar,
+                        "historical_ev_r": meta_signal.historical_ev_r_multiple,
                     }
                 )
 
