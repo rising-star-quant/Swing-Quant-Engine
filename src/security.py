@@ -203,7 +203,7 @@ class JWTManager:
         try:
             decoded: Dict[str, Any] = jwt.decode(
                 token,
-                self.settings.jwt_secret_key,
+                self.settings.jwt_secret_key.get_secret_value(),
                 algorithms=[self.settings.jwt_algorithm],
                 options={"require": ["sub", "role", "exp", "iat"]},
             )
