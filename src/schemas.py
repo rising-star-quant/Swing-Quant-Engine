@@ -1099,7 +1099,18 @@ class VirtualPortfolioLedgerSchema(BaseModel):
         self.open_positions[position.ticker] = position
         self.cash_balance = round(self.cash_balance - float(total_cost), 2)
         self.recalculate_equity(as_of_date=position.entry_date)
-
+    def record_position_exit(
+        self,
+        ticker: str,
+        proceeds: float,
+        audit_record: ClosedTradeAuditSchema,
+    ) -> None:
+        """Atomically closes an open position, credits proceeds to cash, records audit, and updates NAV."""
+        self.open_positions.pop(ticker, None)
+        self.cash_balance = round(self.cash_balance + float(proceeds), 2)
+        self.closed_trades_audit.append(audit_record)
+        self.recalculate_equity(as_of_date=audit_record.exit_date)
+        
     @model_validator(mode="after")
     def validate_ledger_consistency(self) -> VirtualPortfolioLedgerSchema:
         import logging
