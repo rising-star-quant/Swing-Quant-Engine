@@ -674,7 +674,7 @@ class PrimaryScreeningEngine:
                     data_provider=data_provider,
                     metrics=c_metrics,
                     primary_score=score,
-                    decision_status="REJECTED_PRIMARY_SCORE",
+                    decision_status="REJECTED_PRIMARY_GATES",
                     rejection_reason=(
                         f"Primary percentile score {score:.2f} below threshold "
                         f"{self.settings.min_primary_score_percentile:.2f}"
@@ -1381,8 +1381,6 @@ class TenantPortfolioReconciler:
 
                 audit_record = ClosedTradeAuditSchema(
                     position_id=pos.position_id,
-                    user_id=pos.user_id or ledger.user_id,
-                    portfolio_id=pos.portfolio_id or ledger.portfolio_id,
                     ticker=pos.ticker,
                     index_id=pos.index_id,
                     lens_id=pos.lens_id or ledger.lens_id,
