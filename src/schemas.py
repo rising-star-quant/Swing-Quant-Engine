@@ -1096,12 +1096,14 @@ class VirtualPortfolioLedgerSchema(BaseModel):
         total_cost: float,
     ) -> None:
         """Atomically deducts entry cost from cash, adds the position, and updates total_equity."""
-        self.cash_balance = round(self.cash_balance - float(total_cost), 2)
         self.open_positions[position.ticker] = position
+        self.cash_balance = round(self.cash_balance - float(total_cost), 2)
         self.recalculate_equity(as_of_date=position.entry_date)
-        
+
     @model_validator(mode="after")
     def validate_ledger_consistency(self) -> VirtualPortfolioLedgerSchema:
+        import logging
+
         for key_ticker, pos in self.open_positions.items():
             if key_ticker != pos.ticker:
                 raise ValueError(
@@ -1111,14 +1113,13 @@ class VirtualPortfolioLedgerSchema(BaseModel):
             self.cash_balance + self.open_positions_market_value, 2
         )
         if abs(self.total_equity - expected_equity) > 0.05:
-            logger.warning(
+            logging.getLogger("SwingQuantEngine.Schemas").warning(
                 f"Auto-reconciling stale total_equity for '{self.portfolio_id}': "
                 f"{self.total_equity} -> {expected_equity} "
                 f"(cash_balance={self.cash_balance}, open_positions_market_value={self.open_positions_market_value})."
             )
             self.total_equity = expected_equity
         return self
-
 class TenantPortfolioMap(dict):  # type: ignore[type-arg]
     """
     Dictionary subclass for `MultiTenantStateStoreSchema.tenant_portfolios` that
