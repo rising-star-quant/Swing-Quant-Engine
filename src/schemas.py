@@ -590,7 +590,14 @@ class TickerAuditRecordSchema(BaseModel):
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
+    
+    class TripleBarrierPositionSchema(BaseModel):
+    model_config = ConfigDict(...)
 
+    last_updated_date: Optional[date] = Field(
+        default=None,
+        description="Optional last EOD mark-to-market update date (backward-compatible with persisted state)",
+    )
     as_of_date: date = Field(
         ...,
         description="Target EOD trading date (T_0) evaluated",
@@ -919,7 +926,7 @@ class TripleBarrierPositionSchema(BaseModel):
         new_highest_close = max(self.highest_close_since_entry, bar_close)
         candidate_stop = round(new_highest_close - (k_stop_atr * current_atr), 4)
         ratcheted_stop = round(max(self.trailing_stop_price, candidate_stop), 4)
-
+    
         self.current_price = round(bar_close, 4)
         self.highest_close_since_entry = round(new_highest_close, 4)
         self.trailing_stop_price = ratcheted_stop
