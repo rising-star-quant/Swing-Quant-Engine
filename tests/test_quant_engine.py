@@ -491,7 +491,7 @@ def test_argon2_password_and_jwt_rbac_isolation() -> None:
     # RLS claims match tenant subject and role
     rls_claims = TenantSecurityGuard.generate_supabase_rls_claims(payload)
     assert rls_claims["request.jwt.claim.sub"] == str(tenant_a_user.user_id)
-    assert rls_claims["request.jwt.claim.role"] == "TRADER"
+    assert rls_claims["request.jwt.claim.role"] == "SUBSCRIBER"
 
     # Inactive user cannot mint tokens
     inactive_user = UserIdentitySchema(
