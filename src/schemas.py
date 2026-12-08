@@ -592,7 +592,7 @@ class TickerAuditRecordSchema(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
     
 class TripleBarrierPositionSchema(BaseModel):
-    model_config = ConfigDict(...)
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     last_updated_date: Optional[date] = Field(
         default=None,
