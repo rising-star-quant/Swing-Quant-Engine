@@ -212,7 +212,10 @@ class JWTManager:
             raise AuthenticationError("JWT access token has expired.") from exc
         except (jwt.InvalidTokenError, ValidationError, ValueError) as exc:
             raise AuthenticationError(f"Invalid JWT access token: {exc}") from exc
-
+            
+        if "sub" in decoded and isinstance(decoded["sub"], str):
+            decoded["sub"] = UUID(decoded["sub"])
+        return JWTTokenPayload(**decoded)
 
 # =============================================================================
 # 4. MULTI-TENANT RBAC & TENANT ISOLATION GUARD
