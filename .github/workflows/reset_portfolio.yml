@@ -103,9 +103,9 @@ jobs:
         run: |
           python scripts/reset_portfolio.py \
             --epoch-alias "${EPOCH_ALIAS}" \
-            --confirm-reset "${CONFIRM_RESET}" \
-            --triggered-by "GITHUB_ACTIONS_MANUAL"
-
+            --confirm "${CONFIRM_RESET}" \
+            --execute
+            
       - name: Commit Synchronized Epoch & State Artifacts to Git ([skip ci])
         if: ${{ success() }}
         run: |
