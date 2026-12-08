@@ -704,7 +704,10 @@ class TickerAuditRecordSchema(BaseModel):
         min_length=1,
         description="Human-readable explanation of gate outcome or rejection/veto reason",
     )
-
+    @computed_field
+    @property
+    def historical_ev_r(self) -> Optional[float]:
+        return self.historical_ev_r_multiple
 
 # =============================================================================
 # 4. TRIPLE-BARRIER VIRTUAL PORTFOLIO & STATE PERSISTENCE SCHEMAS
