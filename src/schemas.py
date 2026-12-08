@@ -591,13 +591,15 @@ class TickerAuditRecordSchema(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
     
-class TripleBarrierPositionSchema(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+class TickerAuditRecordSchema(BaseModel):
+    """
+    Per-ticker granular screening, Meta-Labeling, and portfolio allocation
+    audit record persisted to `data/state/latest_screening_audit.csv` (or
+    `data/state/dry_run_screening_audit.csv` during dry runs).
+    """
 
-    last_updated_date: Optional[date] = Field(
-        default=None,
-        description="Optional last EOD mark-to-market update date (backward-compatible with persisted state)",
-    )
+    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
+
     as_of_date: date = Field(
         ...,
         description="Target EOD trading date (T_0) evaluated",
