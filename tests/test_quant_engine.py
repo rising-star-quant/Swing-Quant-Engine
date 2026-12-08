@@ -493,10 +493,9 @@ def test_argon2_password_and_jwt_rbac_isolation() -> None:
     assert rls_claims["request.jwt.claim.sub"] == str(tenant_a_user.user_id)
     assert rls_claims["request.jwt.claim.role"] == "SUBSCRIBER"
 
-    # Inactive user cannot mint tokens
+# Inactive user cannot mint tokens
     inactive_user = UserIdentitySchema(
         user_id=uuid4(),
-        username="inactive_trader",
         email="inactive@quant.io",
         password_hash=password_hash,
         role=UserRole.SUBSCRIBER,
