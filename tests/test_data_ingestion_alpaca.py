@@ -604,8 +604,7 @@ def test_composite_provider_routes_primary_and_fails_over_cleanly(
             out_err = comp_err.fetch_ohlcv_batch(["AAPL"], d0, d0)
         assert comp_err.active_provider_name == "yfinance"
         assert out_err.loc[(pd.Timestamp(d0), "AAPL"), "close"] == pytest.approx(224.5)
-        assert "failing over to fallback provider (yfinance)" in caplog.text.lower()
-
+        assert "Falling over to yfinance" in caplog.text
         caplog.clear()
 
         # 4. Primary returns empty DataFrame -> logs warning and fails over to yfinance
