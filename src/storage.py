@@ -759,7 +759,6 @@ AUDIT_CSV_FIELDNAMES: tuple[str, ...] = (
     "rejection_reason",
 )
 
-
 def save_screening_audit_csv(
     records: Sequence[TickerAuditRecordSchema],
     output_path: Path,
