@@ -616,7 +616,7 @@ def test_composite_provider_routes_primary_and_fails_over_cleanly(
             out_empty = comp_empty.fetch_ohlcv_batch(["AAPL"], d0, d0)
         assert comp_empty.active_provider_name == "yfinance"
         assert out_empty.loc[(pd.Timestamp(d0), "AAPL"), "close"] == pytest.approx(224.5)
-        assert "Failing over to fallback provider (yfinance)" in caplog.text.lower()
+        assert "failing over to fallback provider (yfinance)" in caplog.text.lower()
     finally:
         di_logger.removeHandler(caplog.handler)
     
