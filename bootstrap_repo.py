@@ -21,6 +21,13 @@ import os
 from pathlib import Path
 import sys
 from typing import Dict
+from datetime import date
+from typing import Optional
+
+  last_updated_date: Optional[date] = Field(
+        default=None,
+        description="Optional last EOD mark-to-market update date (backward-compatible with persisted state)",
+  )
 
 
 def build_repository_manifest() -> Dict[str, str]:
@@ -603,6 +610,10 @@ class TripleBarrierPositionSchema(BaseModel):
     portfolio_id: UUID = Field(..., description="Mandatory portfolio foreign key")
     ticker: str
     index_id: str
+    last_updated_date: Optional[date] = Field(
+        default=None,
+        description="Optional last EOD mark-to-market update date (backward-compatible with persisted state)",
+    )
 
     entry_date: date
     entry_price: float = Field(..., gt=0.0)
