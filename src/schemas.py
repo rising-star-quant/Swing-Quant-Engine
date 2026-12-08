@@ -709,7 +709,19 @@ class TickerAuditRecordSchema(BaseModel):
     @property
     def historical_ev_r(self) -> Optional[float]:
         return self.historical_ev_r_multiple
-
+    
+    meta_conviction_scalar: Optional[float] = Field(
+        default=None,
+        description="Meta-Labeling position sizing conviction scalar",
+    )
+    proposed_stop_loss: Optional[float] = Field(
+        default=None,
+        description="Proposed Triple-Barrier stop-loss price",
+    )
+    proposed_take_profit: Optional[float] = Field(
+        default=None,
+        description="Proposed Triple-Barrier take-profit price",
+    )
 # =============================================================================
 # 4. TRIPLE-BARRIER VIRTUAL PORTFOLIO & STATE PERSISTENCE SCHEMAS
 # =============================================================================
