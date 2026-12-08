@@ -592,27 +592,34 @@ def test_composite_provider_routes_primary_and_fails_over_cleanly(
     assert comp_no_primary.active_provider_name == "yfinance"
     assert out_no_primary.loc[(pd.Timestamp(d0), "AAPL"), "close"] == pytest.approx(224.5)
 
-    # 3. Primary raises PermissionError -> logs error and fails over to yfinance
-    primary_err = _StubMarketDataProvider("alpaca", error=PermissionError("401 invalid key"))
-    fallback_err = _StubMarketDataProvider("yfinance", frames=yf_df)
-    comp_err = CompositeMarketDataProvider(primary=primary_err, fallback=fallback_err)
+    di_logger = logging.getLogger("SwingQuantEngine.DataIngestion")
+    di_logger.addHandler(caplog.handler)
+    try:
+        # 3. Primary raises PermissionError -> logs error and fails over to yfinance
+        primary_err = _StubMarketDataProvider("alpaca", error=PermissionError("401 invalid key"))
+        fallback_err = _StubMarketDataProvider("yfinance", frames=yf_df)
+        comp_err = CompositeMarketDataProvider(primary=primary_err, fallback=fallback_err)
 
-    out_err = comp_err.fetch_ohlcv_batch(["AAPL"], d0, d0)
-    captured = capsys.readouterr()
-    assert comp_err.active_provider_name == "yfinance"
-    assert out_err.loc[(pd.Timestamp(d0), "AAPL"), "close"] == pytest.approx(224.5)
-    assert "Falling over to yfinance" in (caplog.text + captured.out)
+        with caplog.at_level(logging.ERROR, logger="SwingQuantEngine.DataIngestion"):
+            out_err = comp_err.fetch_ohlcv_batch(["AAPL"], d0, d0)
+        assert comp_err.active_provider_name == "yfinance"
+        assert out_err.loc[(pd.Timestamp(d0), "AAPL"), "close"] == pytest.approx(224.5)
+        assert "Falling over to yfinance" in caplog.text
 
-    # 4. Primary returns empty DataFrame -> logs warning and fails over to yfinance
-    primary_empty = _StubMarketDataProvider("alpaca", frames=pd.DataFrame())
-    fallback_empty = _StubMarketDataProvider("yfinance", frames=yf_df)
-    comp_empty = CompositeMarketDataProvider(primary=primary_empty, fallback=fallback_empty)
+        caplog.clear()
 
-    out_empty = comp_empty.fetch_ohlcv_batch(["AAPL"], d0, d0)
-    captured_empty = capsys.readouterr()
-    assert comp_empty.active_provider_name == "yfinance"
-    assert out_empty.loc[(pd.Timestamp(d0), "AAPL"), "close"] == pytest.approx(224.5)
-    assert "Falling over to yfinance" in (caplog.text + captured_empty.out)
+        # 4. Primary returns empty DataFrame -> logs warning and fails over to yfinance
+        primary_empty = _StubMarketDataProvider("alpaca", frames=pd.DataFrame())
+        fallback_empty = _StubMarketDataProvider("yfinance", frames=yf_df)
+        comp_empty = CompositeMarketDataProvider(primary=primary_empty, fallback=fallback_empty)
+
+        with caplog.at_level(logging.WARNING, logger="SwingQuantEngine.DataIngestion"):
+            out_empty = comp_empty.fetch_ohlcv_batch(["AAPL"], d0, d0)
+        assert comp_empty.active_provider_name == "yfinance"
+        assert out_empty.loc[(pd.Timestamp(d0), "AAPL"), "close"] == pytest.approx(224.5)
+        assert "Falling over to yfinance" in caplog.text
+    finally:
+        di_logger.removeHandler(caplog.handler)
     
 def test_factory_builders_respect_alpaca_credentials(
     tmp_path: Path,
