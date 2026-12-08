@@ -199,7 +199,6 @@ class JWTManager:
         """
         if not token or not isinstance(token, str):
             raise AuthenticationError("Missing or non-string JWT token.")
-
         try:
             decoded: Dict[str, Any] = jwt.decode(
                 token,
@@ -207,16 +206,15 @@ class JWTManager:
                 algorithms=[self.settings.jwt_algorithm],
                 options={"require": ["sub", "role", "exp", "iat"]},
             )
-            return JWTTokenPayload.model_validate(decoded)
+            payload = JWTTokenPayload.model_validate(decoded)
+            if isinstance(payload.sub, str):
+                object.__setattr__(payload, "sub", UUID(payload.sub))
+            return payload
         except jwt.ExpiredSignatureError as exc:
             raise AuthenticationError("JWT access token has expired.") from exc
         except (jwt.InvalidTokenError, ValidationError, ValueError) as exc:
             raise AuthenticationError(f"Invalid JWT access token: {exc}") from exc
-            
-        if "sub" in decoded and isinstance(decoded["sub"], str):
-            decoded["sub"] = UUID(decoded["sub"])
-        return JWTTokenPayload(**decoded)
-
+        
 # =============================================================================
 # 4. MULTI-TENANT RBAC & TENANT ISOLATION GUARD
 # =============================================================================
