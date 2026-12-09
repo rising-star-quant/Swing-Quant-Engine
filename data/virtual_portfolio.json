@@ -1,13 +1,13 @@
 {
   "schema_version": "1.0.0",
   "epoch_id": "EPOCH_2026_12_V2",
-  "state_revision_id": "0fdeec9a-8a9f-4ac5-bef7-977d1214af4b",
-  "last_updated_utc": "2026-12-09T15:47:25.948994Z",
+  "state_revision_id": "6c72eb72-ac4b-4e33-a5d0-03782d2d4e2a",
+  "last_updated_utc": "2026-12-09T16:09:43.100388Z",
   "index_registry": {},
   "tenant_portfolios": {
     "sniper": {
-      "portfolio_id": "ad0218fa-9d45-4e58-a1e9-e886be700c0b",
-      "user_id": "62b5f80a-292d-44d6-8d33-ebcd2b1c8f76",
+      "portfolio_id": "dce15a0c-f5b7-45bb-8a47-848e7968877a",
+      "user_id": "51397568-3e7d-4e7b-a4e7-bd877ddbf7b9",
       "portfolio_name": "Sniper Shadow Portfolio",
       "lens_id": "sniper",
       "as_of_date": "2026-12-09",
@@ -25,8 +25,8 @@
       "closed_trades_audit": []
     },
     "balanced": {
-      "portfolio_id": "ffc2b633-8865-460d-b05b-5939c3e5b6cd",
-      "user_id": "13273791-fc7b-4106-9a71-75ab458d39de",
+      "portfolio_id": "8b54ae26-b377-4beb-9559-03098e76a944",
+      "user_id": "530cddf6-5cf6-45e9-85d4-b0bb56b35eaf",
       "portfolio_name": "Balanced Shadow Portfolio",
       "lens_id": "balanced",
       "as_of_date": "2026-12-09",
@@ -44,8 +44,8 @@
       "closed_trades_audit": []
     },
     "trend_rider": {
-      "portfolio_id": "02798bc0-edb0-4e93-8486-674251554308",
-      "user_id": "5d70d6d8-a756-4a3e-b32c-06149c9b4e34",
+      "portfolio_id": "421cade2-d5c3-425d-b78a-eb2fdab1ea36",
+      "user_id": "3597fedc-7a9c-437c-9314-39825ad3e9f3",
       "portfolio_name": "Pure Trend Rider Shadow Portfolio",
       "lens_id": "trend_rider",
       "as_of_date": "2026-12-09",
