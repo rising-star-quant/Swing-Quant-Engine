@@ -558,7 +558,7 @@ class SirixCloudExporter:
                 }
             )
 
-            atr_14 = round(pos.entry_atr_14, 2)
+            atr_14 = round(pos.entry_atr, 2)
             atr_pct = round((atr_14 / current_price) * 100.0, 2) if current_price > 0 else 0.0
             stop_dist_atr = (
                 round((current_price - pos.trailing_stop_price) / atr_14, 2)
