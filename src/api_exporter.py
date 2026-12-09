@@ -572,7 +572,18 @@ class SirixCloudExporter:
                 else 0.84
             )
             risk_contrib_pct = (
-                round((pos.open_dollar_risk / ledger.total_equity) * 100.0, 2)
+            round(
+                (
+                    getattr(
+                        pos,
+                        "initial_risk_dollars",
+                        max(0.0, pos.shares * (pos.entry_price - pos.initial_stop_price)),
+                    )
+                    / max(ledger.total_equity, 1.0)
+                )
+                * 100.0,
+                2,
+            )
                 if ledger.total_equity > 0
                 else 0.0
             )
