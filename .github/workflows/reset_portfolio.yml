@@ -168,6 +168,14 @@ jobs:
             sleep 2
           done
 
+      - name: Upload Reset Portfolio State to GCS
+        if: ${{ success() }}
+        env:
+          SIRIX_GCS_BUCKET: ${{ vars.SIRIX_GCS_BUCKET || vars.GCS_BUCKET_NAME || secrets.SIRIX_GCS_BUCKET || secrets.GCS_BUCKET_NAME || 'sirix-quant-state-prod' }}
+        run: |
+          test -f data/virtual_portfolio.json
+          gcloud storage cp data/virtual_portfolio.json "gs://${SIRIX_GCS_BUCKET}/virtual_portfolio.json"
+          
       - name: Publish Epoch Reset Summary
         if: ${{ success() }}
         env:
