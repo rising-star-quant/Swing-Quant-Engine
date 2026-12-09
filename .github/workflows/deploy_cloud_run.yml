@@ -202,7 +202,25 @@ jobs:
             ${{ steps.gcp_meta.outputs.image_latest }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-
+          
+      - name: Smoke-Test Container Startup Before Cloud Run Deploy
+        run: |
+          set -euo pipefail
+          IMAGE_URI="${{ steps.gcp_meta.outputs.image_tag }}"
+          docker run -d --name sirix-smoke -p 8080:8080 -e PORT=8080 "${IMAGE_URI}"
+          for i in $(seq 1 15); do
+            if curl -fsS http://127.0.0.1:8080/api/health >/dev/null 2>&1; then
+              echo "Container healthy on /api/health!"
+              docker rm -f sirix-smoke >/dev/null 2>&1 || true
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::Container failed to respond on /api/health within 15s. Container logs:"
+          docker logs sirix-smoke || true
+          docker rm -f sirix-smoke >/dev/null 2>&1 || true
+          exit 1
+          
       - name: Deploy Unified Single-Origin Service to Google Cloud Run
         id: deploy
         run: |
