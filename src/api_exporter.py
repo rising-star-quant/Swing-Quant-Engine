@@ -525,7 +525,7 @@ class SirixCloudExporter:
 
         for ticker, pos in ledger.open_positions.items():
             current_price = round(
-                max(pos.entry_price, pos.highest_high_since_entry * 0.985), 2
+                max(pos.entry_price, pos.highest_close_since_entry * 0.985), 2
             )
             if self.market_repo is not None:
                 try:
