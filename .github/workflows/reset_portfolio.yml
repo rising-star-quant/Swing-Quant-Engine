@@ -170,15 +170,9 @@ jobs:
 
       - name: Upload Reset Portfolio State to GCS
         if: ${{ success() }}
-        env:
-          RAW_BUCKET: ${{ vars.SIRIX_GCS_BUCKET || vars.GCS_BUCKET_NAME || secrets.SIRIX_GCS_BUCKET || secrets.GCS_BUCKET_NAME || 'sirix-quant-state-prod' }}
         run: |
           test -f data/virtual_portfolio.json
-          CLEAN_BUCKET="$(printf '%s' "${RAW_BUCKET}" | tr -d '[:space:]')"
-          CLEAN_BUCKET="${CLEAN_BUCKET#gs://}"
-          CLEAN_BUCKET="${CLEAN_BUCKET%%/*}"
-          : "${CLEAN_BUCKET:=sirix-quant-state-prod}"
-          gcloud storage cp data/virtual_portfolio.json "gs://${CLEAN_BUCKET}/virtual_portfolio.json"
+          gcloud storage cp data/virtual_portfolio.json gs://sirix-quant-state-prod/virtual_portfolio.json
           
       - name: Publish Epoch Reset Summary
         if: ${{ success() }}
