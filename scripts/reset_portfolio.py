@@ -28,13 +28,7 @@ def execute_portfolio_epoch_reset(
     now_utc = datetime.now(timezone.utc)
     reset_timestamp_utc = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
     as_of_date = resolve_t0_date(target_date=target_date, reference_dt=now_utc).isoformat()
-
-   state_file = (
-        getattr(active_settings, "state_file_path", None)
-        or getattr(active_settings, "portfolio_state_path", None)
-        or "data/virtual_portfolio.json"
-    )
-    )
+    state_file = getattr(active_settings, "state_file_path", None) or getattr(active_settings, "portfolio_state_path", None) or "data/virtual_portfolio.json"
     reset_profiles: list[str] = []
 
     if not dry_run and state_file is not None:
@@ -48,7 +42,6 @@ def execute_portfolio_epoch_reset(
                 epoch_alias=epoch_alias,
             )
             reset_profiles.append(profile)
-
     return {
         "epoch_alias": epoch_alias,
         "reset_timestamp_utc": reset_timestamp_utc,
