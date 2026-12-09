@@ -172,7 +172,14 @@ jobs:
         if: ${{ success() }}
         run: |
           test -f data/virtual_portfolio.json
-          gcloud storage cp data/virtual_portfolio.json gs://sirix-quant-state-prod/virtual_portfolio.json
+          EXISTING_BUCKET="$(gcloud storage buckets list --format='value(name)' | grep -E 'sirix|quant|state' | head -n 1 || true)"
+          TARGET_BUCKET="${EXISTING_BUCKET:-sirix-quant-state-prod}"
+          if ! gcloud storage buckets describe "gs://${TARGET_BUCKET}" >/dev/null 2>&1; then
+            echo "Creating GCS bucket gs://${TARGET_BUCKET} in us-central1..."
+            gcloud storage buckets create "gs://${TARGET_BUCKET}" --location=us-central1
+          fi
+          echo "Uploading virtual_portfolio.json to gs://${TARGET_BUCKET}/virtual_portfolio.json"
+          gcloud storage cp data/virtual_portfolio.json "gs://${TARGET_BUCKET}/virtual_portfolio.json"
           
       - name: Publish Epoch Reset Summary
         if: ${{ success() }}
