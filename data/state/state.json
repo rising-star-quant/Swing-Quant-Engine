@@ -1,10 +1,10 @@
 {
   "epoch_id": "EPOCH_2026_12_V2",
   "epoch_alias": "EPOCH_2026_12_V2",
-  "state_revision_id": "2d2a73fb-f97d-4a8a-a5f2-2f98a954059e",
+  "state_revision_id": "3c9733fa-a8ae-41e6-a90b-db3a099b76f6",
   "cash_balance": 100000.0,
   "open_positions_count": 0,
   "portfolio_heat_pct": 0.0,
   "kill_switch_status": "ARMED_READY",
-  "last_updated_utc": "2026-12-09T16:33:14Z"
+  "last_updated_utc": "2026-12-09T16:49:38Z"
 }
