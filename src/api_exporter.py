@@ -487,8 +487,8 @@ class SirixCloudExporter:
             frac = idx / 6.0
             close_px = round(pos.entry_price + (span * frac), 2)
             open_px = round(close_px - (span * 0.08), 2)
-            high_px = round(max(open_px, close_px) + max(0.25, pos.entry_atr_14 * 0.35), 2)
-            low_px = round(min(open_px, close_px) - max(0.20, pos.entry_atr_14 * 0.28), 2)
+            high_px = round(max(open_px, close_px) + max(0.25, pos.entry_atr * 0.35), 2)
+            low_px = round(min(open_px, close_px) - max(0.20, pos.entry_atr * 0.28), 2)
             ohlc_list.append(
                 {
                     "date": bar_date.isoformat(),
@@ -590,11 +590,16 @@ class SirixCloudExporter:
                 "unrealized_pnl_pct": unrealized_pct,
                 "barriers": {
                     "chandelier_stop": round(pos.trailing_stop_price, 2),
-                    "take_profit": round(pos.take_profit_price, 2),
+                    "take_profit": round(
+                        pos.take_profit_price
+                        if pos.take_profit_price is not None
+                        else (pos.entry_price + 3.0 * pos.entry_atr),
+                        2,
+                    ),
                     "days_held": days_held,
                     "max_days": max_days,
                     "stop_distance_atr": stop_dist_atr,
-                },
+                },                
                 "quant_metrics": {
                     "atr_14": atr_14,
                     "atr_pct": atr_pct,
