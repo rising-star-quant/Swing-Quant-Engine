@@ -285,7 +285,7 @@ jobs:
             --min-instances="${MIN_INSTANCES}"
             --max-instances=2
             --cpu=1
-            --memory=512Mi
+            --memory=1Gi
             --cpu-throttling
             --timeout=60
             --concurrency=80
