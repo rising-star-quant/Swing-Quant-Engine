@@ -2,7 +2,7 @@ name: Swing Quant Engine — Autonomous Daily EOD Pipeline
 
 on:
   schedule:
-    # Runs at 21:47 UTC Monday-Friday (non-round minute, 47 mins after 16:00 ET NYSE/Nasdaq close)
+    # Runs at 21:47 UTC Monday-Friday (47 mins after 16:00 ET NYSE/Nasdaq close)
     - cron: '47 21 * * 1-5'
   workflow_dispatch:
     inputs:
