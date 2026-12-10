@@ -87,7 +87,26 @@ def resolve_t0_date(
         )
     return parsed_dt.astimezone(NY_TIMEZONE).date()
 
+def resolve_scheduled_eod_date(
+    target_date: Optional[Union[date, datetime, str]] = None,
+    reference_dt: Optional[datetime] = None,
+) -> date:
+    """
+    Resolves the EOD target date for scheduled/unparameterized runs:
+    if NY wall-clock time is before 16:15 ET (e.g., delayed overnight GitHub cron),
+    rolls back to the prior weekday so an unclosed session is never queried.
+    """
+    if target_date is not None and str(target_date).strip():
+        return resolve_t0_date(target_date=target_date, reference_dt=reference_dt)
 
+    ny_dt = now_ny(reference_dt)
+    candidate = ny_dt.date()
+    if ny_dt.timetz().replace(tzinfo=None) < dt_time(hour=16, minute=15):
+        candidate -= timedelta(days=1)
+    while candidate.weekday() >= 5:
+        candidate -= timedelta(days=1)
+    return candidate
+    
 def resolve_t0_iso(
     target_date: Optional[Union[date, datetime, str]] = None,
     reference_dt: Optional[datetime] = None,
