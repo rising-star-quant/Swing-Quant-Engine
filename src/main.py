@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from contextlib import suppress
 from datetime import date, datetime, timedelta, timezone
+from src.market_time import resolve_t0_date, resolve_scheduled_eod_date
 import html
 import inspect
 import json
@@ -2236,9 +2237,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     logger = logging.getLogger("SwingQuantEngine.Orchestrator")
 
     raw_date_arg = (args.date or "").strip()
-    target_date: Optional[date] = date.fromisoformat(raw_date_arg) if raw_date_arg else None
+    target_date: Optional[date] = (
+        date.fromisoformat(raw_date_arg)
+        if raw_date_arg
+        else resolve_scheduled_eod_date()
+    )
     cli_force_override: Optional[bool] = True if args.force_run else None
-
+    
     if args.check_market_calendar:
         return evaluate_market_calendar_gate(
             target_date=target_date,
