@@ -47,24 +47,30 @@ def now_ny(reference_dt: Optional[datetime] = None) -> datetime:
     return reference_dt.astimezone(NY_TIMEZONE)
 
 
+def _latest_closed_ny_trading_date(reference_dt: Optional[datetime] = None) -> date:
+    """
+    Returns the most recent completed NYSE regular-session calendar date in America/New_York.
+    If current NY wall-clock time is before 16:15 ET (e.g., delayed overnight GitHub cron),
+    steps back to the prior weekday so the pipeline never attempts to settle an unclosed session.
+    """
+    ny_dt = now_ny(reference_dt)
+    candidate = ny_dt.date()
+    if ny_dt.timetz().replace(tzinfo=None) < dt_time(hour=16, minute=15):
+        candidate -= timedelta(days=1)
+    while candidate.weekday() >= 5:
+        candidate -= timedelta(days=1)
+    return candidate
+
+
 def resolve_t0_date(
     target_date: Optional[Union[date, datetime, str]] = None,
     reference_dt: Optional[datetime] = None,
 ) -> date:
     """
     Canonical SIRIX trading date (`T_0`) resolver strictly anchored to `America/New_York`.
-
-    Resolution precedence:
-    1. Explicit `date` (not `datetime`): returned verbatim.
-    2. Explicit timezone-aware `datetime`: converted to `America/New_York` before taking `.date()`.
-    3. Explicit `str`:
-       - Pure ISO calendar date (`YYYY-MM-DD`): parsed via `date.fromisoformat`.
-       - ISO-8601 timestamp with timezone/offset or `Z`: parsed and converted to `America/New_York`
-         before extracting `.date()`.
-    4. `None`: resolves `now_ny(reference_dt).date()` (NEVER raw UTC `.date()` or naive local clock).
     """
     if target_date is None:
-        return now_ny(reference_dt).date()
+        return _latest_closed_ny_trading_date(reference_dt)
 
     if isinstance(target_date, datetime):
         return now_ny(target_date).date()
@@ -74,7 +80,7 @@ def resolve_t0_date(
 
     raw = str(target_date).strip()
     if not raw:
-        return now_ny(reference_dt).date()
+        return _latest_closed_ny_trading_date(reference_dt)
 
     if len(raw) == 10 and raw[4] == "-" and raw[7] == "-":
         return date.fromisoformat(raw)
@@ -86,8 +92,6 @@ def resolve_t0_date(
             f"Timestamp string '{raw}' lacks timezone offset; supply YYYY-MM-DD or timezone-aware ISO-8601."
         )
     return parsed_dt.astimezone(NY_TIMEZONE).date()
-
-
 def resolve_t0_iso(
     target_date: Optional[Union[date, datetime, str]] = None,
     reference_dt: Optional[datetime] = None,
