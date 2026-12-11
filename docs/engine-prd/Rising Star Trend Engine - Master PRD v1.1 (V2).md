@@ -51,8 +51,7 @@ The system is built on an event-driven micro-module architecture:
 
 ## 4\. Automation & GitHub Actions CI/CD
 
-- **Scheduled Execution:** Cron-based daily runs (`47 21 * * 1-5` UTC, ~47 minutes after the 16:00 ET close) via `.github/workflows/daily_quant_pipeline.yml`.  
-- **EOD Date Integrity:** All EOD processing is keyed to a single business date (`BIZDATE`) resolved in `America/New_York`, locked for the whole run, and protected by an idempotency guard so delayed schedulers, manual replays and portfolio resets can never double-post a session.  
+- **Scheduled Execution:** Cron-based daily runs (`47 21 * * 1-5` UTC, ~47 minutes after the 16:00 ET close) via `.github/workflows/daily_quant_pipeline.yml`. EOD Date Integrity: all EOD processing is keyed to a single business date (`BIZDATE`) resolved in `America/New_York`, locked for the whole run, and protected by an idempotency guard so delayed schedulers, manual replays and portfolio resets can never double-post a session.  
 - **Secret Integration:** Secure injection of `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` for instant alerts.
 
 ## 5\. System Extensions & Linked PRDs
