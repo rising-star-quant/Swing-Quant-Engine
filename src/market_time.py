@@ -87,26 +87,42 @@ def resolve_t0_date(
         )
     return parsed_dt.astimezone(NY_TIMEZONE).date()
 
+EOD_SESSION_SETTLED_TIME_ET: dt_time = dt_time(hour=16, minute=15)
+EOD_WEEKEND_ROLLBACK_CUTOFF_ET: dt_time = dt_time(hour=9, minute=30)
+
+
 def resolve_scheduled_eod_date(
     target_date: Optional[Union[date, datetime, str]] = None,
     reference_dt: Optional[datetime] = None,
 ) -> date:
     """
-    Resolves the EOD target date for scheduled/unparameterized runs:
-    if NY wall-clock time is before 16:15 ET (e.g., delayed overnight GitHub cron),
-    rolls back to the prior weekday so an unclosed session is never queried.
+    Resolves the EOD business date (`BIZDATE`) for scheduled/unparameterized EOD runs.
+
+    Explicit `target_date` is honored verbatim. Otherwise, on the NY wall clock:
+    - `>= 16:15 ET`: the current NY calendar date (session settled).
+    - `< 16:15 ET`: the PRIOR CALENDAR day (a delayed overnight cron belongs to the
+      session that already closed). Exception: on Saturday/Sunday at or after 09:30 ET
+      the run is not a delayed cron, so the weekend date is kept (gate skips it).
+      This function NEVER skips over weekends or
+      holidays: the NYSE calendar gate must see the true calendar date so that
+      weekend / holiday runs are skipped rather than silently replaying the last
+      session. Only intended for the EOD flow (never for `reset`, exporter, API).
     """
     if target_date is not None and str(target_date).strip():
         return resolve_t0_date(target_date=target_date, reference_dt=reference_dt)
 
     ny_dt = now_ny(reference_dt)
     candidate = ny_dt.date()
-    if ny_dt.timetz().replace(tzinfo=None) < dt_time(hour=16, minute=15):
-        candidate -= timedelta(days=1)
-    while candidate.weekday() >= 5:
-        candidate -= timedelta(days=1)
+    ny_time = ny_dt.timetz().replace(tzinfo=None)
+    if ny_time < EOD_SESSION_SETTLED_TIME_ET:
+        is_weekend_daytime = (
+            candidate.weekday() >= 5 and ny_time >= EOD_WEEKEND_ROLLBACK_CUTOFF_ET
+        )
+        if not is_weekend_daytime:
+            candidate -= timedelta(days=1)
     return candidate
-    
+
+
 def resolve_t0_iso(
     target_date: Optional[Union[date, datetime, str]] = None,
     reference_dt: Optional[datetime] = None,

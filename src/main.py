@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 from contextlib import suppress
 from datetime import date, datetime, timedelta, timezone
-from src.market_time import resolve_t0_date, resolve_scheduled_eod_date
 import html
 import inspect
 import json
@@ -81,7 +80,7 @@ try:
         SirixCloudExporter,
         load_user_guardrails,
     )
-    from src.market_time import resolve_t0_date
+    from src.market_time import resolve_scheduled_eod_date, resolve_t0_date
 except ImportError:
     from config import (  # type: ignore[no-redef]
         SecretRedactingFilter,
@@ -138,7 +137,7 @@ except ImportError:
         SirixCloudExporter,
         load_user_guardrails,
     )
-    from market_time import resolve_t0_date  # type: ignore[no-redef]
+    from market_time import resolve_scheduled_eod_date, resolve_t0_date  # type: ignore[no-redef]
 
 
 # =============================================================================
@@ -373,6 +372,46 @@ def evaluate_market_calendar_gate(
         )
 
     return 0
+
+
+HEARTBEAT_RUN_TYPE_EOD = "EOD"
+HEARTBEAT_RUN_TYPE_BASELINE_RESET = "BASELINE_RESET"
+
+
+def is_eod_already_processed(
+    eval_date: date,
+    heartbeat_paths: Optional[List[Path]] = None,
+) -> bool:
+    """
+    EOD Business-Date Idempotency Guard (Duplicate-Posting protection).
+
+    Returns True only when the persisted heartbeat proves a REAL EOD run already
+    settled `eval_date` (`last_trading_date_processed == eval_date`, `eod_status == HEALTHY`,
+    and `run_type != BASELINE_RESET`). Legacy heartbeats without `run_type` are treated as
+    EOD runs when they carry funnel metrics (`evaluated_count > 0`). Unreadable or missing
+    heartbeats fail OPEN (never block a legitimate run).
+    """
+    candidates = heartbeat_paths or [
+        Path("data/state/eod_heartbeat.json"),
+        Path("data/eod_heartbeat.json"),
+    ]
+    for hb_path in candidates:
+        try:
+            if not hb_path.is_file():
+                continue
+            hb = json.loads(hb_path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if str(hb.get("last_trading_date_processed", "")) != eval_date.isoformat():
+            continue
+        if str(hb.get("eod_status", "")).upper() != "HEALTHY":
+            continue
+        run_type = str(hb.get("run_type", "")).upper()
+        if run_type == HEARTBEAT_RUN_TYPE_BASELINE_RESET:
+            continue
+        if run_type == HEARTBEAT_RUN_TYPE_EOD or int(hb.get("evaluated_count", 0) or 0) > 0:
+            return True
+    return False
 
 
 def atomic_write_json(target_path: Path, payload: Dict[str, Any]) -> None:
@@ -1097,6 +1136,7 @@ class QuantPipelineOrchestrator:
                 "eod_status": "HEALTHY",
                 "trading_date": target_date.isoformat(),
                 "last_trading_date_processed": target_date.isoformat(),
+                "run_type": HEARTBEAT_RUN_TYPE_EOD,
                 "active_data_provider": resolved_provider,
                 "alpaca_data_feed": resolved_feed,
                 "current_portfolio_heat_pct": heat_pct,
@@ -2033,6 +2073,7 @@ class QuantPipelineOrchestrator:
                     "kill_switch_active": False,
                     "trading_date": target_date.isoformat(),
                     "last_trading_date_processed": target_date.isoformat(),
+                    "run_type": HEARTBEAT_RUN_TYPE_BASELINE_RESET,
                     "current_portfolio_heat_pct": 0.0,
                     "portfolio_heat_pct": 0.0,
                     "open_positions_count": 0,
@@ -2237,13 +2278,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     logger = logging.getLogger("SwingQuantEngine.Orchestrator")
 
     raw_date_arg = (args.date or "").strip()
+    explicit_date: Optional[date] = date.fromisoformat(raw_date_arg) if raw_date_arg else None
+    is_eod_flow = args.check_market_calendar or not (
+        args.notify_failure or args.mode in ("reset", "sandbox") or args.reset_portfolio
+    )
+    # EOD flow resolves BIZDATE via the delayed-cron-aware resolver; reset / alert / sandbox
+    # keep the canonical NY calendar date (resolve_t0_date) and are never rolled back.
     target_date: Optional[date] = (
-        date.fromisoformat(raw_date_arg)
-        if raw_date_arg
-        else resolve_scheduled_eod_date()
+        explicit_date
+        if explicit_date is not None
+        else (resolve_scheduled_eod_date() if is_eod_flow else None)
     )
     cli_force_override: Optional[bool] = True if args.force_run else None
-    
+
     if args.check_market_calendar:
         return evaluate_market_calendar_gate(
             target_date=target_date,
@@ -2293,6 +2340,19 @@ def main(argv: Optional[List[str]] = None) -> int:
             f"[Stage 2: PREFLIGHT_VERIFICATION] SKIPPED_MARKET_CLOSED "
             f"(ny_date={eval_date.isoformat()}, reason={status_note}, "
             f"dry_run={effective_dry_run}, is_trading_day=false)."
+        )
+        return 0
+
+    if (
+        not effective_dry_run
+        and not args.force_run
+        and args.stage in ("all", "evaluate")
+        and is_eod_already_processed(eval_date)
+    ):
+        logger.info(
+            f"[Stage 2: PREFLIGHT_VERIFICATION] SKIPPED_ALREADY_PROCESSED "
+            f"(ny_date={eval_date.isoformat()}, reason=EOD_BUSINESS_DATE_ALREADY_SETTLED, "
+            f"dry_run={effective_dry_run})."
         )
         return 0
 

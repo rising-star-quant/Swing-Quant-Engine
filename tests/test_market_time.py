@@ -16,6 +16,7 @@ from src.market_time import (
     now_ny,
     nyse_eod_close_iso_z,
     nyse_eod_close_utc,
+    resolve_scheduled_eod_date,
     resolve_t0_date,
     resolve_t0_iso,
     utc_iso_z,
@@ -250,6 +251,36 @@ def test_epoch_reset_uses_ny_t0_during_late_evening_utc_rollover(
 # =============================================================================
 
 
+def _make_frozen_scheduled_resolver(utc_instant: datetime):
+    def _resolver(target_date=None, reference_dt=None):
+        return resolve_scheduled_eod_date(
+            target_date=target_date,
+            reference_dt=reference_dt if reference_dt is not None else utc_instant,
+        )
+
+    return _resolver
+
+
+def _patch_clock(sirix_main, utc_instant: datetime):
+    """Freezes BOTH clock seams used by main(): scheduled BIZDATE + canonical T_0."""
+    from contextlib import ExitStack
+
+    stack = ExitStack()
+    stack.enter_context(
+        patch.object(
+            sirix_main,
+            "resolve_scheduled_eod_date",
+            side_effect=_make_frozen_scheduled_resolver(utc_instant),
+        )
+    )
+    stack.enter_context(
+        patch.object(
+            sirix_main, "resolve_t0_date", side_effect=_make_frozen_ny_resolver(utc_instant)
+        )
+    )
+    return stack
+
+
 def _make_frozen_ny_resolver(utc_instant: datetime):
     def _resolver(target_date=None, reference_dt=None):
         return resolve_t0_date(
@@ -268,7 +299,7 @@ def test_gha_scenario_1_delayed_utc_rollover_0456z_resolves_tuesday_nov_24() -> 
     captured_dates: list[date] = []
 
     with (
-        patch.object(sirix_main, "resolve_t0_date", side_effect=_make_frozen_ny_resolver(delayed_utc)),
+        _patch_clock(sirix_main, delayed_utc),
         patch.object(
             sirix_main.QuantPipelineOrchestrator,
             "run_daily_cycle",
@@ -297,9 +328,7 @@ def test_gha_scenario_2_thanksgiving_2026_11_26_exits_zero_without_ingestion(
         raise AssertionError("run_daily_cycle must not execute on Thanksgiving holiday")
 
     with (
-        patch.object(
-            sirix_main, "resolve_t0_date", side_effect=_make_frozen_ny_resolver(thanksgiving_utc)
-        ),
+        _patch_clock(sirix_main, thanksgiving_utc),
         patch.object(sirix_main.QuantPipelineOrchestrator, "run_daily_cycle", side_effect=_fail_if_called),
     ):
         rc = sirix_main.main(cli_args)
@@ -324,9 +353,7 @@ def test_gha_scenario_3_saturday_2026_11_28_skips_gracefully_without_override(
         raise AssertionError("run_daily_cycle must not execute on Saturday without valid override")
 
     with (
-        patch.object(
-            sirix_main, "resolve_t0_date", side_effect=_make_frozen_ny_resolver(saturday_utc)
-        ),
+        _patch_clock(sirix_main, saturday_utc),
         patch.object(sirix_main.QuantPipelineOrchestrator, "run_daily_cycle", side_effect=_fail_if_called),
     ):
         rc = sirix_main.main(cli_args)
@@ -342,9 +369,7 @@ def test_gha_scenario_3_saturday_2026_11_28_honors_explicit_friday_2026_11_27_ov
     captured_dates: list[date] = []
 
     with (
-        patch.object(
-            sirix_main, "resolve_t0_date", side_effect=_make_frozen_ny_resolver(saturday_utc)
-        ),
+        _patch_clock(sirix_main, saturday_utc),
         patch.object(
             sirix_main.QuantPipelineOrchestrator,
             "run_daily_cycle",
@@ -356,3 +381,168 @@ def test_gha_scenario_3_saturday_2026_11_28_honors_explicit_friday_2026_11_27_ov
     assert rc == 0
     assert captured_dates == [date(2026, 11, 27)]
 
+
+
+# =============================================================================
+# 6. EOD BIZDATE RESOLUTION TRUTH TABLE, IDEMPOTENCY & FLOW ISOLATION
+# =============================================================================
+
+
+@pytest.mark.parametrize(
+    ("utc_instant", "expected"),
+    [
+        # Delayed cron: Thu 2026-12-10 09:58Z == 04:58 EST -> Wed session (2026-12-09)
+        (datetime(2026, 12, 10, 9, 58, tzinfo=timezone.utc), date(2026, 12, 9)),
+        # Delayed cron: Fri 2026-12-11 11:11Z == 06:11 EST -> Thu session (2026-12-10)
+        (datetime(2026, 12, 11, 11, 11, tzinfo=timezone.utc), date(2026, 12, 10)),
+        # On-time cron: Thu 21:47Z == 16:47 EST -> same day
+        (datetime(2026, 12, 10, 21, 47, tzinfo=timezone.utc), date(2026, 12, 10)),
+        # 04:56Z next UTC day == 23:56 EST -> NY calendar day
+        (datetime(2026, 11, 25, 4, 56, tzinfo=timezone.utc), date(2026, 11, 24)),
+        # Saturday 13:00 EST -> Saturday (NYSE gate then skips; never replays Friday)
+        (datetime(2026, 11, 28, 18, 0, tzinfo=timezone.utc), date(2026, 11, 28)),
+        # Saturday 04:58 EST (Friday cron delayed overnight) -> Friday
+        (datetime(2026, 11, 28, 9, 58, tzinfo=timezone.utc), date(2026, 11, 27)),
+        # Monday 06:00 EST -> Sunday (weekend; gate skips, never silently replays Friday)
+        (datetime(2026, 11, 30, 11, 0, tzinfo=timezone.utc), date(2026, 11, 29)),
+        # Friday after Thanksgiving, morning -> Thursday holiday (gate skips)
+        (datetime(2026, 11, 27, 11, 0, tzinfo=timezone.utc), date(2026, 11, 26)),
+    ],
+)
+def test_scheduled_eod_bizdate_truth_table(utc_instant: datetime, expected: date) -> None:
+    assert resolve_scheduled_eod_date(reference_dt=utc_instant) == expected
+
+
+def test_scheduled_eod_bizdate_honors_explicit_date() -> None:
+    ref = datetime(2026, 12, 11, 11, 11, tzinfo=timezone.utc)
+    assert resolve_scheduled_eod_date("2026-11-27", reference_dt=ref) == date(2026, 11, 27)
+
+
+def test_canonical_t0_is_not_rolled_back() -> None:
+    ref = datetime(2026, 12, 11, 11, 11, tzinfo=timezone.utc)  # 06:11 EST Friday
+    assert resolve_t0_date(reference_dt=ref) == date(2026, 12, 11)
+
+
+def _live_settings():
+    return get_settings().model_copy(update={"dry_run": False})
+
+
+def _write_heartbeat(path: Path, **fields) -> None:
+    import json
+
+    path.write_text(json.dumps(fields), encoding="utf-8")
+
+
+def test_idempotency_guard_detects_settled_eod(tmp_path: Path) -> None:
+    from src.main import is_eod_already_processed
+
+    hb = tmp_path / "hb.json"
+    _write_heartbeat(
+        hb,
+        eod_status="HEALTHY",
+        last_trading_date_processed="2026-12-10",
+        run_type="EOD",
+    )
+    assert is_eod_already_processed(date(2026, 12, 10), [hb]) is True
+    assert is_eod_already_processed(date(2026, 12, 11), [hb]) is False
+
+    legacy = tmp_path / "legacy.json"
+    _write_heartbeat(
+        legacy,
+        eod_status="HEALTHY",
+        last_trading_date_processed="2026-12-10",
+        evaluated_count=2548,
+    )
+    assert is_eod_already_processed(date(2026, 12, 10), [legacy]) is True
+
+
+def test_idempotency_guard_ignores_baseline_reset_and_unhealthy(tmp_path: Path) -> None:
+    from src.main import is_eod_already_processed
+
+    reset_hb = tmp_path / "reset.json"
+    _write_heartbeat(
+        reset_hb,
+        eod_status="HEALTHY",
+        last_trading_date_processed="2026-12-10",
+        run_type="BASELINE_RESET",
+    )
+    assert is_eod_already_processed(date(2026, 12, 10), [reset_hb]) is False
+
+    failed_hb = tmp_path / "failed.json"
+    _write_heartbeat(
+        failed_hb,
+        eod_status="FAILED",
+        last_trading_date_processed="2026-12-10",
+        run_type="EOD",
+    )
+    assert is_eod_already_processed(date(2026, 12, 10), [failed_hb]) is False
+    assert is_eod_already_processed(date(2026, 12, 10), [tmp_path / "missing.json"]) is False
+
+
+def test_main_skips_when_business_date_already_processed(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src import main as sirix_main
+
+    monkeypatch.delenv("DRY_RUN", raising=False)
+    monkeypatch.setattr(sirix_main, "get_settings", _live_settings)
+    delayed_utc = datetime(2026, 12, 11, 11, 11, 0, tzinfo=timezone.utc)  # -> 2026-12-10
+    called = False
+
+    def _fail(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("must not re-run an already settled business date")
+
+    with (
+        _patch_clock(sirix_main, delayed_utc),
+        patch.object(sirix_main, "is_eod_already_processed", return_value=True),
+        patch.object(sirix_main.QuantPipelineOrchestrator, "run_daily_cycle", side_effect=_fail),
+    ):
+        rc = sirix_main.main(["--mode", "eod"])
+
+    assert rc == 0
+    assert called is False
+
+
+def test_main_runs_delayed_cron_for_prior_session_when_not_processed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src import main as sirix_main
+
+    monkeypatch.delenv("DRY_RUN", raising=False)
+    monkeypatch.setattr(sirix_main, "get_settings", _live_settings)
+    delayed_utc = datetime(2026, 12, 11, 11, 11, 0, tzinfo=timezone.utc)
+    captured: list[date] = []
+
+    with (
+        _patch_clock(sirix_main, delayed_utc),
+        patch.object(sirix_main, "is_eod_already_processed", return_value=False),
+        patch.object(
+            sirix_main.QuantPipelineOrchestrator,
+            "run_daily_cycle",
+            side_effect=lambda as_of_date=None, **kwargs: captured.append(as_of_date) or {},
+        ),
+    ):
+        rc = sirix_main.main(["--mode", "eod"])
+
+    assert rc == 0
+    assert captured == [date(2026, 12, 10)]
+
+
+def test_reset_flow_is_not_rolled_back_to_prior_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src import main as sirix_main
+
+    delayed_utc = datetime(2026, 12, 11, 11, 11, 0, tzinfo=timezone.utc)
+    captured: list = []
+
+    with (
+        _patch_clock(sirix_main, delayed_utc),
+        patch.object(
+            sirix_main.QuantPipelineOrchestrator,
+            "reset_portfolio_baseline_and_rearm_kill_switch",
+            side_effect=lambda as_of_date=None, **kwargs: captured.append(as_of_date) or {},
+        ),
+    ):
+        rc = sirix_main.main(["--mode", "reset", "--confirm-reset", "RESET_PORTFOLIO_100K"])
+
+    assert rc == 0
+    assert captured == [None]
