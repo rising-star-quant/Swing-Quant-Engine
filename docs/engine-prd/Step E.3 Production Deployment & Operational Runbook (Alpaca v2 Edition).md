@@ -7,7 +7,7 @@ This specification defines the production cutover procedure, autonomous End-of-D
 ```
 +-------------------------------------------------------------------------+
 | PHASE 1: SERVERLESS GITHUB & CLOUD RUN PRODUCTION                       |
-| - Trigger: Mon-Fri 21:45 UTC Cron (`daily_quant_pipeline.yml`)          |
+| - Trigger: Mon-Fri 21:47 UTC Cron (`daily_quant_pipeline.yml`)          |
 | - Pre-Flight Gate: NYSE Calendar + `ruff` + `pytest` Hygiene Invariants |
 | - Data Layer: Alpaca Data API v2 Primary (-> yfinance Fallback) + 500d  |
 |   Smart Sliding Window Parquet Cache + t-1 Split Guard                  |
@@ -30,12 +30,15 @@ This specification defines the production cutover procedure, autonomous End-of-D
 ### A. Trigger Schedule & Market Calendar Gating
 
 * **Primary Cron Schedule:**
-  * Configured in the default branch (`main`) via GitHub Actions `schedule` trigger at **`45 21 * * 1-5`** (`21:45 UTC`, Monday through Friday).
-  * This corresponds to `16:45 EST` / `17:45 EDT`—providing a mandatory **45-minute post-close settlement buffer** after the `16:00 ET` NYSE/Nasdaq close so Alpaca and upstream market-data providers finalize official closing prices, volume aggregates, and corporate action adjustments (Splits/Dividends).
+  * Configured in the default branch (`main`) via GitHub Actions `schedule` trigger at **`47 21 * * 1-5`** (`21:47 UTC`, Monday through Friday).
+  * This corresponds to `16:47 EST` / `17:47 EDT`—providing a mandatory **47-minute post-close settlement buffer** after the `16:00 ET` NYSE/Nasdaq close so Alpaca and upstream market-data providers finalize official closing prices, volume aggregates, and corporate action adjustments (Splits/Dividends).
 * **NYSE Market Calendar Gate:**
   * Immediately following environment initialization, the orchestrator evaluates the current US Eastern (`America/New_York`) date against an authoritative NYSE trading calendar (`exchange_calendars` / `pandas_market_calendars`).
   * **Full Market Holidays:** If the current date is a non-trading day (e.g., Thanksgiving, Christmas, Independence Day, Good Friday), the pipeline terminates immediately with exit code `0` and status `SKIPPED_MARKET_CLOSED`—performing zero external data fetches, zero portfolio mutations, and zero Telegram alerts.
-  * **Early-Close Sessions:** On scheduled half-days (`13:00 ET` close), the standard `21:45 UTC` trigger remains valid and executes normally.
+  * **Early-Close Sessions:** On scheduled half-days (`13:00 ET` close), the standard `21:47 UTC` trigger remains valid and executes normally.
+* **Delayed-Cron Handling:**
+  * GitHub Actions `schedule` events can start hours late (observed: ~12–13 h). The engine derives `BIZDATE` from the NY wall clock (see Step D.2, Business-Date Resolution & Lock) so a late run settles the session that actually closed. Runs delayed by **more than ~24 h** (e.g., a Friday run starting Monday morning) resolve to a weekend date and are skipped; recover them with a manual dispatch (see §5.C).
+  * A second run for an already settled `BIZDATE` is a safe no-op (`SKIPPED_ALREADY_PROCESSED`).
 * **Controlled Manual Dispatch (`workflow_dispatch`):**
   * Exposes explicit input parameters for operational testing and recovery:
     * `dry_run` (default: `false`): Executes the full ingestion, screening, and risk pipeline and dispatches a `[DRY-RUN]` tagged Telegram report, while strictly prohibiting writes to persistent storage (`GCS` / `Git`).
@@ -53,18 +56,20 @@ Every scheduled or manual run must progress sequentially through six determinist
 | :--- | :--- | :--- | :--- |
 | **1** | `LOCK_ACQUISITION` | Enforces single-instance execution via workflow concurrency group (`sirix-eod-prod`, `cancel-in-progress: false`). | If an active run is already in progress, the new trigger queues or aborts cleanly to prevent state corruption. |
 | **2** | `PREFLIGHT_VERIFICATION` | Validates required secrets (`ALPACA_API_KEY`, `ALPACA_SECRET_KEY`, `TELEGRAM_BOT_TOKEN`, `GCS_BUCKET_NAME`), runs critical unit-test & universe hygiene gates (`pytest`), and checks the NYSE Market Calendar Gate. | Aborts immediately on missing secrets or failing unit tests; exits cleanly with `SKIPPED_MARKET_CLOSED` on holidays. |
-| **3** | `DATA_INGESTION_AND_AUDIT` | Restores provider-scoped Parquet sliding-window cache, fetches incremental bars via `CompositeMarketDataProvider` (`AlpacaDataProvider` primary $\rightarrow$ `YFinanceDataProvider` fallback), executes $t-1$ overlap Split/Dividend detection, and verifies data completeness ($\ge 98\%$ of active non-excluded constituents must contain valid close bars for $T_0$). | If $T_0$ close data is incomplete at `21:45 UTC`, enters an automated retry loop (**up to 3 retries with 10-minute backoff**). Aborts with `FAILED_DATA_DELAY` if threshold is not met after retries. |
+| **3** | `DATA_INGESTION_AND_AUDIT` | Restores provider-scoped Parquet sliding-window cache, fetches incremental bars via `CompositeMarketDataProvider` (`AlpacaDataProvider` primary $\rightarrow$ `YFinanceDataProvider` fallback), executes $t-1$ overlap Split/Dividend detection, and verifies data completeness ($\ge 98\%$ of active non-excluded constituents must contain valid close bars for $T_0$). | If $T_0$ close data is incomplete at `21:47 UTC`, enters an automated retry loop (**up to 3 retries with 10-minute backoff**). Aborts with `FAILED_DATA_DELAY` if threshold is not met after retries. |
 | **4** | `QUANT_EVALUATION` | Evaluates all open positions against Triple-Barrier exit rules (Take-Profit, Ratchet-Only Chandelier Stop-Loss, 14-day Vertical Time Barrier), then screens new candidates using Volatility-Adjusted Momentum and Meta-Labeling sizing. | Any schema validation failure (Pydantic v2) halts execution before state mutation. |
 | **5** | `ATOMIC_STATE_PERSISTENCE` | Atomically writes the updated portfolio ledger (`virtual_portfolio.json`), daily NAV snapshot (for GUI Equity Curve), and EOD telemetry metadata (`last_successful_eod_timestamp`, `eod_status`, `active_data_provider`) to persistent storage (GCS / Git). | Uses write-to-temp + atomic rename/object overwrite so partial files are never exposed to the Cloud Run GUI. Skipped when `dry_run=true`. |
 | **6** | `TELEMETRY_AND_HEARTBEAT` | Dispatches formatted HTML execution summary (new entries, exits, corporate actions, active data provider, portfolio heat, and total NAV) to the configured Telegram channel. | Retries transient HTTP 429/5xx errors with exponential backoff. |
 
 ### C. EOD Orchestration Acceptance Criteria
 
-1. **Schedule Enforcement:** Workflow triggers automatically at `21:45 UTC` Monday–Friday from `main` and respects concurrency locking.
+1. **Schedule Enforcement:** Workflow triggers automatically at `21:47 UTC` Monday–Friday from `main` and respects concurrency locking.
 2. **Holiday Short-Circuit:** Running the pipeline on a known NYSE holiday completes in under 15 seconds with `SKIPPED_MARKET_CLOSED` and zero storage mutations.
 3. **Settlement Delay Resilience:** Simulated missing $T_0$ bars trigger the 10-minute backoff retry cycle rather than generating false signals on stale $T_{-1}$ prices.
 4. **Atomic GUI Synchronization:** Upon Stage 5 completion, `virtual_portfolio.json` and `eod_heartbeat.json` are immediately readable by the Cloud Run API (`sirix-quant-prod`) without race conditions or partial reads.
 5. **Heartbeat Guarantee:** Quiet market days with zero trades still produce a verified Telegram heartbeat message reporting `Data Feed: ALPACA (IEX)` (or `YFINANCE (FALLBACK)`).
+6. **Idempotent Replay:** Manual `workflow_dispatch` on a settled date does not double-post; use `force_run=true` only for deliberate infrastructure testing.
+7. **Post-Reset Run:** A portfolio baseline reset (`run_type=BASELINE_RESET`) never blocks the same day's EOD run.
 
 ## 3. Production Cutover Checklist (First-Time Go-Live)
 
@@ -105,7 +110,7 @@ Navigate to **GitHub Repository** $\rightarrow$ **Settings** $\rightarrow$ **Sec
    * All `pytest` suites pass (`0` failures).
    * The 500-day Alpaca Parquet cache (`data/cache/market_data_window.parquet`) is hydrated in **< 25 seconds** and saved in GitHub Actions Cache (`parquet-window-alpaca-*`).
    * The `🧪 SANDBOX DRY-RUN` report arrives on Telegram showing `Data Feed: ALPACA (IEX)`.
-3. Trigger the initial live production run with `dry_run = false` to initialize `data/state/virtual_portfolio.json` (`$100,000.00` initial equity) and activate the `21:45 UTC` weekday schedule.
+3. Trigger the initial live production run with `dry_run = false` to initialize `data/state/virtual_portfolio.json` (`$100,000.00` initial equity) and activate the `21:47 UTC` weekday schedule.
 
 ## 4. Silent-Failure Prevention & Operational Telemetry
 
@@ -136,6 +141,14 @@ git log --oneline -n 5 data/state/virtual_portfolio.json
 git revert --no-edit <CORRUPTED_COMMIT_SHA>
 git push origin main
 ```
+
+### C. Recovering a Missed or Failed EOD Session
+
+1. Confirm state: `data/eod_heartbeat.json` → `last_trading_date_processed`.
+2. Identify the missed session date(s): NYSE trading days after that value.
+3. Run **Actions → Autonomous Daily EOD Pipeline → Run workflow** with `target_date=YYYY-MM-DD`, `dry_run=false`, `force_run=false`, one date at a time in chronological order.
+4. Expected log markers: `NYSE Market Calendar Gate PASSED` → pipeline stages → heartbeat `run_type=EOD`. `SKIPPED_ALREADY_PROCESSED` means the date was already settled; `SKIPPED_MARKET_CLOSED` means a weekend/holiday (expected, no action).
+5. If a Stage 2 gate fails (`pytest` / `verify_system.py`), fix on a branch via Pull Request; never bypass the gates.
 
 ## 6. Phase 2 Production Scaling Blueprint (PostgreSQL RLS & FastAPI Adapter)
 
