@@ -2470,6 +2470,14 @@ async def sirix_health_check() -> dict[str, str]:
 
 _STATIC_GUI_DIR = Path("/app/static_gui").resolve()
 
+_NO_CACHE_HEADERS = {
+    "Cache-Control": "no-cache, no-store, must-revalidate",
+    "Pragma": "no-cache",
+}
+_IMMUTABLE_ASSET_HEADERS = {
+    "Cache-Control": "public, max-age=31536000, immutable",
+}
+
 @app.get("/", include_in_schema=False, response_model=None)
 @app.get("/{spa_path:path}", include_in_schema=False, response_model=None)
 async def serve_pwa_spa(request: Request, spa_path: str = "") -> Response:
@@ -2477,8 +2485,12 @@ async def serve_pwa_spa(request: Request, spa_path: str = "") -> Response:
     if clean_rel and _STATIC_GUI_DIR.is_dir():
         candidate = (_STATIC_GUI_DIR / clean_rel).resolve()
         if str(candidate).startswith(str(_STATIC_GUI_DIR)) and candidate.is_file():
+            if clean_rel in ("index.html", "sw.js", "manifest.webmanifest"):
+                return FileResponse(path=candidate, headers=_NO_CACHE_HEADERS)
+            if clean_rel.startswith("assets/"):
+                return FileResponse(path=candidate, headers=_IMMUTABLE_ASSET_HEADERS)
             return FileResponse(path=candidate)
     index_html = (_STATIC_GUI_DIR / "index.html").resolve()
     if index_html.is_file():
-        return FileResponse(path=index_html, media_type="text/html")
-    return HTMLResponse("<html><body>SIRIX API Ready</body></html>", status_code=200)
+        return FileResponse(path=index_html, media_type="text/html", headers=_NO_CACHE_HEADERS)
+    return HTMLResponse("<html><body>SIRIX API Ready</body></html>", status_code=200, headers=_NO_CACHE_HEADERS)

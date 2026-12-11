@@ -582,3 +582,35 @@ def test_legacy_single_portfolio_fallback_for_non_balanced_lenses(
     assert tr.status_code == 200
     assert tr.json()["lens_status"] == "AWAITING_NEXT_EOD"
 
+
+def test_pwa_static_cache_control_headers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Verifies SPA shell (/, /index.html) and /sw.js always emit no-cache headers
+    so Cloud Run frontend deployments appear on first load, while content-hashed
+    /assets/* files receive long-lived immutable caching.
+    """
+    import api.main as api_main
+
+    static_dir = tmp_path / "static_gui"
+    (static_dir / "assets").mkdir(parents=True)
+    (static_dir / "index.html").write_text("<html><body>SIRIX</body></html>", encoding="utf-8")
+    (static_dir / "sw.js").write_text("// sw v4", encoding="utf-8")
+    (static_dir / "assets" / "index-abc123.js").write_text("console.log('ok');", encoding="utf-8")
+
+    monkeypatch.setattr(api_main, "_STATIC_GUI_DIR", static_dir.resolve())
+    client = TestClient(api_main.app)
+
+    root_resp = client.get("/")
+    assert root_resp.status_code == 200
+    assert "no-cache" in root_resp.headers.get("cache-control", "")
+    assert "no-store" in root_resp.headers.get("cache-control", "")
+
+    sw_resp = client.get("/sw.js")
+    assert sw_resp.status_code == 200
+    assert "no-cache" in sw_resp.headers.get("cache-control", "")
+    assert "no-store" in sw_resp.headers.get("cache-control", "")
+
+    asset_resp = client.get("/assets/index-abc123.js")
+    assert asset_resp.status_code == 200
+    assert "immutable" in asset_resp.headers.get("cache-control", "")
+
