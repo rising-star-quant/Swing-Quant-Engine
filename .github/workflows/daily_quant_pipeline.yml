@@ -191,6 +191,7 @@ jobs:
           RESET_PORTFOLIO: ${{ github.event.inputs.reset_portfolio == 'true' && 'true' || 'false' }}
           CONFIRM_RESET: ${{ github.event.inputs.confirm_reset }}
           TARGET_DATE: ${{ github.event.inputs.target_date }}
+          NYSE_EVAL_DATE: ${{ steps.market_calendar.outputs.nyse_eval_date }}
         run: |
           if [ "${RESET_PORTFOLIO}" = "true" ]; then
             if [ "${CONFIRM_RESET}" != "RESET_PORTFOLIO_100K" ]; then
@@ -242,8 +243,12 @@ jobs:
             if [ "${FORCE_RUN}" = "true" ]; then
               ARGS+=("--force-run")
             fi
+            # BIZDATE lock: reuse the business date resolved once by the Stage 2 calendar gate
+            # (operator override wins) so every later stage processes the exact same date.
             if [ -n "${TARGET_DATE}" ]; then
               ARGS+=("--date" "${TARGET_DATE}")
+            elif [ -n "${NYSE_EVAL_DATE}" ]; then
+              ARGS+=("--date" "${NYSE_EVAL_DATE}")
             fi
             python -m src.main "${ARGS[@]}"
           fi
@@ -301,6 +306,7 @@ jobs:
         if: ${{ success() && (github.event.inputs.dry_run || 'false') == 'false' && (github.event.inputs.reset_portfolio == 'true' || steps.market_calendar.outputs.is_trading_day == 'true') }}
         env:
           TARGET_DATE: ${{ github.event.inputs.target_date }}
+          NYSE_EVAL_DATE: ${{ steps.market_calendar.outputs.nyse_eval_date }}
           RESET_PORTFOLIO: ${{ github.event.inputs.reset_portfolio == 'true' && 'true' || 'false' }}
         run: |
           set -euo pipefail
@@ -331,7 +337,7 @@ jobs:
             fi
           done
 
-          COMMIT_DATE="${TARGET_DATE}"
+          COMMIT_DATE="${TARGET_DATE:-${NYSE_EVAL_DATE}}"
           if [ -z "${COMMIT_DATE}" ]; then
             COMMIT_DATE="$(TZ='America/New_York' date +'%Y-%m-%d')"
           fi
