@@ -355,3 +355,230 @@ def test_defensive_cash_mode_and_cloud_exporter(
         local_data_dir=isolated_storage.local_data_dir,
     )
     assert prefs.guardrails.zero_override_enforced is True
+
+
+# =============================================================================
+# 4. F04 MULTI-LENS STYLE PARLIAMENT API CONTRACT TESTS
+# =============================================================================
+
+
+def _sample_multi_lens_virtual_portfolio(sniper_as_of: str = "2026-12-09") -> dict:
+    return {
+        "schema_version": "1.0.0",
+        "epoch_id": "EPOCH_001",
+        "state_revision_id": "rev-multi-lens-test-001",
+        "last_updated_utc": "2026-12-10T19:24:55Z",
+        "tenant_portfolios": {
+            "sniper": {
+                "portfolio_id": "00000000-0000-4000-8000-000000000201",
+                "user_id": "00000000-0000-4000-8000-000000000001",
+                "portfolio_name": "Sniper Shadow Portfolio",
+                "lens_id": "sniper",
+                "as_of_date": sniper_as_of,
+                "cash_balance": 100000.0,
+                "total_equity": 100000.0,
+                "max_portfolio_heat_pct": 0.05,
+                "max_concurrent_positions": 4,
+                "open_positions": {},
+                "closed_trades_audit": [
+                    {
+                        "trade_id": "trd-sniper-1",
+                        "ticker": "AMRX",
+                        "index_id": "SP_400",
+                        "lens_id": "sniper",
+                        "entry_date": "2026-12-03",
+                        "exit_date": "2026-12-09",
+                        "entry_price": 20.0,
+                        "exit_price": 23.0,
+                        "shares": 100,
+                        "bars_held": 4,
+                        "exit_reason": "UPPER_BARRIER_TP",
+                        "realized_pnl_dollars": 300.0,
+                        "realized_pnl_pct": 0.15,
+                        "realized_r_multiple": 2.33,
+                    }
+                ],
+            },
+            "balanced": {
+                "portfolio_id": "00000000-0000-4000-8000-000000000101",
+                "user_id": "00000000-0000-4000-8000-000000000001",
+                "portfolio_name": "Balanced Shadow Portfolio",
+                "lens_id": "balanced",
+                "as_of_date": "2026-12-09",
+                "cash_balance": 60000.0,
+                "total_equity": 101200.0,
+                "max_portfolio_heat_pct": 0.06,
+                "max_concurrent_positions": 10,
+                "open_positions": {
+                    "IRWD": {
+                        "ticker": "IRWD",
+                        "index_id": "RUT_2000",
+                        "lens_id": "balanced",
+                        "entry_date": "2026-12-03",
+                        "entry_price": 6.00,
+                        "shares": 1500,
+                        "entry_atr": 0.28,
+                        "initial_stop_price": 5.44,
+                        "trailing_stop_price": 5.44,
+                        "highest_close_since_entry": 6.40,
+                        "take_profit_price": 7.26,
+                        "current_price": 6.40,
+                        "bars_held": 4,
+                        "max_holding_bars": 14,
+                        "initial_risk_dollars": 840.0,
+                        "meta_conviction_scalar": 1.15,
+                    }
+                },
+                "closed_trades_audit": [],
+            },
+            "trend_rider": {
+                "portfolio_id": "00000000-0000-4000-8000-000000000203",
+                "user_id": "00000000-0000-4000-8000-000000000001",
+                "portfolio_name": "Trend Rider Shadow Portfolio",
+                "lens_id": "trend_rider",
+                "as_of_date": "2026-12-09",
+                "cash_balance": 70000.0,
+                "total_equity": 102500.0,
+                "max_portfolio_heat_pct": 0.06,
+                "max_concurrent_positions": 8,
+                "open_positions": {
+                    "IRWD": {
+                        "ticker": "IRWD",
+                        "index_id": "RUT_2000",
+                        "lens_id": "trend_rider",
+                        "entry_date": "2026-12-03",
+                        "entry_price": 6.00,
+                        "shares": 1200,
+                        "entry_atr": 0.28,
+                        "initial_stop_price": 5.30,
+                        "trailing_stop_price": 5.42,
+                        "highest_close_since_entry": 6.40,
+                        "take_profit_price": None,
+                        "current_price": 6.40,
+                        "bars_held": 12,
+                        "max_holding_bars": 60,
+                        "initial_risk_dollars": 840.0,
+                        "meta_conviction_scalar": 1.15,
+                    }
+                },
+                "closed_trades_audit": [],
+            },
+        },
+    }
+
+
+def test_multi_lens_switching_and_uncapped_trend_rider(
+    client: TestClient,
+    isolated_storage: StateStorageAdapter,
+) -> None:
+    isolated_storage.write_root_json(
+        "state/virtual_portfolio.json", _sample_multi_lens_virtual_portfolio()
+    )
+    token = _login_for_tier(client, "trader@sirix.quant")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # Default lens is balanced
+    bal_resp = client.get("/api/v1/portfolio/overview", headers=headers)
+    assert bal_resp.status_code == 200
+    bal = bal_resp.json()
+    assert bal["active_lens"]["lens_id"] == "balanced"
+    assert bal["active_lens"]["max_holding_days"] == 14
+    assert bal["active_lens"]["profit_atr_mult"] == 4.5
+    assert bal["max_positions_cap"] == 10
+    assert bal["summary"]["max_portfolio_heat_pct"] == 6.0
+    assert len(bal["holdings"]) == 1
+    assert bal["holdings"][0]["max_days"] == 14
+
+    # Sniper lens: 0 open positions clean empty state + 5.0% heat cap + 1 closed trade
+    sniper_resp = client.get("/api/v1/portfolio/overview?lens=sniper", headers=headers)
+    assert sniper_resp.status_code == 200
+    sniper = sniper_resp.json()
+    assert sniper["active_lens"]["lens_id"] == "sniper"
+    assert sniper["active_lens"]["max_holding_days"] == 10
+    assert sniper["max_positions_cap"] == 4
+    assert sniper["summary"]["max_portfolio_heat_pct"] == 5.0
+    assert sniper["defensive_cash_mode"] is True
+    assert sniper["holdings"] == []
+    assert sniper["audit_badge"]["closed_trades_count"] == 1
+
+    # Trend Rider lens: 60d horizon + uncapped Take-Profit (None) in deep-dive inspector
+    tr_resp = client.get("/api/v1/portfolio/overview?lens=trend_rider", headers=headers)
+    assert tr_resp.status_code == 200
+    tr = tr_resp.json()
+    assert tr["active_lens"]["lens_id"] == "trend_rider"
+    assert tr["active_lens"]["profit_atr_mult"] is None
+    assert tr["holdings"][0]["max_days"] == 60
+    assert tr["holdings"][0]["timeline_phase"] == "FRESH"  # 12/60 = 20% <= 50%
+
+    dd_resp = client.get("/api/v1/positions/IRWD?lens=trend_rider", headers=headers)
+    assert dd_resp.status_code == 200
+    dd = dd_resp.json()
+    assert dd["lens_id"] == "trend_rider"
+    assert dd["barriers"]["take_profit"] is None
+    assert dd["barriers"]["max_days"] == 60
+    assert dd["barriers"]["chandelier_atr_mult"] == 3.5
+
+    # Per-lens audit log isolation
+    sniper_audit = client.get("/api/v1/audit-log?lens=sniper", headers=headers).json()
+    assert sniper_audit["total_count"] == 1
+    assert sniper_audit["items"][0]["ticker"] == "AMRX"
+    assert sniper_audit["items"][0]["r_multiple"] == 2.33
+
+    tr_audit = client.get("/api/v1/audit-log?lens=trend_rider", headers=headers).json()
+    assert tr_audit["total_count"] == 0
+
+
+def test_parliament_comparison_and_stale_epoch_clipping(
+    client: TestClient,
+    isolated_storage: StateStorageAdapter,
+) -> None:
+    # Sniper lags by 2 days (>24h drift) relative to balanced & trend_rider
+    isolated_storage.write_root_json(
+        "state/virtual_portfolio.json",
+        _sample_multi_lens_virtual_portfolio(sniper_as_of="2026-12-07"),
+    )
+    token = _login_for_tier(client, "trader@sirix.quant")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    comp_resp = client.get("/api/v1/parliament/comparison", headers=headers)
+    assert comp_resp.status_code == 200
+    comp = comp_resp.json()
+    assert len(comp["lenses"]) == 3
+    by_id = {c["lens_id"]: c for c in comp["lenses"]}
+    assert by_id["sniper"]["is_stale_epoch"] is True
+    assert by_id["balanced"]["is_stale_epoch"] is False
+    assert by_id["trend_rider"]["is_stale_epoch"] is False
+    # Equity series must clip to latest common date (2026-12-07)
+    assert comp["aligned_equity_series"][-1]["date"] == "2026-12-07"
+
+
+def test_legacy_single_portfolio_fallback_for_non_balanced_lenses(
+    client: TestClient,
+    isolated_storage: StateStorageAdapter,
+) -> None:
+    # Flat pre-E.2 virtual_portfolio.json without tenant_portfolios
+    isolated_storage.write_root_json(
+        "state/virtual_portfolio.json",
+        {
+            "as_of_date": "2026-12-09",
+            "cash_balance": 100000.0,
+            "total_equity": 100000.0,
+            "open_positions": {},
+            "closed_trades_audit": [],
+        },
+    )
+    token = _login_for_tier(client, "trader@sirix.quant")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    bal = client.get("/api/v1/portfolio/overview?lens=balanced", headers=headers)
+    assert bal.status_code == 200
+    assert bal.json()["lens_status"] == "ACTIVE"
+
+    sniper = client.get("/api/v1/portfolio/overview?lens=sniper", headers=headers)
+    assert sniper.status_code == 200
+    assert sniper.json()["lens_status"] == "AWAITING_NEXT_EOD"
+
+    tr = client.get("/api/v1/portfolio/overview?lens=trend_rider", headers=headers)
+    assert tr.status_code == 200
+    assert tr.json()["lens_status"] == "AWAITING_NEXT_EOD"
+

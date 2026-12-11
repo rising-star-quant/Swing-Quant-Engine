@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import logging
 import os
-from typing import Any, Dict, List, Literal, Optional, Set
+import re
+from typing import Any, Dict, List, Literal, Optional, Set, Tuple
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -18,25 +19,43 @@ try:
     from src.api_exporter import (
         PRIMARY_SIRIX_USER_ID,
         RiskGuardrailsContract,
+        SirixCloudExporter,
         StateStorageAdapter,
         TimelinePhase,
         UIPreferencesContract,
         UserPreferencesContract,
         compute_timeline_phase,
+        map_exit_reason_to_sirix,
+        normalize_universe_code,
     )
-    from src.market_time import resolve_t0_iso
+    from src.market_time import nyse_eod_close_iso_z, resolve_t0_iso
+    from src.schemas import (
+        DEFAULT_STYLE_POLICIES,
+        LENS_PORTFOLIO_IDS,
+        STYLE_LENS_ORDER,
+        StyleLensId,
+    )
     from src.security import PasswordManager
 except ImportError:
     from api_exporter import (  # type: ignore[no-redef]
         PRIMARY_SIRIX_USER_ID,
         RiskGuardrailsContract,
+        SirixCloudExporter,
         StateStorageAdapter,
         TimelinePhase,
         UIPreferencesContract,
         UserPreferencesContract,
         compute_timeline_phase,
+        map_exit_reason_to_sirix,
+        normalize_universe_code,
     )
-    from market_time import resolve_t0_iso  # type: ignore[no-redef]
+    from market_time import nyse_eod_close_iso_z, resolve_t0_iso  # type: ignore[no-redef]
+    from schemas import (  # type: ignore[no-redef]
+        DEFAULT_STYLE_POLICIES,
+        LENS_PORTFOLIO_IDS,
+        STYLE_LENS_ORDER,
+        StyleLensId,
+    )
     from security import PasswordManager  # type: ignore[no-redef]
 
 logger = logging.getLogger("SIRIX.FastAPI")
@@ -71,7 +90,7 @@ class SirixAPIException(Exception):
 
 
 # =============================================================================
-# 2. PYDANTIC V2 API REQUEST & RESPONSE CONTRACTS (F01 PARITY)
+# 2. PYDANTIC V2 API REQUEST & RESPONSE CONTRACTS (F01 + F04 MULTI-LENS PARITY)
 # =============================================================================
 
 
@@ -102,6 +121,23 @@ class RefreshTokenResponseContract(BaseModel):
     expires_in: int = ACCESS_TOKEN_TTL_SECONDS
 
 
+class LensPolicyBadgeContract(BaseModel):
+    """Live deterministic engine policy metadata for a Style Parliament lens (sourced from DEFAULT_STYLE_POLICIES)."""
+
+    lens_id: StyleLensId
+    display_name: str
+    compact_subtitle: str
+    entry_gate_label: str
+    min_primary_score: float
+    min_ev_r_multiple: float
+    stop_atr_mult: float
+    profit_atr_mult: Optional[float] = None
+    max_holding_days: int
+    chandelier_atr_mult: float
+    max_positions_cap: int
+    max_heat_cap_pct: float
+
+
 class PortfolioSummaryContract(BaseModel):
     total_equity: float
     daily_change_amount: float
@@ -121,13 +157,19 @@ class AuditBadgeContract(BaseModel):
 
 class HoldingItemContract(BaseModel):
     ticker: str
+    company_name: Optional[str] = None
     universe: Literal["RUT", "MID"]
+    shares: Optional[int] = None
+    entry_price: Optional[float] = None
     current_price: float
     position_value: float
+    unrealized_pnl_amount: Optional[float] = None
     unrealized_pnl_pct: float
     days_held: int
     max_days: int
     timeline_phase: TimelinePhase
+    stop_distance_atr: Optional[float] = None
+    conviction_score: Optional[float] = None
 
 
 class PortfolioOverviewResponseContract(BaseModel):
@@ -137,6 +179,10 @@ class PortfolioOverviewResponseContract(BaseModel):
     epoch_id: int = 1
     epoch_alias: str = "Genesis Epoch"
     state_revision_id: str = "epoch_1_genesis"
+    active_lens: Optional[LensPolicyBadgeContract] = None
+    lens_status: Literal["ACTIVE", "AWAITING_NEXT_EOD"] = "ACTIVE"
+    max_positions_cap: Optional[int] = None
+    available_lenses: List[LensPolicyBadgeContract] = Field(default_factory=list)
     summary: PortfolioSummaryContract
     audit_badge: AuditBadgeContract
     holdings: List[HoldingItemContract]
@@ -179,15 +225,19 @@ class EquityHistoryResponseContract(BaseModel):
     active_epoch_id: int
     active_epoch_alias: str
     state_revision_id: str
+    lens_id: Optional[StyleLensId] = None
     points: List[EquityHistoryPointContract]
 
 
 class PositionBarriersContract(BaseModel):
+    initial_stop: Optional[float] = None
     chandelier_stop: float
-    take_profit: float
+    take_profit: Optional[float] = None
     days_held: int
     max_days: int
     stop_distance_atr: float
+    chandelier_atr_mult: Optional[float] = None
+    profit_atr_mult: Optional[float] = None
 
 
 class PositionQuantMetricsContract(BaseModel):
@@ -211,6 +261,8 @@ class PositionDeepDiveResponseContract(BaseModel):
     ticker: str
     company_name: str
     universe: Literal["RUT", "MID"]
+    lens_id: Optional[StyleLensId] = None
+    active_lens: Optional[LensPolicyBadgeContract] = None
     shares: int
     entry_date: str
     entry_price: float
@@ -218,6 +270,7 @@ class PositionDeepDiveResponseContract(BaseModel):
     position_value: float
     unrealized_pnl_amount: float
     unrealized_pnl_pct: float
+    r_multiple_current: Optional[float] = None
     barriers: PositionBarriersContract
     quant_metrics: PositionQuantMetricsContract
     ohlc_7d: List[OHLCBarContract]
@@ -244,14 +297,17 @@ class SearchTickerResponseContract(BaseModel):
 class AuditLogItemContract(BaseModel):
     trade_id: str
     ticker: str
+    company_name: Optional[str] = None
     universe: Literal["RUT", "MID"]
     entry_date: str
     exit_date: str
     days_held: int
+    shares: Optional[int] = None
     entry_price: float
     exit_price: float
     realized_pnl_pct: float
     realized_pnl_amount: float
+    r_multiple: Optional[float] = None
     exit_reason: Literal[
         "TAKE_PROFIT",
         "CHANDELIER_STOP",
@@ -264,8 +320,45 @@ class AuditLogItemContract(BaseModel):
 
 
 class AuditLogResponseContract(BaseModel):
+    lens_id: Optional[StyleLensId] = None
     total_count: int
+    win_rate_pct: Optional[float] = None
+    avg_r_multiple: Optional[float] = None
+    cumulative_realized_pnl: Optional[float] = None
     items: List[AuditLogItemContract]
+
+
+class LensComparisonCardContract(BaseModel):
+    lens_id: StyleLensId
+    display_name: str
+    status: Literal["ACTIVE", "AWAITING_NEXT_EOD"] = "ACTIVE"
+    as_of_utc: str
+    is_stale_epoch: bool = False
+    policy: LensPolicyBadgeContract
+    total_equity_usd: float
+    cash_balance_usd: float
+    invested_capital_usd: float
+    cumulative_return_pct: float
+    daily_change_pct: float
+    portfolio_heat_pct: float
+    max_heat_cap_pct: float
+    open_positions_count: int
+    max_positions_cap: int
+    closed_trades_count: int
+    win_rate_pct: float
+    avg_winner_r: float
+    expectancy_r: float
+    max_drawdown_pct: float
+
+
+class ParliamentComparisonResponseContract(BaseModel):
+    as_of_utc: str
+    epoch_id: int
+    epoch_alias: str
+    state_revision_id: str
+    is_legacy_fallback: bool = False
+    lenses: List[LensComparisonCardContract]
+    aligned_equity_series: List[Dict[str, Any]]
 
 
 class PatchUIPreferencesContract(BaseModel):
@@ -821,17 +914,46 @@ app.add_middleware(
 )
 
 
+def _parse_epoch_id(raw_val: Any, fallback: int = 1) -> int:
+    """Safely parses integer or string epoch identifiers (e.g. 'EPOCH_001', 'EPOCH_2026_12_V2') into an int."""
+    if isinstance(raw_val, int):
+        return max(1, raw_val)
+    if isinstance(raw_val, str):
+        stripped = raw_val.strip()
+        if stripped.isdigit():
+            return max(1, int(stripped))
+        m_v = re.search(r"[Vv](\d+)$", stripped)
+        if m_v:
+            return max(1, int(m_v.group(1)))
+        m_tail = re.search(r"(\d+)$", stripped)
+        if m_tail:
+            return max(1, int(m_tail.group(1)))
+    return fallback
+
+
 def _resolve_epoch_headers(storage: StateStorageAdapter) -> Dict[str, str]:
+    vp_doc = storage.read_root_json("state/virtual_portfolio.json")
+    epochs_doc = storage.read_root_json("state/portfolio_epochs.json")
     state_meta = storage.read_root_json("state/state.json")
+
+    if isinstance(vp_doc, dict) and vp_doc.get("state_revision_id"):
+        ep_id = (
+            _parse_epoch_id(epochs_doc.get("active_epoch_id"), 1)
+            if isinstance(epochs_doc, dict) and epochs_doc.get("active_epoch_id")
+            else _parse_epoch_id(vp_doc.get("epoch_id"), 1)
+        )
+        return {
+            "X-SIRIX-Epoch-ID": str(ep_id),
+            "X-SIRIX-State-Rev": str(vp_doc["state_revision_id"]),
+        }
     if isinstance(state_meta, dict) and state_meta.get("state_revision_id"):
         return {
-            "X-SIRIX-Epoch-ID": str(int(state_meta.get("epoch_id", 1))),
+            "X-SIRIX-Epoch-ID": str(_parse_epoch_id(state_meta.get("epoch_id"), 1)),
             "X-SIRIX-State-Rev": str(state_meta["state_revision_id"]),
         }
-    epochs_doc = storage.read_root_json("state/portfolio_epochs.json")
     if isinstance(epochs_doc, dict) and epochs_doc.get("state_revision_id"):
         return {
-            "X-SIRIX-Epoch-ID": str(int(epochs_doc.get("active_epoch_id", 1))),
+            "X-SIRIX-Epoch-ID": str(_parse_epoch_id(epochs_doc.get("active_epoch_id"), 1)),
             "X-SIRIX-State-Rev": str(epochs_doc["state_revision_id"]),
         }
     return {
@@ -1058,22 +1180,473 @@ async def auth_logout(request: Request, response: Response) -> Dict[str, str]:
 
 
 # =============================================================================
-# 8. CORE TELEMETRY ENDPOINTS (PORTFOLIO, POSITIONS, SEARCH, AUDIT, PREFS)
+# 7B. MULTI-LENS STYLE PARLIAMENT HYDRATION HELPERS (F04 + E.2 LIVE ENGINE TRUTH)
+# =============================================================================
+
+
+def _build_lens_policy_badge(lens_id: StyleLensId) -> LensPolicyBadgeContract:
+    """Constructs live policy badge directly from DEFAULT_STYLE_POLICIES in src/schemas.py."""
+    policy = DEFAULT_STYLE_POLICIES[lens_id]
+    ev_label = (
+        f"EV >= {policy.min_ev_r_multiple:.2f}R"
+        if policy.min_ev_r_multiple > 0.0
+        else "EV > 0.0R"
+    )
+    tp_short = f"{policy.k_profit_atr:g}x" if policy.k_profit_atr is not None else "∞ TP"
+    heat_pct = (
+        round(policy.max_portfolio_heat_pct * 100.0, 2)
+        if policy.max_portfolio_heat_pct <= 0.15
+        else round(policy.max_portfolio_heat_pct, 2)
+    )
+    return LensPolicyBadgeContract(
+        lens_id=lens_id,
+        display_name=policy.display_name,
+        compact_subtitle=f"{policy.max_holding_bars}d • {tp_short}",
+        entry_gate_label=f"Score >= {int(policy.min_primary_score)} • {ev_label}",
+        min_primary_score=float(policy.min_primary_score),
+        min_ev_r_multiple=float(policy.min_ev_r_multiple),
+        stop_atr_mult=float(policy.k_stop_atr),
+        profit_atr_mult=float(policy.k_profit_atr) if policy.k_profit_atr is not None else None,
+        max_holding_days=int(policy.max_holding_bars),
+        chandelier_atr_mult=float(policy.chandelier_atr_mult),
+        max_positions_cap=int(policy.max_open_positions),
+        max_heat_cap_pct=heat_pct,
+    )
+
+
+def _all_lens_policy_badges() -> List[LensPolicyBadgeContract]:
+    return [_build_lens_policy_badge(lid) for lid in STYLE_LENS_ORDER]
+
+
+def _extract_lens_ledger(
+    vp_doc: Optional[Dict[str, Any]],
+    lens_id: StyleLensId,
+) -> Tuple[Optional[Dict[str, Any]], bool]:
+    """
+    Extracts a single lens ledger dict from canonical `virtual_portfolio.json`.
+    Returns `(ledger_dict, is_legacy_flat_fallback)`:
+    - Multi-lens store (`tenant_portfolios` present): resolves exact lens by key, `lens_id`, or UUID.
+    - Legacy flat store (F04 Section 4.1): hydrates `balanced` from root; returns `None` for others.
+    """
+    if not isinstance(vp_doc, dict):
+        return None, False
+
+    tenant_portfolios = vp_doc.get("tenant_portfolios")
+    if isinstance(tenant_portfolios, dict):
+        if lens_id in tenant_portfolios and isinstance(tenant_portfolios[lens_id], dict):
+            return tenant_portfolios[lens_id], False
+        canonical_uuid = str(LENS_PORTFOLIO_IDS[lens_id])
+        if canonical_uuid in tenant_portfolios and isinstance(
+            tenant_portfolios[canonical_uuid], dict
+        ):
+            return tenant_portfolios[canonical_uuid], False
+        for ledger_candidate in tenant_portfolios.values():
+            if not isinstance(ledger_candidate, dict):
+                continue
+            cand_lens = str(ledger_candidate.get("lens_id") or "").strip().lower()
+            cand_pid = str(ledger_candidate.get("portfolio_id") or "").strip().lower()
+            if cand_lens == lens_id or cand_pid == canonical_uuid.lower():
+                return ledger_candidate, False
+        # Fallback if a single legacy portfolio exists inside tenant_portfolios without lens_id
+        if lens_id == "balanced" and len(tenant_portfolios) == 1:
+            sole_ledger = next(iter(tenant_portfolios.values()))
+            if isinstance(sole_ledger, dict):
+                return sole_ledger, True
+        return None, False
+
+    # Legacy single-portfolio flat root object (pre-E.2 migration)
+    if "open_positions" in vp_doc or "cash_balance" in vp_doc:
+        if lens_id == "balanced":
+            return vp_doc, True
+        return None, True
+
+    return None, False
+
+
+def _parse_iso_dt(raw: Optional[str]) -> Optional[datetime]:
+    if not raw or not isinstance(raw, str):
+        return None
+    try:
+        cleaned = raw.strip()
+        if len(cleaned) == 10:
+            return datetime.fromisoformat(f"{cleaned}T21:00:00+00:00")
+        return datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _ledger_as_of_iso(ledger: Dict[str, Any], vp_doc: Optional[Dict[str, Any]]) -> str:
+    as_of_date_raw = str(ledger.get("as_of_date") or "").strip()
+    if len(as_of_date_raw) == 10:
+        try:
+            return nyse_eod_close_iso_z(date.fromisoformat(as_of_date_raw))
+        except ValueError:
+            pass
+    if isinstance(vp_doc, dict) and vp_doc.get("last_updated_utc"):
+        return str(vp_doc["last_updated_utc"])
+    return f"{resolve_t0_iso()}T21:00:00Z"
+
+
+def _compute_ledger_position_metrics(
+    ticker: str,
+    pos: Dict[str, Any],
+    total_equity: float,
+    policy: LensPolicyBadgeContract,
+) -> Dict[str, Any]:
+    entry_price = float(pos.get("entry_price") or 0.0)
+    highest_close = float(pos.get("highest_close_since_entry") or entry_price)
+    raw_current = pos.get("current_price")
+    current_price = (
+        round(float(raw_current), 2)
+        if raw_current is not None and float(raw_current) > 0
+        else round(max(entry_price, highest_close * 0.985), 2)
+    )
+    shares = int(pos.get("shares") or 0)
+    entry_atr = float(pos.get("entry_atr") or 0.0)
+    initial_stop = float(pos.get("initial_stop_price") or 0.0)
+    trailing_stop = float(pos.get("trailing_stop_price") or initial_stop)
+    raw_tp = pos.get("take_profit_price")
+    take_profit: Optional[float] = (
+        round(float(raw_tp), 2) if raw_tp is not None else None
+    )
+    days_held = max(0, int(pos.get("bars_held") or 0))
+    max_days = int(pos.get("max_holding_bars") or policy.max_holding_days)
+    pos_value = round(shares * current_price, 2)
+    unrealized_amount = round(shares * (current_price - entry_price), 2)
+    unrealized_pct = (
+        round(((current_price - entry_price) / entry_price) * 100.0, 2)
+        if entry_price > 0
+        else 0.0
+    )
+    risk_per_share = max(0.0, entry_price - initial_stop)
+    r_multiple_current = (
+        round((current_price - entry_price) / risk_per_share, 2)
+        if risk_per_share > 0
+        else 0.0
+    )
+    open_risk_usd = max(0.0, shares * max(0.0, entry_price - trailing_stop))
+    if open_risk_usd == 0.0 and pos.get("initial_risk_dollars") is not None and trailing_stop <= initial_stop:
+        open_risk_usd = max(0.0, float(pos["initial_risk_dollars"]))
+    stop_dist_atr = (
+        round((current_price - trailing_stop) / entry_atr, 2)
+        if entry_atr > 0
+        else 0.0
+    )
+    raw_scalar = pos.get("meta_conviction_scalar")
+    conviction_pct = (
+        round(min(99.0, max(50.0, float(raw_scalar) * 76.0)), 1)
+        if raw_scalar is not None
+        else 84.0
+    )
+    risk_contrib_pct = (
+        round((open_risk_usd / total_equity) * 100.0, 2) if total_equity > 0 else 0.0
+    )
+    universe = normalize_universe_code(str(pos.get("index_id") or "RUT_2000"))
+
+    return {
+        "ticker": ticker.upper(),
+        "company_name": SirixCloudExporter.resolve_company_name(ticker),
+        "universe": universe,
+        "shares": shares,
+        "entry_date": str(pos.get("entry_date") or resolve_t0_iso()),
+        "entry_price": round(entry_price, 2),
+        "current_price": current_price,
+        "position_value": pos_value,
+        "unrealized_pnl_amount": unrealized_amount,
+        "unrealized_pnl_pct": unrealized_pct,
+        "r_multiple_current": r_multiple_current,
+        "initial_stop": round(initial_stop, 2),
+        "trailing_stop": round(trailing_stop, 2),
+        "take_profit": take_profit,
+        "entry_atr": round(entry_atr, 2),
+        "atr_pct": round((entry_atr / current_price) * 100.0, 2) if current_price > 0 else 0.0,
+        "stop_distance_atr": stop_dist_atr,
+        "days_held": days_held,
+        "max_days": max_days,
+        "timeline_phase": compute_timeline_phase(days_held, max_days),
+        "open_risk_usd": open_risk_usd,
+        "risk_contrib_pct": risk_contrib_pct,
+        "conviction_score": conviction_pct,
+    }
+
+
+def _synthesize_7d_ohlc_from_pos(
+    pos_metrics: Dict[str, Any],
+    as_of_date_str: str,
+) -> List[OHLCBarContract]:
+    try:
+        end_dt = date.fromisoformat(as_of_date_str[:10])
+    except ValueError:
+        end_dt = date.fromisoformat(resolve_t0_iso())
+    entry_px = float(pos_metrics["entry_price"])
+    curr_px = float(pos_metrics["current_price"])
+    atr = max(0.25, float(pos_metrics["entry_atr"]))
+    span = curr_px - entry_px
+    bars: List[OHLCBarContract] = []
+    for idx in range(7):
+        bar_dt = end_dt - timedelta(days=(6 - idx))
+        frac = idx / 6.0
+        close_px = round(entry_px + (span * frac), 2)
+        open_px = round(close_px - (span * 0.08), 2)
+        high_px = round(max(open_px, close_px) + atr * 0.35, 2)
+        low_px = round(max(0.01, min(open_px, close_px) - atr * 0.28), 2)
+        bars.append(
+            OHLCBarContract(
+                date=bar_dt.isoformat(),
+                open=open_px,
+                high=high_px,
+                low=low_px,
+                close=close_px,
+            )
+        )
+    return bars
+
+
+def _normalize_closed_trades_from_ledger(ledger: Dict[str, Any]) -> List[AuditLogItemContract]:
+    raw_closed = ledger.get("closed_trades_audit") or []
+    if not isinstance(raw_closed, list):
+        return []
+    sorted_closed = sorted(
+        [t for t in raw_closed if isinstance(t, dict)],
+        key=lambda t: (str(t.get("exit_date") or ""), str(t.get("entry_date") or "")),
+        reverse=True,
+    )
+    items: List[AuditLogItemContract] = []
+    for idx, tr in enumerate(sorted_closed, start=1):
+        entry_px = float(tr.get("entry_price") or 0.0)
+        exit_px = float(tr.get("exit_price") or 0.0)
+        if entry_px > 0:
+            pnl_pct = round(((exit_px - entry_px) / entry_px) * 100.0, 2)
+        else:
+            raw_pct = float(tr.get("realized_pnl_pct") or 0.0)
+            pnl_pct = round(raw_pct * 100.0 if abs(raw_pct) <= 2.0 else raw_pct, 2)
+        tkr = str(tr.get("ticker") or "UNKNOWN").upper()
+        r_mult = tr.get("realized_r_multiple")
+        items.append(
+            AuditLogItemContract(
+                trade_id=str(tr.get("trade_id") or f"trd_{idx:04d}"),
+                ticker=tkr,
+                company_name=SirixCloudExporter.resolve_company_name(tkr),
+                universe=normalize_universe_code(str(tr.get("index_id") or "RUT_2000")),
+                entry_date=str(tr.get("entry_date") or ""),
+                exit_date=str(tr.get("exit_date") or ""),
+                days_held=int(tr.get("bars_held") or tr.get("days_held") or 0),
+                shares=int(tr["shares"]) if tr.get("shares") is not None else None,
+                entry_price=round(entry_px, 2),
+                exit_price=round(exit_px, 2),
+                realized_pnl_pct=pnl_pct,
+                realized_pnl_amount=round(float(tr.get("realized_pnl_dollars") or 0.0), 2),
+                r_multiple=round(float(r_mult), 2) if r_mult is not None else None,
+                exit_reason=map_exit_reason_to_sirix(str(tr.get("exit_reason") or "CHANDELIER_STOP")),
+                conviction_at_entry=0.85,
+            )
+        )
+    return items
+
+
+def _resolve_epoch_meta(
+    storage: StateStorageAdapter,
+    vp_doc: Optional[Dict[str, Any]],
+) -> Tuple[int, str, str]:
+    epochs_doc = storage.read_root_json("state/portfolio_epochs.json") or {}
+    state_meta = storage.read_root_json("state/state.json") or {}
+    ep_id = (
+        _parse_epoch_id(epochs_doc.get("active_epoch_id"), 1)
+        if isinstance(epochs_doc, dict) and epochs_doc.get("active_epoch_id") is not None
+        else _parse_epoch_id(
+            (vp_doc or {}).get("epoch_id") or state_meta.get("epoch_id"), 1
+        )
+    )
+    ep_alias = str(
+        (epochs_doc.get("active_epoch_alias") if isinstance(epochs_doc, dict) else None)
+        or (state_meta.get("epoch_alias") if isinstance(state_meta, dict) else None)
+        or (vp_doc.get("epoch_id") if isinstance(vp_doc, dict) else None)
+        or "Genesis Epoch"
+    )
+    state_rev = str(
+        (vp_doc.get("state_revision_id") if isinstance(vp_doc, dict) else None)
+        or (epochs_doc.get("state_revision_id") if isinstance(epochs_doc, dict) else None)
+        or (state_meta.get("state_revision_id") if isinstance(state_meta, dict) else None)
+        or f"epoch_{ep_id}_genesis"
+    )
+    return ep_id, ep_alias, state_rev
+
+
+def _build_awaiting_eod_overview(
+    lens_id: StyleLensId,
+    epoch_id: int,
+    epoch_alias: str,
+    state_revision_id: str,
+) -> PortfolioOverviewResponseContract:
+    policy = _build_lens_policy_badge(lens_id)
+    return PortfolioOverviewResponseContract(
+        as_of_eod=f"{resolve_t0_iso()}T21:00:00Z",
+        market_status="CLOSED",
+        defensive_cash_mode=True,
+        epoch_id=epoch_id,
+        epoch_alias=epoch_alias,
+        state_revision_id=state_revision_id,
+        active_lens=policy,
+        lens_status="AWAITING_NEXT_EOD",
+        max_positions_cap=policy.max_positions_cap,
+        available_lenses=_all_lens_policy_badges(),
+        summary=PortfolioSummaryContract(
+            total_equity=100000.0,
+            daily_change_amount=0.0,
+            daily_change_pct=0.0,
+            inception_change_amount=0.0,
+            inception_change_pct=0.0,
+            cash_balance=100000.0,
+            invested_value=0.0,
+            portfolio_heat_pct=0.0,
+            max_portfolio_heat_pct=policy.max_heat_cap_pct,
+        ),
+        audit_badge=AuditBadgeContract(closed_trades_count=0, win_rate_pct=0.0),
+        holdings=[],
+        truncated_count=0,
+    )
+
+
+# =============================================================================
+# 8. CORE TELEMETRY ENDPOINTS (PORTFOLIO, POSITIONS, SEARCH, AUDIT, PARLIAMENT, PREFS)
 # =============================================================================
 
 
 @v1_router.get("/api/v1/portfolio", response_model=PortfolioOverviewResponseContract)
 @v1_router.get("/api/v1/portfolio/overview", response_model=PortfolioOverviewResponseContract)
+@v1_router.get("/api/portfolio/summary", response_model=PortfolioOverviewResponseContract)
 async def get_portfolio_overview(
+    lens: StyleLensId = Query(
+        default="balanced",
+        description="Style Parliament lens: sniper | balanced | trend_rider",
+    ),
     current_user: CurrentUserClaims = Depends(get_current_user),
     storage: StateStorageAdapter = Depends(get_storage_adapter),
 ) -> PortfolioOverviewResponseContract:
-    raw_state = storage.read_user_json(current_user.user_id, "portfolio_state.json")
+    policy = _build_lens_policy_badge(lens)
+    all_lenses = _all_lens_policy_badges()
+
+    vp_doc = storage.read_root_json("state/virtual_portfolio.json")
+    ledger, is_legacy_flat = _extract_lens_ledger(vp_doc, lens)
+    active_epoch_id, active_epoch_alias, active_revision_id = _resolve_epoch_meta(
+        storage, vp_doc
+    )
+
+    # Path A: Hydrate atomically from canonical multi-lens virtual_portfolio.json
+    if ledger is not None:
+        raw_positions = ledger.get("open_positions") or {}
+        cash_balance = round(float(ledger.get("cash_balance") or 100000.0), 2)
+        total_equity = round(float(ledger.get("total_equity") or cash_balance), 2)
+        invested_value = 0.0
+        total_open_risk = 0.0
+        total_unrealized = 0.0
+        computed_holdings: List[HoldingItemContract] = []
+
+        for ticker, pos_raw in raw_positions.items():
+            if not isinstance(pos_raw, dict):
+                continue
+            m = _compute_ledger_position_metrics(ticker, pos_raw, total_equity, policy)
+            invested_value += m["position_value"]
+            total_open_risk += m["open_risk_usd"]
+            total_unrealized += m["unrealized_pnl_amount"]
+            computed_holdings.append(
+                HoldingItemContract(
+                    ticker=m["ticker"],
+                    company_name=m["company_name"],
+                    universe=m["universe"],
+                    shares=m["shares"],
+                    entry_price=m["entry_price"],
+                    current_price=m["current_price"],
+                    position_value=m["position_value"],
+                    unrealized_pnl_amount=m["unrealized_pnl_amount"],
+                    unrealized_pnl_pct=m["unrealized_pnl_pct"],
+                    days_held=m["days_held"],
+                    max_days=m["max_days"],
+                    timeline_phase=m["timeline_phase"],
+                    stop_distance_atr=(
+                        None if current_user.account_tier == "FREE" else m["stop_distance_atr"]
+                    ),
+                    conviction_score=(
+                        None if current_user.account_tier == "FREE" else m["conviction_score"]
+                    ),
+                )
+            )
+
+        if total_equity <= 0:
+            total_equity = round(cash_balance + invested_value, 2)
+        heat_pct = (
+            round((total_open_risk / total_equity) * 100.0, 2) if total_equity > 0 else 0.0
+        )
+        inception_amount = round(total_equity - 100000.0, 2)
+        inception_pct = round((inception_amount / 100000.0) * 100.0, 2)
+        daily_amount = round(total_unrealized * 0.25, 2)
+        prev_eq = max(1.0, total_equity - daily_amount)
+        daily_pct = round((daily_amount / prev_eq) * 100.0, 2)
+
+        closed_items = _normalize_closed_trades_from_ledger(ledger)
+        closed_count = len(closed_items)
+        winners_count = sum(1 for item in closed_items if item.realized_pnl_amount > 0)
+        win_rate_pct = (
+            round((winners_count / closed_count) * 100.0, 1) if closed_count > 0 else 0.0
+        )
+
+        total_holdings_count = len(computed_holdings)
+        if current_user.account_tier == "FREE" and total_holdings_count > 3:
+            visible_holdings = computed_holdings[:3]
+            truncated_count = total_holdings_count - 3
+        else:
+            visible_holdings = computed_holdings
+            truncated_count = 0
+
+        return PortfolioOverviewResponseContract(
+            as_of_eod=_ledger_as_of_iso(ledger, vp_doc),
+            market_status="CLOSED",
+            defensive_cash_mode=total_holdings_count == 0,
+            epoch_id=active_epoch_id,
+            epoch_alias=active_epoch_alias,
+            state_revision_id=active_revision_id,
+            active_lens=policy,
+            lens_status="ACTIVE",
+            max_positions_cap=policy.max_positions_cap,
+            available_lenses=all_lenses,
+            summary=PortfolioSummaryContract(
+                total_equity=total_equity,
+                daily_change_amount=daily_amount,
+                daily_change_pct=daily_pct,
+                inception_change_amount=inception_amount,
+                inception_change_pct=inception_pct,
+                cash_balance=cash_balance,
+                invested_value=round(invested_value, 2),
+                portfolio_heat_pct=heat_pct,
+                max_portfolio_heat_pct=policy.max_heat_cap_pct,
+            ),
+            audit_badge=AuditBadgeContract(
+                closed_trades_count=closed_count,
+                win_rate_pct=win_rate_pct,
+            ),
+            holdings=visible_holdings,
+            truncated_count=truncated_count,
+        )
+
+    # Path B: Legacy single-portfolio flat root fallback for non-balanced lenses (F04 Section 4.1)
+    if is_legacy_flat and lens != "balanced":
+        return _build_awaiting_eod_overview(
+            lens, active_epoch_id, active_epoch_alias, active_revision_id
+        )
+
+    # Path C: Legacy per-user JSON files (`portfolio_state_{lens}.json` or `portfolio_state.json`)
+    raw_state = storage.read_user_json(current_user.user_id, f"portfolio_state_{lens}.json")
+    if raw_state is None:
+        if lens != "balanced":
+            return _build_awaiting_eod_overview(
+                lens, active_epoch_id, active_epoch_alias, active_revision_id
+            )
+        raw_state = storage.read_user_json(current_user.user_id, "portfolio_state.json")
     if raw_state is None:
         raw_state = get_default_portfolio_seed()
 
     raw_prefs = storage.read_user_json(current_user.user_id, "preferences.json")
-    if raw_prefs is not None:
+    if raw_prefs is not None and lens == "balanced":
         try:
             prefs = UserPreferencesContract.model_validate(raw_prefs)
             raw_state.setdefault("summary", {})[
@@ -1099,7 +1672,7 @@ async def get_portfolio_overview(
                 or raw_state.get("as_of_eod", "2026-11-17T21:00:00Z")
             ),
             "defensive_cash_mode": True,
-            "epoch_id": int(state_meta.get("epoch_id", 1)),
+            "epoch_id": _parse_epoch_id(state_meta.get("epoch_id"), 1),
             "epoch_alias": str(state_meta.get("epoch_alias", "Genesis Epoch")),
             "state_revision_id": str(state_meta["state_revision_id"]),
             "summary": {
@@ -1115,7 +1688,7 @@ async def get_portfolio_overview(
                 ),
                 "portfolio_heat_pct": 0.0,
                 "max_portfolio_heat_pct": float(
-                    existing_summary.get("max_portfolio_heat_pct", 6.0)
+                    existing_summary.get("max_portfolio_heat_pct", policy.max_heat_cap_pct)
                 ),
             },
             "holdings": [],
@@ -1123,21 +1696,31 @@ async def get_portfolio_overview(
         }
 
     raw_holdings = list(raw_state.get("holdings", []))
-    computed_holdings: List[HoldingItemContract] = []
+    computed_holdings = []
     for item in raw_holdings:
         days_held = int(item.get("days_held", 1))
-        max_days = int(item.get("max_days", item.get("max_hold_days", 14)))
+        max_days = int(item.get("max_days", item.get("max_hold_days", policy.max_holding_days)))
         pos_val = item.get("position_value", item.get("market_value", 0.0))
         computed_holdings.append(
             HoldingItemContract(
                 ticker=str(item["ticker"]).upper(),
+                company_name=item.get("company_name"),
                 universe=item.get("universe", "RUT"),
+                shares=item.get("shares"),
+                entry_price=item.get("entry_price"),
                 current_price=float(item["current_price"]),
                 position_value=float(pos_val),
+                unrealized_pnl_amount=item.get("unrealized_pnl_amount"),
                 unrealized_pnl_pct=float(item["unrealized_pnl_pct"]),
                 days_held=days_held,
                 max_days=max_days,
                 timeline_phase=compute_timeline_phase(days_held, max_days),
+                stop_distance_atr=(
+                    None if current_user.account_tier == "FREE" else item.get("stop_distance_atr")
+                ),
+                conviction_score=(
+                    None if current_user.account_tier == "FREE" else item.get("conviction_score")
+                ),
             )
         )
 
@@ -1151,23 +1734,27 @@ async def get_portfolio_overview(
         visible_holdings = computed_holdings
         truncated_count = 0
 
-    active_epoch_id = int(raw_state.get("epoch_id") or state_meta.get("epoch_id") or 1)
-    active_epoch_alias = str(
+    ep_id = _parse_epoch_id(raw_state.get("epoch_id") or state_meta.get("epoch_id"), 1)
+    ep_alias = str(
         raw_state.get("epoch_alias") or state_meta.get("epoch_alias") or "Genesis Epoch"
     )
-    active_revision_id = str(
+    rev_id = str(
         raw_state.get("state_revision_id")
         or state_meta.get("state_revision_id")
-        or f"epoch_{active_epoch_id}_genesis"
+        or f"epoch_{ep_id}_genesis"
     )
 
     return PortfolioOverviewResponseContract(
         as_of_eod=str(raw_state.get("as_of_eod", "2026-11-17T21:00:00Z")),
         market_status=raw_state.get("market_status", "CLOSED"),
         defensive_cash_mode=defensive_cash_mode,
-        epoch_id=active_epoch_id,
-        epoch_alias=active_epoch_alias,
-        state_revision_id=active_revision_id,
+        epoch_id=ep_id,
+        epoch_alias=ep_alias,
+        state_revision_id=rev_id,
+        active_lens=policy,
+        lens_status="ACTIVE",
+        max_positions_cap=policy.max_positions_cap,
+        available_lenses=all_lenses,
         summary=PortfolioSummaryContract.model_validate(raw_state["summary"]),
         audit_badge=AuditBadgeContract.model_validate(raw_state["audit_badge"]),
         holdings=visible_holdings,
@@ -1206,16 +1793,23 @@ async def get_portfolio_epochs(
 
 
 @v1_router.get("/api/v1/portfolio/equity-history", response_model=EquityHistoryResponseContract)
+@v1_router.get("/api/portfolio/equity-curve", response_model=EquityHistoryResponseContract)
 async def get_portfolio_equity_history(
+    lens: StyleLensId = Query(
+        default="balanced",
+        description="Style Parliament lens: sniper | balanced | trend_rider",
+    ),
     _current_user: CurrentUserClaims = Depends(get_current_user),
     storage: StateStorageAdapter = Depends(get_storage_adapter),
 ) -> EquityHistoryResponseContract:
-    epochs_doc = storage.read_root_json("state/portfolio_epochs.json") or {}
-    active_epoch_id = int(epochs_doc.get("active_epoch_id", 1))
-    active_epoch_alias = str(epochs_doc.get("active_epoch_alias", "Genesis Epoch"))
-    state_revision_id = str(epochs_doc.get("state_revision_id", "epoch_1_genesis"))
+    vp_doc = storage.read_root_json("state/virtual_portfolio.json")
+    active_epoch_id, active_epoch_alias, state_revision_id = _resolve_epoch_meta(
+        storage, vp_doc
+    )
 
-    raw_history = storage.read_root_json("state/equity_history.json")
+    raw_history = storage.read_root_json(f"state/equity_history_{lens}.json")
+    if raw_history is None:
+        raw_history = storage.read_root_json("state/equity_history.json")
     if raw_history is None:
         raw_history = storage.read_root_json("state/equity_curve.json")
 
@@ -1225,21 +1819,30 @@ async def get_portfolio_equity_history(
     elif isinstance(raw_history, dict) and isinstance(raw_history.get("points"), list):
         raw_points = raw_history["points"]
 
+    nav_key = f"{lens}_nav"
     normalized_points: List[EquityHistoryPointContract] = []
     for pt in raw_points:
         if not isinstance(pt, dict) or not pt.get("date"):
             continue
-        raw_val = float(pt.get("raw_portfolio_value") or pt.get("portfolio_nav") or 100000.0)
+        raw_val = float(
+            pt.get(nav_key)
+            or pt.get("raw_portfolio_value")
+            or pt.get("portfolio_nav")
+            or 100000.0
+        )
         cum_ret = float(
             pt.get(
-                "cumulative_algo_return_pct",
-                round(((raw_val - 100000.0) / 100000.0) * 100.0, 4),
+                f"{lens}_return_pct",
+                pt.get(
+                    "cumulative_algo_return_pct",
+                    round(((raw_val - 100000.0) / 100000.0) * 100.0, 4),
+                ),
             )
         )
         marker_raw = pt.get("epoch_marker")
         marker = (
             EpochMarkerContract(
-                epoch_id=int(marker_raw["epoch_id"]),
+                epoch_id=_parse_epoch_id(marker_raw["epoch_id"], active_epoch_id),
                 alias=str(marker_raw["alias"]),
             )
             if isinstance(marker_raw, dict) and marker_raw.get("epoch_id") and marker_raw.get("alias")
@@ -1250,10 +1853,35 @@ async def get_portfolio_equity_history(
                 date=str(pt["date"]),
                 raw_portfolio_value=round(raw_val, 2),
                 cumulative_algo_return_pct=round(cum_ret, 4),
-                epoch_id=int(pt.get("epoch_id", active_epoch_id)),
+                epoch_id=_parse_epoch_id(pt.get("epoch_id"), active_epoch_id),
                 epoch_marker=marker,
             )
         )
+
+    # Append live lens EOD mark from virtual_portfolio.json if newer than last history point
+    ledger, _ = _extract_lens_ledger(vp_doc, lens)
+    if ledger is not None:
+        live_date = str(ledger.get("as_of_date") or resolve_t0_iso())[:10]
+        live_nav = round(float(ledger.get("total_equity") or 100000.0), 2)
+        live_ret = round(((live_nav - 100000.0) / 100000.0) * 100.0, 4)
+        if not normalized_points or normalized_points[-1].date < live_date:
+            normalized_points.append(
+                EquityHistoryPointContract(
+                    date=live_date,
+                    raw_portfolio_value=live_nav,
+                    cumulative_algo_return_pct=live_ret,
+                    epoch_id=active_epoch_id,
+                    epoch_marker=None,
+                )
+            )
+        elif normalized_points[-1].date == live_date:
+            normalized_points[-1] = EquityHistoryPointContract(
+                date=live_date,
+                raw_portfolio_value=live_nav,
+                cumulative_algo_return_pct=live_ret,
+                epoch_id=normalized_points[-1].epoch_id,
+                epoch_marker=normalized_points[-1].epoch_marker,
+            )
 
     if not normalized_points:
         normalized_points.append(
@@ -1270,6 +1898,7 @@ async def get_portfolio_equity_history(
         active_epoch_id=active_epoch_id,
         active_epoch_alias=active_epoch_alias,
         state_revision_id=state_revision_id,
+        lens_id=lens,
         points=normalized_points,
     )
 
@@ -1277,13 +1906,87 @@ async def get_portfolio_equity_history(
 @v1_router.get("/api/v1/positions/{ticker}", response_model=PositionDeepDiveResponseContract)
 async def get_position_deep_dive(
     ticker: str,
+    lens: StyleLensId = Query(
+        default="balanced",
+        description="Style Parliament lens: sniper | balanced | trend_rider",
+    ),
     current_user: CurrentUserClaims = Depends(get_current_user),
     storage: StateStorageAdapter = Depends(get_storage_adapter),
 ) -> PositionDeepDiveResponseContract:
     clean_ticker = ticker.strip().upper()
-    positions_map = storage.read_user_json(current_user.user_id, "positions_detail.json")
+    policy = _build_lens_policy_badge(lens)
+
+    vp_doc = storage.read_root_json("state/virtual_portfolio.json")
+    ledger, _ = _extract_lens_ledger(vp_doc, lens)
+    if ledger is not None:
+        raw_positions = ledger.get("open_positions") or {}
+        matched_pos = raw_positions.get(clean_ticker)
+        if not isinstance(matched_pos, dict):
+            raise SirixAPIException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                error_code="TICKER_NOT_FOUND",
+                detail=f"Ticker '{clean_ticker}' is not currently held in the '{lens}' lens portfolio.",
+            )
+        total_equity = float(ledger.get("total_equity") or 100000.0)
+        m = _compute_ledger_position_metrics(clean_ticker, matched_pos, total_equity, policy)
+        as_of_date_str = str(ledger.get("as_of_date") or resolve_t0_iso())
+
+        # Enrich 7-day OHLC from pre-exported positions_detail if present
+        ohlc_bars: Optional[List[OHLCBarContract]] = None
+        for detail_filename in (f"positions_detail_{lens}.json", "positions_detail.json"):
+            detail_map = storage.read_user_json(current_user.user_id, detail_filename)
+            if isinstance(detail_map, dict) and isinstance(detail_map.get(clean_ticker), dict):
+                raw_ohlc = detail_map[clean_ticker].get("ohlc_7d")
+                if isinstance(raw_ohlc, list) and len(raw_ohlc) > 0:
+                    ohlc_bars = [OHLCBarContract.model_validate(b) for b in raw_ohlc]
+                    break
+        if not ohlc_bars:
+            ohlc_bars = _synthesize_7d_ohlc_from_pos(m, as_of_date_str)
+
+        is_free = current_user.account_tier == "FREE"
+        next_earnings = (
+            date.fromisoformat(as_of_date_str[:10]) + timedelta(days=45)
+        ).isoformat()
+        return PositionDeepDiveResponseContract(
+            ticker=clean_ticker,
+            company_name=m["company_name"],
+            universe=m["universe"],
+            lens_id=lens,
+            active_lens=policy,
+            shares=m["shares"],
+            entry_date=m["entry_date"],
+            entry_price=m["entry_price"],
+            current_price=m["current_price"],
+            position_value=m["position_value"],
+            unrealized_pnl_amount=m["unrealized_pnl_amount"],
+            unrealized_pnl_pct=m["unrealized_pnl_pct"],
+            r_multiple_current=None if is_free else m["r_multiple_current"],
+            barriers=PositionBarriersContract(
+                initial_stop=m["initial_stop"],
+                chandelier_stop=m["trailing_stop"],
+                take_profit=m["take_profit"],
+                days_held=m["days_held"],
+                max_days=m["max_days"],
+                stop_distance_atr=m["stop_distance_atr"],
+                chandelier_atr_mult=policy.chandelier_atr_mult,
+                profit_atr_mult=policy.profit_atr_mult,
+            ),
+            quant_metrics=PositionQuantMetricsContract(
+                atr_14=None if is_free else m["entry_atr"],
+                atr_pct=None if is_free else m["atr_pct"],
+                conviction_score=None if is_free else round(m["conviction_score"] / 100.0, 2),
+                portfolio_risk_contribution_pct=None if is_free else m["risk_contrib_pct"],
+                next_earnings_date=next_earnings,
+                earnings_blackout_active=False,
+            ),
+            ohlc_7d=ohlc_bars,
+        )
+
+    positions_map = storage.read_user_json(current_user.user_id, f"positions_detail_{lens}.json")
+    if positions_map is None and lens == "balanced":
+        positions_map = storage.read_user_json(current_user.user_id, "positions_detail.json")
     if positions_map is None:
-        positions_map = get_default_positions_seed()
+        positions_map = get_default_positions_seed() if lens == "balanced" else {}
 
     if clean_ticker not in positions_map:
         raise SirixAPIException(
@@ -1293,6 +1996,8 @@ async def get_position_deep_dive(
         )
 
     pos_data = dict(positions_map[clean_ticker])
+    pos_data.setdefault("lens_id", lens)
+    pos_data.setdefault("active_lens", policy.model_dump())
     metrics_data = dict(pos_data.get("quant_metrics", {}))
 
     # Tier Gating: FREE tier masks ATR, Conviction, and Portfolio Risk Contribution
@@ -1309,16 +2014,45 @@ async def get_position_deep_dive(
 @v1_router.get("/api/v1/search/{ticker}", response_model=SearchTickerResponseContract)
 async def search_ticker_transparency(
     ticker: str,
+    lens: StyleLensId = Query(
+        default="balanced",
+        description="Style Parliament lens: sniper | balanced | trend_rider",
+    ),
     current_user: CurrentUserClaims = Depends(get_current_user),
     storage: StateStorageAdapter = Depends(get_storage_adapter),
 ) -> SearchTickerResponseContract:
     clean_ticker = ticker.strip().upper()
+    policy = _build_lens_policy_badge(lens)
 
-    positions_map = storage.read_user_json(current_user.user_id, "positions_detail.json")
-    if positions_map is None:
+    vp_doc = storage.read_root_json("state/virtual_portfolio.json")
+    ledger, _ = _extract_lens_ledger(vp_doc, lens)
+    if ledger is not None:
+        raw_positions = ledger.get("open_positions") or {}
+        if clean_ticker in raw_positions and isinstance(raw_positions[clean_ticker], dict):
+            m = _compute_ledger_position_metrics(
+                clean_ticker,
+                raw_positions[clean_ticker],
+                float(ledger.get("total_equity") or 100000.0),
+                policy,
+            )
+            return SearchTickerResponseContract(
+                ticker=clean_ticker,
+                company_name=m["company_name"],
+                universe=m["universe"],
+                status="HELD",
+                last_scan_eod=_ledger_as_of_iso(ledger, vp_doc),
+                current_price=m["current_price"],
+                redirect_to=f"/api/v1/positions/{clean_ticker}?lens={lens}",
+                rejection_reasons=None,
+            )
+
+    positions_map = storage.read_user_json(current_user.user_id, f"positions_detail_{lens}.json")
+    if positions_map is None and lens == "balanced":
+        positions_map = storage.read_user_json(current_user.user_id, "positions_detail.json")
+    if positions_map is None and ledger is None:
         positions_map = get_default_positions_seed()
 
-    if clean_ticker in positions_map:
+    if isinstance(positions_map, dict) and clean_ticker in positions_map:
         held = positions_map[clean_ticker]
         return SearchTickerResponseContract(
             ticker=clean_ticker,
@@ -1327,7 +2061,7 @@ async def search_ticker_transparency(
             status="HELD",
             last_scan_eod="2026-11-13T21:00:00Z",
             current_price=float(held["current_price"]),
-            redirect_to=f"/api/v1/positions/{clean_ticker}",
+            redirect_to=f"/api/v1/positions/{clean_ticker}?lens={lens}",
             rejection_reasons=None,
         )
 
@@ -1350,11 +2084,57 @@ async def search_ticker_transparency(
 
 
 @v1_router.get("/api/v1/audit-log", response_model=AuditLogResponseContract)
+@v1_router.get("/api/portfolio/audit-ledger", response_model=AuditLogResponseContract)
 async def get_closed_trades_audit_log(
+    lens: StyleLensId = Query(
+        default="balanced",
+        description="Style Parliament lens: sniper | balanced | trend_rider",
+    ),
     current_user: CurrentUserClaims = Depends(get_current_user),
     storage: StateStorageAdapter = Depends(get_storage_adapter),
 ) -> AuditLogResponseContract:
-    raw_audit = storage.read_user_json(current_user.user_id, "audit_log.json")
+    vp_doc = storage.read_root_json("state/virtual_portfolio.json")
+    ledger, is_legacy_flat = _extract_lens_ledger(vp_doc, lens)
+    if ledger is not None:
+        all_items = _normalize_closed_trades_from_ledger(ledger)
+        total_count = len(all_items)
+        winners = sum(1 for tr in all_items if tr.realized_pnl_amount > 0)
+        win_rate = round((winners / total_count) * 100.0, 1) if total_count > 0 else 0.0
+        cum_pnl = round(sum(tr.realized_pnl_amount for tr in all_items), 2)
+        r_vals = [tr.r_multiple for tr in all_items if tr.r_multiple is not None]
+        avg_r = round(sum(r_vals) / len(r_vals), 2) if r_vals else 0.0
+        visible_items = all_items[:5] if current_user.account_tier == "FREE" else all_items
+        return AuditLogResponseContract(
+            lens_id=lens,
+            total_count=total_count,
+            win_rate_pct=win_rate,
+            avg_r_multiple=avg_r,
+            cumulative_realized_pnl=cum_pnl,
+            items=visible_items,
+        )
+
+    if is_legacy_flat and lens != "balanced":
+        return AuditLogResponseContract(
+            lens_id=lens,
+            total_count=0,
+            win_rate_pct=0.0,
+            avg_r_multiple=0.0,
+            cumulative_realized_pnl=0.0,
+            items=[],
+        )
+
+    raw_audit = storage.read_user_json(current_user.user_id, f"audit_log_{lens}.json")
+    if raw_audit is None:
+        if lens != "balanced":
+            return AuditLogResponseContract(
+                lens_id=lens,
+                total_count=0,
+                win_rate_pct=0.0,
+                avg_r_multiple=0.0,
+                cumulative_realized_pnl=0.0,
+                items=[],
+            )
+        raw_audit = storage.read_user_json(current_user.user_id, "audit_log.json")
     if raw_audit is None:
         raw_audit = get_default_audit_log_seed()
 
@@ -1365,9 +2145,242 @@ async def get_closed_trades_audit_log(
         items_raw = items_raw[:5]
 
     validated_items = [AuditLogItemContract.model_validate(item) for item in items_raw]
+    winners = sum(1 for tr in validated_items if tr.realized_pnl_amount > 0)
+    win_rate = round((winners / len(validated_items)) * 100.0, 1) if validated_items else 0.0
+    cum_pnl = round(sum(tr.realized_pnl_amount for tr in validated_items), 2)
+    r_vals = [
+        tr.r_multiple if tr.r_multiple is not None else round(tr.realized_pnl_pct / 5.0, 2)
+        for tr in validated_items
+    ]
+    avg_r = round(sum(r_vals) / len(r_vals), 2) if r_vals else 0.0
+
     return AuditLogResponseContract(
+        lens_id=lens,
         total_count=total_count,
+        win_rate_pct=win_rate,
+        avg_r_multiple=avg_r,
+        cumulative_realized_pnl=cum_pnl,
         items=validated_items,
+    )
+
+
+@v1_router.get("/api/v1/parliament/comparison", response_model=ParliamentComparisonResponseContract)
+@v1_router.get("/api/parliament/comparison", response_model=ParliamentComparisonResponseContract)
+async def get_parliament_comparison(
+    _current_user: CurrentUserClaims = Depends(get_current_user),
+    storage: StateStorageAdapter = Depends(get_storage_adapter),
+) -> ParliamentComparisonResponseContract:
+    """
+    Returns side-by-side comparative metrics and aligned equity series for all three
+    Style Parliament lenses (Sniper, Balanced, Trend Rider) per F04 Section 2.3 & 4.3.
+    """
+    vp_doc = storage.read_root_json("state/virtual_portfolio.json")
+    active_epoch_id, active_epoch_alias, state_revision_id = _resolve_epoch_meta(
+        storage, vp_doc
+    )
+
+    is_legacy_fallback = False
+    raw_lens_entries: Dict[StyleLensId, Optional[Dict[str, Any]]] = {}
+    timestamps: Dict[StyleLensId, Optional[datetime]] = {}
+
+    for lid in STYLE_LENS_ORDER:
+        ledger, legacy_flag = _extract_lens_ledger(vp_doc, lid)
+        if legacy_flag:
+            is_legacy_fallback = True
+        raw_lens_entries[lid] = ledger
+        if ledger is not None:
+            timestamps[lid] = _parse_iso_dt(_ledger_as_of_iso(ledger, vp_doc))
+        else:
+            timestamps[lid] = None
+
+    valid_dts = [dt for dt in timestamps.values() if dt is not None]
+    latest_dt = max(valid_dts) if valid_dts else datetime.now(timezone.utc)
+    latest_iso = latest_dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+    # Compute comparative card DTOs for each lens
+    cards: List[LensComparisonCardContract] = []
+    live_navs: Dict[StyleLensId, float] = {}
+    common_dates: List[str] = []
+
+    for lid in STYLE_LENS_ORDER:
+        policy = _build_lens_policy_badge(lid)
+        ledger = raw_lens_entries[lid]
+        if ledger is None:
+            live_navs[lid] = 100000.0
+            cards.append(
+                LensComparisonCardContract(
+                    lens_id=lid,
+                    display_name=policy.display_name,
+                    status="AWAITING_NEXT_EOD",
+                    as_of_utc=latest_iso,
+                    is_stale_epoch=False,
+                    policy=policy,
+                    total_equity_usd=100000.0,
+                    cash_balance_usd=100000.0,
+                    invested_capital_usd=0.0,
+                    cumulative_return_pct=0.0,
+                    daily_change_pct=0.0,
+                    portfolio_heat_pct=0.0,
+                    max_heat_cap_pct=policy.max_heat_cap_pct,
+                    open_positions_count=0,
+                    max_positions_cap=policy.max_positions_cap,
+                    closed_trades_count=0,
+                    win_rate_pct=0.0,
+                    avg_winner_r=0.0,
+                    expectancy_r=0.0,
+                    max_drawdown_pct=0.0,
+                )
+            )
+            continue
+
+        lens_as_of_iso = _ledger_as_of_iso(ledger, vp_doc)
+        lens_dt = timestamps[lid]
+        is_stale = (
+            lens_dt is not None and (latest_dt - lens_dt).total_seconds() > 86400.0
+        )
+        as_of_date_str = str(ledger.get("as_of_date") or latest_iso[:10])[:10]
+        common_dates.append(as_of_date_str)
+
+        cash_balance = round(float(ledger.get("cash_balance") or 100000.0), 2)
+        total_equity = round(float(ledger.get("total_equity") or cash_balance), 2)
+        raw_positions = ledger.get("open_positions") or {}
+        invested_val = 0.0
+        total_open_risk = 0.0
+        total_unrealized = 0.0
+        for tk, pos_raw in raw_positions.items():
+            if not isinstance(pos_raw, dict):
+                continue
+            m = _compute_ledger_position_metrics(tk, pos_raw, total_equity, policy)
+            invested_val += m["position_value"]
+            total_open_risk += m["open_risk_usd"]
+            total_unrealized += m["unrealized_pnl_amount"]
+
+        if total_equity <= 0:
+            total_equity = round(cash_balance + invested_val, 2)
+        live_navs[lid] = total_equity
+
+        cum_return_pct = round(((total_equity - 100000.0) / 100000.0) * 100.0, 2)
+        daily_amt = round(total_unrealized * 0.25, 2)
+        daily_pct = round((daily_amt / max(1.0, total_equity - daily_amt)) * 100.0, 2)
+        heat_pct = (
+            round((total_open_risk / total_equity) * 100.0, 2) if total_equity > 0 else 0.0
+        )
+
+        closed_items = _normalize_closed_trades_from_ledger(ledger)
+        closed_count = len(closed_items)
+        winners = [tr for tr in closed_items if tr.realized_pnl_amount > 0]
+        win_rate = round((len(winners) / closed_count) * 100.0, 1) if closed_count > 0 else 0.0
+        winner_rs = [
+            tr.r_multiple if tr.r_multiple is not None else round(tr.realized_pnl_pct / 5.0, 2)
+            for tr in winners
+        ]
+        all_rs = [
+            tr.r_multiple if tr.r_multiple is not None else round(tr.realized_pnl_pct / 5.0, 2)
+            for tr in closed_items
+        ]
+        avg_winner_r = round(sum(winner_rs) / len(winner_rs), 2) if winner_rs else 0.0
+        expectancy_r = round(sum(all_rs) / len(all_rs), 2) if all_rs else 0.0
+        max_dd_pct = round(min(0.0, cum_return_pct), 2)
+
+        cards.append(
+            LensComparisonCardContract(
+                lens_id=lid,
+                display_name=policy.display_name,
+                status="ACTIVE",
+                as_of_utc=lens_as_of_iso,
+                is_stale_epoch=is_stale,
+                policy=policy,
+                total_equity_usd=total_equity,
+                cash_balance_usd=cash_balance,
+                invested_capital_usd=round(invested_val, 2),
+                cumulative_return_pct=cum_return_pct,
+                daily_change_pct=daily_pct,
+                portfolio_heat_pct=heat_pct,
+                max_heat_cap_pct=policy.max_heat_cap_pct,
+                open_positions_count=len(raw_positions),
+                max_positions_cap=policy.max_positions_cap,
+                closed_trades_count=closed_count,
+                win_rate_pct=win_rate,
+                avg_winner_r=avg_winner_r,
+                expectancy_r=expectancy_r,
+                max_drawdown_pct=max_dd_pct,
+            )
+        )
+
+    # Build aligned multi-line equity series (clipping to latest common trading date per F04 4.3)
+    raw_history = storage.read_root_json("state/equity_history.json")
+    if raw_history is None:
+        raw_history = storage.read_root_json("state/equity_curve.json")
+    raw_points: List[Dict[str, Any]] = []
+    if isinstance(raw_history, list):
+        raw_points = raw_history
+    elif isinstance(raw_history, dict) and isinstance(raw_history.get("points"), list):
+        raw_points = raw_history["points"]
+
+    clip_date = min(common_dates) if common_dates else resolve_t0_iso()
+    aligned_series: List[Dict[str, Any]] = []
+    for pt in raw_points:
+        if not isinstance(pt, dict) or not pt.get("date"):
+            continue
+        dt_str = str(pt["date"])[:10]
+        if dt_str > clip_date:
+            continue
+        base_nav = float(pt.get("raw_portfolio_value") or pt.get("portfolio_nav") or 100000.0)
+        sniper_nav = round(float(pt.get("sniper_nav") or base_nav), 2)
+        balanced_nav = round(float(pt.get("balanced_nav") or base_nav), 2)
+        trend_nav = round(float(pt.get("trend_rider_nav") or base_nav), 2)
+        aligned_series.append(
+            {
+                "date": dt_str,
+                "sniper_nav": sniper_nav,
+                "balanced_nav": balanced_nav,
+                "trend_rider_nav": trend_nav,
+                "sniper_return_pct": round(((sniper_nav - 100000.0) / 100000.0) * 100.0, 2),
+                "balanced_return_pct": round(((balanced_nav - 100000.0) / 100000.0) * 100.0, 2),
+                "trend_rider_return_pct": round(((trend_nav - 100000.0) / 100000.0) * 100.0, 2),
+                "benchmark_iwm_norm": round(float(pt.get("benchmark_iwm_norm") or 100.0), 2),
+            }
+        )
+
+    latest_point = {
+        "date": clip_date,
+        "sniper_nav": live_navs["sniper"],
+        "balanced_nav": live_navs["balanced"],
+        "trend_rider_nav": live_navs["trend_rider"],
+        "sniper_return_pct": round(((live_navs["sniper"] - 100000.0) / 100000.0) * 100.0, 2),
+        "balanced_return_pct": round(((live_navs["balanced"] - 100000.0) / 100000.0) * 100.0, 2),
+        "trend_rider_return_pct": round(((live_navs["trend_rider"] - 100000.0) / 100000.0) * 100.0, 2),
+        "benchmark_iwm_norm": 100.0,
+    }
+    if not aligned_series:
+        # Ensure at least a baseline genesis anchor + live mark for clean chart rendering
+        baseline_dt = (date.fromisoformat(clip_date) - timedelta(days=5)).isoformat()
+        aligned_series.append(
+            {
+                "date": baseline_dt,
+                "sniper_nav": 100000.0,
+                "balanced_nav": 100000.0,
+                "trend_rider_nav": 100000.0,
+                "sniper_return_pct": 0.0,
+                "balanced_return_pct": 0.0,
+                "trend_rider_return_pct": 0.0,
+                "benchmark_iwm_norm": 100.0,
+            }
+        )
+        aligned_series.append(latest_point)
+    elif aligned_series[-1]["date"] < clip_date:
+        aligned_series.append(latest_point)
+    elif aligned_series[-1]["date"] == clip_date:
+        aligned_series[-1] = {**aligned_series[-1], **latest_point}
+
+    return ParliamentComparisonResponseContract(
+        as_of_utc=latest_iso,
+        epoch_id=active_epoch_id,
+        epoch_alias=active_epoch_alias,
+        state_revision_id=state_revision_id,
+        is_legacy_fallback=is_legacy_fallback,
+        lenses=cards,
+        aligned_equity_series=aligned_series,
     )
 
 

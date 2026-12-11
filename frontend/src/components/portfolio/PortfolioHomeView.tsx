@@ -11,12 +11,14 @@ import {
   TrendingDown,
   Flame,
   Flag,
+  Scale,
 } from 'lucide-react';
 import {
   EquityHistoryPoint,
   HoldingSummaryCard,
   PortfolioEpochRecord,
   PortfolioOverviewResponse,
+  StyleLensId,
   TimeBarrierUrgency,
 } from '../../types/sirix';
 import { usePreferences } from '../../context/PreferencesContext';
@@ -24,15 +26,19 @@ import { useAuth } from '../../context/AuthContext';
 import { formatNyTradingDate } from '../../utils/marketTime';
 import { TermTooltip } from '../common/TermTooltip';
 import { ContinuousEquityChart } from './ContinuousEquityChart';
+import { LensSwitcher } from './LensSwitcher';
 
 interface PortfolioHomeViewProps {
   overview: PortfolioOverviewResponse | null;
   equityHistory: EquityHistoryPoint[];
   epochs: PortfolioEpochRecord[];
   loading: boolean;
+  activeLens: StyleLensId;
+  onSelectLens: (lens: StyleLensId) => void;
   selectedTicker: string | null;
   onSelectTicker: (ticker: string) => void;
   onOpenAuditLog: () => void;
+  onOpenParliamentArena: () => void;
 }
 
 function formatCurrency(val: number): string {
@@ -86,17 +92,27 @@ export const PortfolioHomeView: React.FC<PortfolioHomeViewProps> = ({
   equityHistory,
   epochs,
   loading,
+  activeLens,
+  onSelectLens,
   selectedTicker,
   onSelectTicker,
   onOpenAuditLog,
+  onOpenParliamentArena,
 }) => {
   const { t, language } = usePreferences();
   const { isSandbox, switchTier } = useAuth();
+  const isHebrew = language === 'he';
 
-  // CLS = 0 Geometry-Matched Skeleton Loader
+  // CLS = 0 Geometry-Matched Skeleton Loader (keep LensSwitcher mounted during lens switch)
   if (loading || !overview) {
     return (
       <div className="space-y-4" aria-busy="true">
+        <LensSwitcher
+          activeLens={activeLens}
+          availableLenses={overview?.available_lenses}
+          onSelectLens={onSelectLens}
+          disabled={loading}
+        />
         <div className="h-[188px] rounded-2xl border sirix-surface p-5 animate-pulse" />
         <div className="h-[52px] rounded-xl border sirix-surface px-4 animate-pulse" />
         <div className="space-y-3">
@@ -115,9 +131,20 @@ export const PortfolioHomeView: React.FC<PortfolioHomeViewProps> = ({
 
   const isDailyPositive = overview.daily_change_usd >= 0;
   const isInceptionPositive = overview.inception_return_usd >= 0;
+  const isAwaitingEod = overview.lens_status === 'AWAITING_NEXT_EOD';
+  const maxPositionsCap =
+    overview.max_positions_cap ?? overview.active_lens?.max_positions_cap ?? 10;
+  const closedTradesCount = overview.audit_closed_trades_count ?? 0;
 
   return (
     <div className="space-y-4">
+      {/* 0. Zone 1 Top Bar: Multi-Lens Style Parliament Switcher (F04 Section 3.1) */}
+      <LensSwitcher
+        activeLens={activeLens}
+        availableLenses={overview.available_lenses}
+        onSelectLens={onSelectLens}
+      />
+
       {/* 1. Hero Macro Header (CLS-Locked Minimum Height) */}
       <section className="min-h-[188px] rounded-2xl border sirix-surface p-5 flex flex-col justify-between">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -202,7 +229,7 @@ export const PortfolioHomeView: React.FC<PortfolioHomeViewProps> = ({
           </div>
         </div>
 
-        {/* Portfolio Heat Gauge Bar */}
+        {/* Portfolio Heat Gauge Bar (Dynamic denominator: 5.0% Sniper / 6.0% Balanced / 6.0% Trend Rider) */}
         <div className="mt-5 pt-3.5 border-t border-[var(--border-subtle)]">
           <div className="flex items-center justify-between text-xs mb-1.5">
             <div className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
@@ -244,68 +271,112 @@ export const PortfolioHomeView: React.FC<PortfolioHomeViewProps> = ({
         loading={loading}
       />
 
-      {/* 2. Seam Audit Log Quick-Access Bar (F02 Section 2.2) */}
-      <button
-        type="button"
-        onClick={onOpenAuditLog}
-        className="w-full min-h-[52px] rounded-xl border sirix-surface sirix-surface-hover px-4 py-3 flex items-center justify-between transition-colors cursor-pointer"
-      >
-        <div className="flex items-center gap-2.5 text-xs sm:text-sm">
-          <History className="w-4 h-4 text-[var(--accent-brand)] shrink-0" />
-          <TermTooltip term="Audit Log" language={language} />
-          <span className="text-[var(--text-secondary)] hidden sm:inline">
-            — {t.portfolio.auditSeamlessCta}
-          </span>
-        </div>
-        <div className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-brand)]">
-          <span>{t.portfolio.viewClosedTrades}</span>
-          <ChevronRight className="w-4 h-4" />
-        </div>
-      </button>
-
-      {/* 3. Defensive Cash Mode Card (When 0 Active Holdings / Regime Filter Active) */}
-      {overview.defensive_mode_context && overview.defensive_mode_context.is_active && (
-        <section className="rounded-2xl border-2 border-[var(--semantic-amber)] bg-[var(--bg-surface)] p-5 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md text-xs font-mono-tabular font-semibold bg-[var(--semantic-amber-subtle)] text-[var(--semantic-amber)]">
-              <ShieldAlert className="w-4 h-4" />
-              {t.portfolio.defensiveModeBadge}
-            </span>
-            <span dir="ltr" className="text-xs font-mono-tabular text-[var(--text-muted)]">
-              {overview.defensive_mode_context.reason_code}
+      {/* 2. Zone 2 Boundary Bar: Audit Log + Compare Lenses Trigger Pill (F04 Section 3.4) */}
+      <div className="flex flex-col sm:flex-row items-stretch gap-2">
+        <button
+          type="button"
+          onClick={onOpenAuditLog}
+          className="flex-1 min-h-[50px] rounded-xl border sirix-surface sirix-surface-hover px-4 py-2.5 flex items-center justify-between transition-colors cursor-pointer"
+        >
+          <div className="flex items-center gap-2 text-xs sm:text-sm min-w-0">
+            <History className="w-4 h-4 text-[var(--accent-brand)] shrink-0" />
+            <TermTooltip term="Audit Log" language={language} />
+            <span
+              dir="ltr"
+              className="text-[11px] font-mono-tabular px-1.5 py-0.5 rounded bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-secondary)]"
+            >
+              {closedTradesCount}
             </span>
           </div>
+          <div className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-brand)] shrink-0">
+            <span>{t.portfolio.viewClosedTrades}</span>
+            <ChevronRight className="w-4 h-4" />
+          </div>
+        </button>
 
-          <h2 className="text-base sm:text-lg font-semibold text-[var(--text-primary)]">
-            {overview.defensive_mode_context.title}
+        <button
+          type="button"
+          onClick={onOpenParliamentArena}
+          className="shrink-0 min-h-[50px] rounded-xl border border-[var(--accent-brand)]/50 bg-[var(--accent-brand-subtle)] hover:bg-[var(--accent-brand)]/20 px-4 py-2.5 inline-flex items-center justify-center gap-2 text-xs font-semibold text-[var(--accent-brand)] transition-colors cursor-pointer"
+        >
+          <Scale className="w-4 h-4" />
+          <span>{isHebrew ? 'השוואת מסלולים' : 'Compare Lenses'}</span>
+        </button>
+      </div>
+
+      {/* 3A. Legacy Fallback Awaiting Next EOD Notice (F04 Section 4.1) */}
+      {isAwaitingEod && (
+        <section className="rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-5 space-y-2">
+          <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md text-xs font-mono-tabular font-semibold bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
+            <Clock className="w-4 h-4 text-[var(--accent-brand)]" />
+            <span>AWAITING_NEXT_EOD</span>
+          </div>
+          <h2 className="text-sm sm:text-base font-semibold text-[var(--text-primary)]">
+            {isHebrew
+              ? `${overview.active_lens?.display_name ?? activeLens} ממתין לריצת ה-EOD הבאה`
+              : `${overview.active_lens?.display_name ?? activeLens} — Awaiting Next EOD Cycle`}
           </h2>
-          <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
-            {overview.defensive_mode_context.explanation}
+          <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+            {isHebrew
+              ? 'קובץ המצב הנוכחי עדיין במבנה תיק יחיד. המסלול יאוכלס אוטומטית בסיום יום המסחר הבא ללא צורך בפעולה ידנית.'
+              : 'Current state snapshot predates Multi-Lens migration. This lens will hydrate automatically on the next EOD pipeline run.'}
           </p>
-
-          <div className="grid grid-cols-2 gap-3 pt-2">
-            <div className="p-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)]">
-              <div className="text-[11px] text-[var(--text-muted)]">
-                {t.portfolio.candidatesScanned}
-              </div>
-              <div dir="ltr" className="text-base font-bold font-mono-tabular mt-0.5">
-                {overview.defensive_mode_context.candidates_evaluated.toLocaleString()}
-              </div>
-            </div>
-            <div className="p-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)]">
-              <div className="text-[11px] text-[var(--text-muted)]">
-                {t.portfolio.capitalPreserved}
-              </div>
-              <div
-                dir="ltr"
-                className="text-base font-bold font-mono-tabular mt-0.5 text-[var(--semantic-emerald)]"
-              >
-                {overview.defensive_mode_context.capital_preserved_pct.toFixed(1)}%
-              </div>
-            </div>
-          </div>
         </section>
       )}
+
+      {/* 3B. Clean Diagnostic Empty State for Strict Lens / Defensive Cash Mode (F04 Section 4.2) */}
+      {!isAwaitingEod &&
+        overview.defensive_mode_context &&
+        overview.defensive_mode_context.is_active && (
+          <section className="rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-md text-xs font-mono-tabular font-semibold ${
+                  overview.system_state === 'HALTED_KILL_SWITCH'
+                    ? 'bg-[var(--semantic-amber-subtle)] text-[var(--semantic-amber)]'
+                    : 'bg-[var(--accent-brand-subtle)] text-[var(--accent-brand)]'
+                }`}
+              >
+                <ShieldAlert className="w-4 h-4" />
+                {overview.system_state === 'HALTED_KILL_SWITCH'
+                  ? t.portfolio.defensiveModeBadge
+                  : `0 / ${maxPositionsCap} Active Positions`}
+              </span>
+              <span dir="ltr" className="text-xs font-mono-tabular text-[var(--text-muted)]">
+                {overview.active_lens?.entry_gate_label || overview.defensive_mode_context.reason_code}
+              </span>
+            </div>
+
+            <h2 className="text-base sm:text-lg font-semibold text-[var(--text-primary)]">
+              {overview.defensive_mode_context.title}
+            </h2>
+            <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
+              {overview.defensive_mode_context.explanation}
+            </p>
+
+            <div className="grid grid-cols-2 gap-3 pt-2">
+              <div className="p-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)]">
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  {t.portfolio.candidatesScanned}
+                </div>
+                <div dir="ltr" className="text-base font-bold font-mono-tabular mt-0.5">
+                  {overview.defensive_mode_context.candidates_evaluated.toLocaleString()}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)]">
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  {t.portfolio.capitalPreserved}
+                </div>
+                <div
+                  dir="ltr"
+                  className="text-base font-bold font-mono-tabular mt-0.5 text-[var(--semantic-emerald)]"
+                >
+                  {overview.defensive_mode_context.capital_preserved_pct.toFixed(1)}%
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
 
       {/* 4. Active Autonomous Holdings Section Header */}
       {overview.holdings.length > 0 && (
@@ -320,7 +391,7 @@ export const PortfolioHomeView: React.FC<PortfolioHomeViewProps> = ({
                 dir="ltr"
                 className="text-xs font-mono-tabular px-2 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]"
               >
-                {overview.visible_positions_count} / {overview.active_positions_count}
+                {overview.active_positions_count} / {maxPositionsCap}
               </span>
             </div>
             <div className="text-xs text-[var(--text-muted)]">

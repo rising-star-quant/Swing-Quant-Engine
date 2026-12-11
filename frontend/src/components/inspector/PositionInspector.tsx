@@ -251,6 +251,8 @@ export const PositionInspector: React.FC<PositionInspectorProps> = ({
 
   const { triple_barrier: tb, is_tier_restricted: isRestricted } = deepDive;
   const isPositive = deepDive.unrealized_pnl >= 0;
+  const isUncappedTrend = !isRestricted && tb.take_profit_price === null;
+  const chandelierMult = tb.chandelier_atr_mult ?? deepDive.active_lens?.chandelier_atr_mult ?? 3.5;
 
   // Compute where current_price sits inside [chandelier_stop_price, take_profit_price]
   let barrierPositionPct = 55;
@@ -260,7 +262,23 @@ export const PositionInspector: React.FC<PositionInspectorProps> = ({
       100,
       Math.max(0, ((tb.current_price - tb.chandelier_stop_price) / range) * 100)
     );
+  } else if (isUncappedTrend && tb.chandelier_stop_price !== null) {
+    const cushion = Math.max(0, tb.current_price - tb.chandelier_stop_price);
+    const refSpan = Math.max(0.01, (tb.atr_14 ?? 1) * chandelierMult * 1.6);
+    barrierPositionPct = Math.min(92, Math.max(15, (cushion / refSpan) * 100));
   }
+
+  // Compute bounded target Risk/Reward multiple when Take-Profit is set
+  const rewardRiskLabel = isUncappedTrend
+    ? 'N/A (Open Trend)'
+    : tb.take_profit_price !== null &&
+      tb.chandelier_stop_price !== null &&
+      tb.entry_price > tb.chandelier_stop_price
+    ? `${(
+        (tb.take_profit_price - tb.entry_price) /
+        Math.max(0.01, tb.entry_price - (tb.initial_stop_price ?? tb.chandelier_stop_price))
+      ).toFixed(2)}R`
+    : '—';
 
   return (
     <aside
@@ -270,7 +288,7 @@ export const PositionInspector: React.FC<PositionInspectorProps> = ({
       {/* 1. Inspector Header */}
       <div className="flex items-start justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h2
               dir="ltr"
               className="text-xl font-bold font-mono-tabular tracking-tight text-[var(--text-primary)]"
@@ -283,6 +301,14 @@ export const PositionInspector: React.FC<PositionInspectorProps> = ({
             >
               {deepDive.universe}
             </span>
+            {deepDive.active_lens && (
+              <span
+                dir="ltr"
+                className="text-[11px] font-mono-tabular font-semibold px-2 py-0.5 rounded bg-[var(--accent-brand-subtle)] text-[var(--accent-brand)]"
+              >
+                {deepDive.active_lens.display_name}
+              </span>
+            )}
             {deepDive.r_multiple_current !== null && (
               <span
                 dir="ltr"
@@ -333,19 +359,29 @@ export const PositionInspector: React.FC<PositionInspectorProps> = ({
 
       {/* 3. Interactive Triple-Barrier Price Cage Visualization */}
       <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
             <Compass className="w-4 h-4 text-[var(--accent-brand)]" />
             <TermTooltip term="Triple-Barrier" language={language} />
           </div>
-          {tb.stop_distance_atr !== null && (
-            <span
-              dir="ltr"
-              className="text-xs font-mono-tabular px-2 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]"
-            >
-              {t.inspector.stopDistanceLabel}: <strong>{tb.stop_distance_atr.toFixed(2)} ATR</strong>
-            </span>
-          )}
+          <div className="flex items-center gap-2">
+            {!isRestricted && (
+              <span
+                dir="ltr"
+                className="text-[11px] font-mono-tabular px-2 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]"
+              >
+                R/R: <strong className="text-[var(--text-primary)]">{rewardRiskLabel}</strong>
+              </span>
+            )}
+            {tb.stop_distance_atr !== null && (
+              <span
+                dir="ltr"
+                className="text-xs font-mono-tabular px-2 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]"
+              >
+                {t.inspector.stopDistanceLabel}: <strong>{tb.stop_distance_atr.toFixed(2)} ATR</strong>
+              </span>
+            )}
+          </div>
         </div>
 
         {isRestricted ? (
@@ -370,18 +406,24 @@ export const PositionInspector: React.FC<PositionInspectorProps> = ({
           </div>
         ) : (
           <>
-            {/* Visual Horizontal Cage Gauge: Floor (Chandelier Stop) -> Current -> Ceiling (Take-Profit) */}
+            {/* Visual Horizontal Cage Gauge: Floor (Chandelier Stop) -> Current -> Ceiling (Take-Profit or Uncapped ∞) */}
             <div className="space-y-1.5 pt-1">
-              <div className="flex items-center justify-between text-[11px] font-mono-tabular">
+              <div className="flex items-center justify-between text-[11px] font-mono-tabular gap-2">
                 <span className="text-[var(--semantic-amber)]">
                   SL ${tb.chandelier_stop_price?.toFixed(2)} ({tb.chandelier_stop_pct?.toFixed(2)}%)
                 </span>
                 <span className="text-[var(--text-primary)] font-bold">
                   Now ${tb.current_price.toFixed(2)}
                 </span>
-                <span className="text-[var(--semantic-emerald)]">
-                  TP ${tb.take_profit_price?.toFixed(2)} (+{tb.take_profit_pct?.toFixed(2)}%)
-                </span>
+                {isUncappedTrend ? (
+                  <span className="text-[var(--semantic-emerald)] font-semibold">
+                    TP ∞ Open Trend
+                  </span>
+                ) : (
+                  <span className="text-[var(--semantic-emerald)]">
+                    TP ${tb.take_profit_price?.toFixed(2)} (+{tb.take_profit_pct?.toFixed(2)}%)
+                  </span>
+                )}
               </div>
 
               <div className="relative h-3 rounded-full bg-[var(--bg-surface)] border border-[var(--border-strong)] overflow-hidden">
@@ -389,25 +431,36 @@ export const PositionInspector: React.FC<PositionInspectorProps> = ({
                   className="h-full rounded-full transition-all duration-300"
                   style={{
                     width: `${barrierPositionPct}%`,
-                    background:
-                      'linear-gradient(90deg, var(--semantic-amber) 0%, var(--accent-brand) 55%, var(--semantic-emerald) 100%)',
+                    background: isUncappedTrend
+                      ? 'linear-gradient(90deg, var(--semantic-amber) 0%, var(--accent-brand) 65%, #A78BFA 100%)'
+                      : 'linear-gradient(90deg, var(--semantic-amber) 0%, var(--accent-brand) 55%, var(--semantic-emerald) 100%)',
                   }}
                 />
               </div>
             </div>
 
-            {/* 3-Row Explicit Barrier Coordinate Readout */}
+            {/* 3-Row Explicit Barrier Coordinate Readout (F04 Section 3.3 Uncapped Trend Rider Adaptation) */}
             <div className="grid grid-cols-3 gap-2 pt-2 text-xs">
               <div className="p-2.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
-                <div className="text-[10px] text-[var(--text-muted)]">
+                <div className="text-[10px] text-[var(--text-muted)] flex items-center gap-1">
                   <TermTooltip term="Take-Profit" language={language} />
                 </div>
-                <div
-                  dir="ltr"
-                  className="font-mono-tabular font-bold text-sm text-[var(--semantic-emerald)] mt-0.5"
-                >
-                  ${tb.take_profit_price?.toFixed(2)}
-                </div>
+                {isUncappedTrend ? (
+                  <div
+                    dir="ltr"
+                    title={`Exits are governed exclusively by the ${chandelierMult}× ATR Chandelier Stop or the ${deepDive.max_hold_days}-day vertical time barrier.`}
+                    className="font-mono-tabular font-bold text-xs text-[var(--semantic-emerald)] mt-0.5 leading-snug"
+                  >
+                    UNCAPPED <span className="font-normal text-[10px] text-[var(--text-secondary)] block">(Chandelier Only ⓘ)</span>
+                  </div>
+                ) : (
+                  <div
+                    dir="ltr"
+                    className="font-mono-tabular font-bold text-sm text-[var(--semantic-emerald)] mt-0.5"
+                  >
+                    ${tb.take_profit_price?.toFixed(2)}
+                  </div>
+                )}
               </div>
 
               <div className="p-2.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)]">

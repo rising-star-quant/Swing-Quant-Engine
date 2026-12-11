@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { X, Download, Lock, History, CheckCircle2, AlertTriangle } from 'lucide-react';
-import { AuditLogResponse, ClosedTradeRecord, ExitReasonCode } from '../../types/sirix';
-import { sirixClient } from '../../api/client';
+import { AuditLogResponse, ClosedTradeRecord, ExitReasonCode, StyleLensId } from '../../types/sirix';
+import { DEFAULT_LENS_POLICIES, sirixClient } from '../../api/client';
 import { usePreferences } from '../../context/PreferencesContext';
 import { useAuth } from '../../context/AuthContext';
 import { getCurrentNyTradingDate } from '../../utils/marketTime';
@@ -9,6 +9,7 @@ import { TermTooltip } from '../common/TermTooltip';
 
 interface AuditLogDrawerProps {
   open: boolean;
+  activeLens: StyleLensId;
   onClose: () => void;
 }
 
@@ -50,7 +51,7 @@ function getExitReasonBadgeStyle(reason: ExitReasonCode): {
   }
 }
 
-export const AuditLogDrawer: React.FC<AuditLogDrawerProps> = ({ open, onClose }) => {
+export const AuditLogDrawer: React.FC<AuditLogDrawerProps> = ({ open, activeLens, onClose }) => {
   const { t, language } = usePreferences();
   const { accountTier, isSandbox, switchTier } = useAuth();
   const [audit, setAudit] = useState<AuditLogResponse | null>(null);
@@ -61,7 +62,7 @@ export const AuditLogDrawer: React.FC<AuditLogDrawerProps> = ({ open, onClose })
     setLoading(true);
     setLoadError(null);
     sirixClient
-      .getAuditLog()
+      .getAuditLog(activeLens)
       .then((res) => setAudit(res))
       .catch((err) => {
         setAudit(null);
@@ -72,14 +73,16 @@ export const AuditLogDrawer: React.FC<AuditLogDrawerProps> = ({ open, onClose })
         );
       })
       .finally(() => setLoading(false));
-  }, []);
+  }, [activeLens]);
 
   useEffect(() => {
     if (!open) return;
     loadAuditLog();
-  }, [open, accountTier, loadAuditLog]);
+  }, [open, accountTier, activeLens, loadAuditLog]);
 
   if (!open) return null;
+
+  const lensPolicy = DEFAULT_LENS_POLICIES[activeLens];
 
   const handleExportCsv = () => {
     if (!audit || !audit.csv_export_allowed) return;
@@ -120,7 +123,10 @@ export const AuditLogDrawer: React.FC<AuditLogDrawerProps> = ({ open, onClose })
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `sirix_closed_trades_audit_${getCurrentNyTradingDate()}.csv`);
+    link.setAttribute(
+      'download',
+      `sirix_closed_trades_${activeLens}_${getCurrentNyTradingDate()}.csv`
+    );
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -144,9 +150,17 @@ export const AuditLogDrawer: React.FC<AuditLogDrawerProps> = ({ open, onClose })
           <div className="flex items-center gap-2.5">
             <History className="w-5 h-5 text-[var(--accent-brand)]" />
             <div>
-              <h2 className="text-base sm:text-lg font-bold text-[var(--text-primary)]">
-                <TermTooltip term="Audit Log" language={language} labelOverride={t.audit.title} />
-              </h2>
+              <div className="flex items-center gap-2">
+                <h2 className="text-base sm:text-lg font-bold text-[var(--text-primary)]">
+                  <TermTooltip term="Audit Log" language={language} labelOverride={t.audit.title} />
+                </h2>
+                <span
+                  dir="ltr"
+                  className="text-[11px] font-mono-tabular font-semibold px-2 py-0.5 rounded bg-[var(--accent-brand-subtle)] text-[var(--accent-brand)]"
+                >
+                  {lensPolicy.display_name}
+                </span>
+              </div>
               <p className="text-xs text-[var(--text-secondary)]">{t.audit.subtitle}</p>
             </div>
           </div>

@@ -9,13 +9,14 @@ import {
   Filter,
   AlertTriangle,
 } from 'lucide-react';
-import { TickerSearchResult } from '../../types/sirix';
+import { StyleLensId, TickerSearchResult } from '../../types/sirix';
 import { sirixClient } from '../../api/client';
 import { usePreferences } from '../../context/PreferencesContext';
 import { useAuth } from '../../context/AuthContext';
 import { TermTooltip } from '../common/TermTooltip';
 
 interface UniverseSearchViewProps {
+  activeLens?: StyleLensId;
   onInspectHeldTicker: (ticker: string) => void;
 }
 
@@ -28,6 +29,7 @@ const QUICK_SAMPLE_TICKERS = [
 ];
 
 export const UniverseSearchView: React.FC<UniverseSearchViewProps> = ({
+  activeLens = 'balanced',
   onInspectHeldTicker,
 }) => {
   const { t, language } = usePreferences();
@@ -43,7 +45,7 @@ export const UniverseSearchView: React.FC<UniverseSearchViewProps> = ({
     setLoading(true);
     setSearchError(null);
     try {
-      const res = await sirixClient.searchUniverseTicker(cleaned);
+      const res = await sirixClient.searchUniverseTicker(cleaned, activeLens);
       setResult(res);
     } catch (err) {
       setResult(null);

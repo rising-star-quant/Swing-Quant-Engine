@@ -508,10 +508,16 @@ class SirixCloudExporter:
         vetoed_signals: Optional[List[MetaLabeledSignalSchema]] = None,
         as_of_date: Optional[date] = None,
         initial_equity: float = 100_000.0,
+        lens_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Builds and persists all 4 canonical SIRIX telemetry contracts for `user_id`.
+        When `lens_id` (or `ledger.lens_id`) is provided, persists lens-scoped files
+        (`portfolio_state_{lens_id}.json`, `positions_detail_{lens_id}.json`,
+        `audit_log_{lens_id}.json`) and only updates legacy default filenames for
+        the canonical `balanced` lens (or non-lens ledgers) to prevent cross-lens overwrites.
         """
+        effective_lens = (lens_id or getattr(ledger, "lens_id", None) or "").strip().lower() or None
         target_date = resolve_t0_date(as_of_date or ledger.as_of_date)
         eod_iso = nyse_eod_close_iso_z(target_date)
 
@@ -524,9 +530,13 @@ class SirixCloudExporter:
         invested_value_total = 0.0
 
         for ticker, pos in ledger.open_positions.items():
-            current_price = round(
-                max(pos.entry_price, pos.highest_close_since_entry * 0.985), 2
-            )
+            pos_current = getattr(pos, "current_price", None)
+            if pos_current is not None and float(pos_current) > 0:
+                current_price = round(float(pos_current), 2)
+            else:
+                current_price = round(
+                    max(pos.entry_price, pos.highest_close_since_entry * 0.985), 2
+                )
             if self.market_repo is not None:
                 try:
                     df_latest = self.market_repo.load_ohlcv(ticker, lookback_days=1)
@@ -541,22 +551,9 @@ class SirixCloudExporter:
             unrealized_pct = round(
                 ((current_price - pos.entry_price) / pos.entry_price) * 100.0, 2
             )
-            days_held = max(1, pos.bars_held)
+            days_held = max(0, pos.bars_held)
             max_days = pos.max_holding_bars
             universe = normalize_universe_code(pos.index_id)
-
-            holdings_list.append(
-                {
-                    "ticker": ticker,
-                    "universe": universe,
-                    "current_price": current_price,
-                    "position_value": pos_value,
-                    "unrealized_pnl_pct": unrealized_pct,
-                    "days_held": days_held,
-                    "max_days": max_days,
-                    "timeline_phase": compute_timeline_phase(days_held, max_days),
-                }
-            )
 
             atr_14 = round(pos.entry_atr, 2)
             atr_pct = round((atr_14 / current_price) * 100.0, 2) if current_price > 0 else 0.0
@@ -572,19 +569,45 @@ class SirixCloudExporter:
                 else 0.84
             )
             risk_contrib_pct = (
-            round(
-                (
-                    getattr(
-                        pos,
-                        "initial_risk_dollars",
-                        max(0.0, pos.shares * (pos.entry_price - pos.initial_stop_price)),
+                round(
+                    (
+                        getattr(
+                            pos,
+                            "initial_risk_dollars",
+                            max(0.0, pos.shares * (pos.entry_price - pos.initial_stop_price)),
+                        )
+                        / max(ledger.total_equity, 1.0)
                     )
-                    / max(ledger.total_equity, 1.0)
+                    * 100.0,
+                    2,
                 )
-                * 100.0,
-                2,
-            )
                 if ledger.total_equity > 0
+                else 0.0
+            )
+
+            holdings_list.append(
+                {
+                    "ticker": ticker,
+                    "company_name": self.resolve_company_name(ticker),
+                    "universe": universe,
+                    "shares": pos.shares,
+                    "entry_price": round(pos.entry_price, 2),
+                    "current_price": current_price,
+                    "position_value": pos_value,
+                    "unrealized_pnl_amount": unrealized_amount,
+                    "unrealized_pnl_pct": unrealized_pct,
+                    "days_held": days_held,
+                    "max_days": max_days,
+                    "timeline_phase": compute_timeline_phase(days_held, max_days),
+                    "stop_distance_atr": stop_dist_atr,
+                    "conviction_score": round(conviction * 100.0, 1),
+                }
+            )
+
+            risk_per_share = max(0.0, pos.entry_price - pos.initial_stop_price)
+            r_multiple_current = (
+                round((current_price - pos.entry_price) / risk_per_share, 2)
+                if risk_per_share > 0
                 else 0.0
             )
 
@@ -592,6 +615,7 @@ class SirixCloudExporter:
                 "ticker": ticker,
                 "company_name": self.resolve_company_name(ticker),
                 "universe": universe,
+                "lens_id": effective_lens,
                 "shares": pos.shares,
                 "entry_date": pos.entry_date.isoformat(),
                 "entry_price": round(pos.entry_price, 2),
@@ -599,18 +623,19 @@ class SirixCloudExporter:
                 "position_value": pos_value,
                 "unrealized_pnl_amount": unrealized_amount,
                 "unrealized_pnl_pct": unrealized_pct,
+                "r_multiple_current": r_multiple_current,
                 "barriers": {
+                    "initial_stop": round(pos.initial_stop_price, 2),
                     "chandelier_stop": round(pos.trailing_stop_price, 2),
-                    "take_profit": round(
-                        pos.take_profit_price
+                    "take_profit": (
+                        round(pos.take_profit_price, 2)
                         if pos.take_profit_price is not None
-                        else (pos.entry_price + 3.0 * pos.entry_atr),
-                        2,
+                        else None
                     ),
                     "days_held": days_held,
                     "max_days": max_days,
                     "stop_distance_atr": stop_dist_atr,
-                },                
+                },
                 "quant_metrics": {
                     "atr_14": atr_14,
                     "atr_pct": atr_pct,
@@ -644,20 +669,24 @@ class SirixCloudExporter:
                 {
                     "trade_id": f"trd_{idx:04d}",
                     "ticker": trade.ticker,
+                    "company_name": self.resolve_company_name(trade.ticker),
                     "universe": normalize_universe_code(trade.index_id),
                     "entry_date": trade.entry_date.isoformat(),
                     "exit_date": trade.exit_date.isoformat(),
                     "days_held": trade.bars_held,
+                    "shares": trade.shares,
                     "entry_price": round(trade.entry_price, 2),
                     "exit_price": round(trade.exit_price, 2),
                     "realized_pnl_pct": pnl_pct,
                     "realized_pnl_amount": round(trade.realized_pnl_dollars, 2),
+                    "r_multiple": round(float(getattr(trade, "realized_r_multiple", 0.0)), 2),
                     "exit_reason": map_exit_reason_to_sirix(trade.exit_reason),
                     "conviction_at_entry": 0.85,
                 }
             )
 
         audit_log_payload: Dict[str, Any] = {
+            "lens_id": effective_lens,
             "total_count": len(audit_items),
             "items": audit_items,
         }
@@ -680,7 +709,11 @@ class SirixCloudExporter:
         daily_change_pct = round((daily_change_amount / prev_equity) * 100.0, 2)
 
         state_meta = self.storage.read_root_json("state/state.json") or {}
-        active_epoch_id = int(state_meta.get("epoch_id", 1))
+        raw_epoch_id = state_meta.get("epoch_id", 1)
+        try:
+            active_epoch_id = int(raw_epoch_id)
+        except (TypeError, ValueError):
+            active_epoch_id = 1
         active_epoch_alias = str(state_meta.get("epoch_alias", "Genesis Epoch"))
         state_revision_id = str(
             state_meta.get(
@@ -692,6 +725,7 @@ class SirixCloudExporter:
         portfolio_state_payload: Dict[str, Any] = {
             "as_of_eod": eod_iso,
             "market_status": "CLOSED",
+            "lens_id": effective_lens,
             "defensive_cash_mode": len(holdings_list) == 0,
             "epoch_id": active_epoch_id,
             "epoch_alias": active_epoch_alias,
@@ -761,10 +795,23 @@ class SirixCloudExporter:
                 ],
             }
 
-        self.storage.write_user_json(user_id, "portfolio_state.json", portfolio_state_payload)
-        self.storage.write_user_json(user_id, "positions_detail.json", positions_detail_map)
-        self.storage.write_user_json(user_id, "audit_log.json", audit_log_payload)
-        self.storage.write_user_json(user_id, "scan_rejections.json", rejections_map)
+        if effective_lens is not None:
+            self.storage.write_user_json(
+                user_id, f"portfolio_state_{effective_lens}.json", portfolio_state_payload
+            )
+            self.storage.write_user_json(
+                user_id, f"positions_detail_{effective_lens}.json", positions_detail_map
+            )
+            self.storage.write_user_json(
+                user_id, f"audit_log_{effective_lens}.json", audit_log_payload
+            )
+
+        # Write canonical default filenames only for balanced (or legacy non-lens ledgers)
+        if effective_lens in (None, "balanced"):
+            self.storage.write_user_json(user_id, "portfolio_state.json", portfolio_state_payload)
+            self.storage.write_user_json(user_id, "positions_detail.json", positions_detail_map)
+            self.storage.write_user_json(user_id, "audit_log.json", audit_log_payload)
+            self.storage.write_user_json(user_id, "scan_rejections.json", rejections_map)
 
         return {
             "portfolio_state": portfolio_state_payload,

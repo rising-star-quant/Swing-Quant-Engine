@@ -9,6 +9,67 @@ export type SupportedTheme = 'obsidian-dark' | 'sirius-ice-light' | 'midnight-sa
 export type UniverseCode = 'RUT' | 'MID';
 export type SystemState = 'NORMAL' | 'DEFENSIVE_CASH' | 'HALTED_KILL_SWITCH';
 export type TimeBarrierUrgency = 'FRESH' | 'MATURING' | 'CRITICAL';
+export type StyleLensId = 'sniper' | 'balanced' | 'trend_rider';
+export type LensStatus = 'ACTIVE' | 'AWAITING_NEXT_EOD';
+
+export interface LensPolicyBadgeDTO {
+  lens_id: StyleLensId;
+  display_name: string;
+  compact_subtitle: string;
+  entry_gate_label: string;
+  min_primary_score: number;
+  min_ev_r_multiple: number;
+  stop_atr_mult: number;
+  profit_atr_mult: number | null;
+  max_holding_days: number;
+  chandelier_atr_mult: number;
+  max_positions_cap: number;
+  max_heat_cap_pct: number;
+}
+
+export interface LensComparisonCardDTO {
+  lens_id: StyleLensId;
+  display_name: string;
+  status: LensStatus;
+  as_of_utc: string;
+  is_stale_epoch: boolean;
+  policy: LensPolicyBadgeDTO;
+  total_equity_usd: number;
+  cash_balance_usd: number;
+  invested_capital_usd: number;
+  cumulative_return_pct: number;
+  daily_change_pct: number;
+  portfolio_heat_pct: number;
+  max_heat_cap_pct: number;
+  open_positions_count: number;
+  max_positions_cap: number;
+  closed_trades_count: number;
+  win_rate_pct: number;
+  avg_winner_r: number;
+  expectancy_r: number;
+  max_drawdown_pct: number;
+}
+
+export interface AlignedEquitySeriesPoint {
+  date: string;
+  sniper_nav: number;
+  balanced_nav: number;
+  trend_rider_nav: number;
+  sniper_return_pct: number;
+  balanced_return_pct: number;
+  trend_rider_return_pct: number;
+  benchmark_iwm_norm: number;
+}
+
+export interface ParliamentComparisonResponse {
+  as_of_utc: string;
+  epoch_id: number;
+  epoch_alias: string;
+  state_revision_id: string;
+  is_legacy_fallback: boolean;
+  lenses: LensComparisonCardDTO[];
+  aligned_equity_series: AlignedEquitySeriesPoint[];
+}
 
 export type ExitReasonCode =
   | 'TAKE_PROFIT_HIT'
@@ -75,6 +136,11 @@ export interface PortfolioOverviewResponse {
   epoch_id?: number;
   epoch_alias?: string;
   state_revision_id?: string;
+  active_lens?: LensPolicyBadgeDTO;
+  lens_status?: LensStatus;
+  max_positions_cap?: number;
+  available_lenses?: LensPolicyBadgeDTO[];
+  audit_closed_trades_count?: number;
   total_equity: number;
   cash_balance: number;
   invested_capital: number;
@@ -131,6 +197,7 @@ export interface EquityHistoryResponse {
   active_epoch_id: number;
   active_epoch_alias: string;
   state_revision_id: string;
+  lens_id?: StyleLensId;
   points: EquityHistoryPoint[];
 }
 
@@ -160,10 +227,13 @@ export interface TripleBarrierLevels {
   take_profit_pct: number | null;
   entry_price: number;
   current_price: number;
+  initial_stop_price?: number | null;
   chandelier_stop_price: number | null;
   chandelier_stop_pct: number | null;
   atr_14: number | null;
   stop_distance_atr: number | null;
+  chandelier_atr_mult?: number | null;
+  profit_atr_mult?: number | null;
 }
 
 export interface PositionDeepDiveResponse {
@@ -171,6 +241,8 @@ export interface PositionDeepDiveResponse {
   company_name: string;
   universe: UniverseCode;
   sector: string;
+  lens_id?: StyleLensId;
+  active_lens?: LensPolicyBadgeDTO;
   account_tier: AccountTier;
   is_tier_restricted: boolean;
   entry_date: string;
@@ -242,6 +314,7 @@ export interface ClosedTradeRecord {
 }
 
 export interface AuditLogResponse {
+  lens_id?: StyleLensId;
   account_tier: AccountTier;
   total_closed_trades: number;
   win_rate_pct: number;
