@@ -20,12 +20,14 @@ import {
   PortfolioEpochRecord,
   PortfolioOverviewResponse,
   PositionDeepDiveResponse,
+  StyleLensId,
 } from './types/sirix';
 import { sirixClient } from './api/client';
 import { PreferencesProvider, usePreferences } from './context/PreferencesContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LoginScreen } from './components/auth/LoginScreen';
 import { PortfolioHomeView } from './components/portfolio/PortfolioHomeView';
+import { ParliamentArenaDrawer } from './components/portfolio/ParliamentArenaDrawer';
 import { PositionInspector } from './components/inspector/PositionInspector';
 import { UniverseSearchView } from './components/search/UniverseSearchView';
 import { AuditLogDrawer } from './components/audit/AuditLogDrawer';
@@ -46,6 +48,7 @@ const SirixTerminalShell: React.FC = () => {
   const { preferences, refreshPreferences, t } = usePreferences();
 
   const [activeTab, setActiveTab] = useState<ActiveWorkspaceTab>('portfolio');
+  const [activeLens, setActiveLens] = useState<StyleLensId>('balanced');
   const [overview, setOverview] = useState<PortfolioOverviewResponse | null>(null);
   const [equityHistory, setEquityHistory] = useState<EquityHistoryPoint[]>([]);
   const [epochs, setEpochs] = useState<PortfolioEpochRecord[]>([]);
@@ -59,19 +62,21 @@ const SirixTerminalShell: React.FC = () => {
   const [loadingDeepDive, setLoadingDeepDive] = useState<boolean>(false);
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState<boolean>(false);
   const [auditDrawerOpen, setAuditDrawerOpen] = useState<boolean>(false);
+  const [parliamentDrawerOpen, setParliamentDrawerOpen] = useState<boolean>(false);
 
   const killSwitchActive = preferences.guardrails.kill_switch_active;
 
-  // Fetch Portfolio Overview + E.1 Epochs & Continuous TWR Equity History (fail-loud, zero mock fallback)
+  // Fetch Portfolio Overview + E.1 Epochs & Continuous TWR Equity History for active Style Lens
   const fetchOverview = useCallback(
-    async (forceBust = false) => {
+    async (forceBust = false, lensOverride?: StyleLensId) => {
+      const targetLens = lensOverride ?? activeLens;
       setLoadingOverview(true);
       setApiError(null);
       try {
         const [data, epochsRes, historyRes] = await Promise.all([
-          sirixClient.getPortfolioOverview(killSwitchActive, forceBust),
+          sirixClient.getPortfolioOverview(killSwitchActive, forceBust, targetLens),
           sirixClient.getPortfolioEpochs(forceBust),
-          sirixClient.getEquityHistory(forceBust),
+          sirixClient.getEquityHistory(forceBust, targetLens),
         ]);
         setOverview(data);
         setEpochs(epochsRes.epochs || []);
@@ -94,8 +99,12 @@ const SirixTerminalShell: React.FC = () => {
         setLoadingOverview(false);
       }
     },
-    [killSwitchActive]
+    [killSwitchActive, activeLens]
   );
+
+  const handleSelectLens = useCallback((lens: StyleLensId) => {
+    setActiveLens(lens);
+  }, []);
 
   // E.1 Manual Force Sync Button (clears localStorage cache + appends ?t=<timestamp>)
   const handleForceSync = useCallback(async () => {
@@ -111,9 +120,9 @@ const SirixTerminalShell: React.FC = () => {
 
   useEffect(() => {
     if (isAuthenticated) {
-      void fetchOverview(false);
+      void fetchOverview(false, activeLens);
     }
-  }, [isAuthenticated, accountTier, simulateDefensiveCash, killSwitchActive, fetchOverview]);
+  }, [isAuthenticated, accountTier, simulateDefensiveCash, killSwitchActive, activeLens, fetchOverview]);
 
   // E.1 Layer 4: Epoch-Change Guard Subscriber (reset React state + display New Epoch Toast)
   useEffect(() => {
@@ -144,7 +153,7 @@ const SirixTerminalShell: React.FC = () => {
     };
   }, [isAuthenticated, fetchOverview]);
 
-  // Fetch Deep Dive when selectedTicker or accountTier changes
+  // Fetch Deep Dive when selectedTicker, activeLens, or accountTier changes
   useEffect(() => {
     if (!isAuthenticated || !selectedTicker) {
       setDeepDive(null);
@@ -153,7 +162,7 @@ const SirixTerminalShell: React.FC = () => {
     let active = true;
     setLoadingDeepDive(true);
     sirixClient
-      .getPositionDeepDive(selectedTicker)
+      .getPositionDeepDive(selectedTicker, activeLens)
       .then((res) => {
         if (active) {
           setDeepDive(res);
@@ -177,7 +186,7 @@ const SirixTerminalShell: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [isAuthenticated, selectedTicker, accountTier]);
+  }, [isAuthenticated, selectedTicker, activeLens, accountTier]);
 
   if (authInitializing) {
     return (
@@ -450,9 +459,12 @@ const SirixTerminalShell: React.FC = () => {
                   equityHistory={equityHistory}
                   epochs={epochs}
                   loading={loadingOverview}
+                  activeLens={activeLens}
+                  onSelectLens={handleSelectLens}
                   selectedTicker={selectedTicker}
                   onSelectTicker={handleSelectHolding}
                   onOpenAuditLog={() => setAuditDrawerOpen(true)}
+                  onOpenParliamentArena={() => setParliamentDrawerOpen(true)}
                 />
               </div>
 
@@ -479,7 +491,10 @@ const SirixTerminalShell: React.FC = () => {
           )}
 
           {activeTab === 'search' && (
-            <UniverseSearchView onInspectHeldTicker={handleInspectFromSearch} />
+            <UniverseSearchView
+              activeLens={activeLens}
+              onInspectHeldTicker={handleInspectFromSearch}
+            />
           )}
 
           {activeTab === 'preferences' && <PreferencesView />}
@@ -551,8 +566,20 @@ const SirixTerminalShell: React.FC = () => {
         </button>
       </nav>
 
-      {/* Closed Trades Audit Log Drawer */}
-      <AuditLogDrawer open={auditDrawerOpen} onClose={() => setAuditDrawerOpen(false)} />
+      {/* Closed Trades Audit Log Drawer (Scoped to Active Style Lens) */}
+      <AuditLogDrawer
+        open={auditDrawerOpen}
+        activeLens={activeLens}
+        onClose={() => setAuditDrawerOpen(false)}
+      />
+
+      {/* F04 Multi-Lens Style Parliament Comparative Arena Drawer */}
+      <ParliamentArenaDrawer
+        open={parliamentDrawerOpen}
+        activeLens={activeLens}
+        onSelectLens={handleSelectLens}
+        onClose={() => setParliamentDrawerOpen(false)}
+      />
     </div>
   );
 };

@@ -1553,6 +1553,7 @@ class QuantPipelineOrchestrator:
                     approved_signals=approved_signals,
                     vetoed_signals=vetoed_signals,
                     as_of_date=target_date,
+                    lens_id=ledger.lens_id,
                 )
         else:
             self.logger.info(
@@ -2130,6 +2131,7 @@ class QuantPipelineOrchestrator:
                             vetoed_signals=[],
                             as_of_date=target_date,
                             initial_equity=initial_equity,
+                            lens_id=reset_ledger.lens_id,
                         )
 
                 self.trigger_cloud_run_cache_invalidation()

@@ -10,11 +10,15 @@ import {
   ExitReasonCode,
   GateCheckResult,
   HoldingSummaryCard,
+  LensPolicyBadgeDTO,
+  LensStatus,
+  ParliamentComparisonResponse,
   PortfolioEpochRecord,
   PortfolioEpochsResponse,
   PortfolioOverviewResponse,
   PositionDeepDiveResponse,
   RejectionStageCode,
+  StyleLensId,
   SupportedLanguage,
   SupportedTheme,
   TickerSearchResult,
@@ -30,6 +34,57 @@ const CACHE_PREFIX = 'sirix_eod_cache_v2_';
 const EPOCH_ID_STORAGE_KEY = 'sirix_active_epoch_id';
 const EPOCH_ALIAS_STORAGE_KEY = 'sirix_active_epoch_alias';
 const STATE_REV_STORAGE_KEY = 'sirix_state_revision_id';
+
+export const DEFAULT_LENS_POLICIES: Record<StyleLensId, LensPolicyBadgeDTO> = {
+  sniper: {
+    lens_id: 'sniper',
+    display_name: '🎯 Sniper',
+    compact_subtitle: '10d • 3.5x',
+    entry_gate_label: 'Score >= 88 • EV >= 0.35R',
+    min_primary_score: 88,
+    min_ev_r_multiple: 0.35,
+    stop_atr_mult: 1.5,
+    profit_atr_mult: 3.5,
+    max_holding_days: 10,
+    chandelier_atr_mult: 2.0,
+    max_positions_cap: 4,
+    max_heat_cap_pct: 5.0,
+  },
+  balanced: {
+    lens_id: 'balanced',
+    display_name: '⚖️ Balanced',
+    compact_subtitle: '14d • 4.5x',
+    entry_gate_label: 'Score >= 75 • EV > 0.0R',
+    min_primary_score: 75,
+    min_ev_r_multiple: 0.0,
+    stop_atr_mult: 2.0,
+    profit_atr_mult: 4.5,
+    max_holding_days: 14,
+    chandelier_atr_mult: 2.5,
+    max_positions_cap: 10,
+    max_heat_cap_pct: 6.0,
+  },
+  trend_rider: {
+    lens_id: 'trend_rider',
+    display_name: '🌊 Trend Rider',
+    compact_subtitle: '60d • ∞ TP',
+    entry_gate_label: 'Score >= 75 • EV > 0.0R',
+    min_primary_score: 75,
+    min_ev_r_multiple: 0.0,
+    stop_atr_mult: 2.5,
+    profit_atr_mult: null,
+    max_holding_days: 60,
+    chandelier_atr_mult: 3.5,
+    max_positions_cap: 8,
+    max_heat_cap_pct: 6.0,
+  },
+};
+
+export const ALL_DEFAULT_LENSES: LensPolicyBadgeDTO[] = [
+  DEFAULT_LENS_POLICIES.sniper,
+  DEFAULT_LENS_POLICIES.balanced,
+  DEFAULT_LENS_POLICIES.trend_rider,
+];
 
 const SANDBOX_EPOCHS: PortfolioEpochRecord[] = [
   {
@@ -1109,12 +1164,15 @@ export class SirixApiClient {
   }
 
   /* ------------------------------------------------------------------------
-     2. Portfolio Overview (GET /api/v1/portfolio/overview)
+     2. Portfolio Overview (GET /api/v1/portfolio/overview?lens=...)
      ------------------------------------------------------------------------ */
   public async getPortfolioOverview(
     killSwitchActive = false,
-    forceBust = false
+    forceBust = false,
+    lens: StyleLensId = 'balanced'
   ): Promise<PortfolioOverviewResponse> {
+    const fallbackPolicy = DEFAULT_LENS_POLICIES[lens];
+
     if (this.isExplicitSandboxSession()) {
       const tier = this.accountTier;
       if (this.simulateDefensiveCash || killSwitchActive) {
@@ -1125,6 +1183,11 @@ export class SirixApiClient {
           epoch_id: 2,
           epoch_alias: 'ATR 2.5x Calibration',
           state_revision_id: 'epoch_2_20250512T213000Z',
+          active_lens: fallbackPolicy,
+          lens_status: 'ACTIVE',
+          max_positions_cap: fallbackPolicy.max_positions_cap,
+          available_lenses: ALL_DEFAULT_LENSES,
+          audit_closed_trades_count: SANDBOX_CLOSED_TRADES.length,
           total_equity: 100000.0,
           cash_balance: 100000.0,
           invested_capital: 0,
@@ -1133,7 +1196,7 @@ export class SirixApiClient {
           inception_return_usd: 0,
           inception_return_pct: 0,
           portfolio_heat_pct: 0.0,
-          max_portfolio_heat_pct: 6.0,
+          max_portfolio_heat_pct: fallbackPolicy.max_heat_cap_pct,
           active_positions_count: 0,
           visible_positions_count: 0,
           is_truncated_for_tier: false,
@@ -1154,13 +1217,26 @@ export class SirixApiClient {
       }
 
       const isFree = tier === 'FREE';
-      const visibleHoldings = (
-        isFree ? SANDBOX_HOLDINGS_FULL.slice(0, 2) : SANDBOX_HOLDINGS_FULL
-      ).map((h) => ({
-        ...h,
-        conviction_score: isFree ? null : h.conviction_score,
-        stop_distance_atr: isFree ? null : h.stop_distance_atr,
-      }));
+      const lensHoldingsBase =
+        lens === 'sniper'
+          ? SANDBOX_HOLDINGS_FULL.slice(0, 2)
+          : lens === 'trend_rider'
+          ? SANDBOX_HOLDINGS_FULL.slice(0, 4)
+          : SANDBOX_HOLDINGS_FULL;
+      const adaptedHoldings = lensHoldingsBase.map((h) => {
+        const maxDays = fallbackPolicy.max_holding_days;
+        const ratio = h.days_held / maxDays;
+        const urgency: TimeBarrierUrgency =
+          ratio <= 0.5 ? 'FRESH' : ratio <= 0.8 ? 'MATURING' : 'CRITICAL';
+        return {
+          ...h,
+          max_hold_days: maxDays,
+          time_barrier_urgency: urgency,
+          conviction_score: isFree ? null : h.conviction_score,
+          stop_distance_atr: isFree ? null : h.stop_distance_atr,
+        };
+      });
+      const visibleHoldings = isFree ? adaptedHoldings.slice(0, 2) : adaptedHoldings;
 
       return {
         as_of_timestamp: '2025-05-12T21:30:00Z',
@@ -1169,33 +1245,45 @@ export class SirixApiClient {
         epoch_id: 2,
         epoch_alias: 'ATR 2.5x Calibration',
         state_revision_id: 'epoch_2_20250512T213000Z',
-        total_equity: 108450.25,
-        cash_balance: 10764.0,
-        invested_capital: 97686.25,
-        daily_change_usd: 1412.8,
-        daily_change_pct: 1.32,
-        inception_return_usd: 8450.25,
-        inception_return_pct: 8.45,
-        portfolio_heat_pct: 4.15,
-        max_portfolio_heat_pct: 5.0,
-        active_positions_count: SANDBOX_HOLDINGS_FULL.length,
+        active_lens: fallbackPolicy,
+        lens_status: 'ACTIVE',
+        max_positions_cap: fallbackPolicy.max_positions_cap,
+        available_lenses: ALL_DEFAULT_LENSES,
+        audit_closed_trades_count: SANDBOX_CLOSED_TRADES.length,
+        total_equity: lens === 'sniper' ? 105820.4 : lens === 'trend_rider' ? 111240.8 : 108450.25,
+        cash_balance: lens === 'sniper' ? 64072.1 : lens === 'trend_rider' ? 31850.5 : 10764.0,
+        invested_capital: lens === 'sniper' ? 41748.3 : lens === 'trend_rider' ? 79390.3 : 97686.25,
+        daily_change_usd: lens === 'sniper' ? 812.4 : lens === 'trend_rider' ? 1745.2 : 1412.8,
+        daily_change_pct: lens === 'sniper' ? 0.77 : lens === 'trend_rider' ? 1.59 : 1.32,
+        inception_return_usd: lens === 'sniper' ? 5820.4 : lens === 'trend_rider' ? 11240.8 : 8450.25,
+        inception_return_pct: lens === 'sniper' ? 5.82 : lens === 'trend_rider' ? 11.24 : 8.45,
+        portfolio_heat_pct: lens === 'sniper' ? 2.4 : lens === 'trend_rider' ? 3.85 : 4.15,
+        max_portfolio_heat_pct: fallbackPolicy.max_heat_cap_pct,
+        active_positions_count: adaptedHoldings.length,
         visible_positions_count: visibleHoldings.length,
-        is_truncated_for_tier: isFree,
+        is_truncated_for_tier: isFree && adaptedHoldings.length > visibleHoldings.length,
         defensive_mode_context: null,
         holdings: visibleHoldings,
       };
     }
 
-    const cacheKey = `overview_${this.accountTier}_${killSwitchActive}`;
+    const cacheKey = `overview_${lens}_${this.accountTier}_${killSwitchActive}`;
     const raw = await this.requestWithAuth<Record<string, unknown>>(
-      '/api/v1/portfolio/overview',
+      `/api/v1/portfolio/overview?lens=${encodeURIComponent(lens)}`,
       {},
       forceBust
     );
 
-    // Normalize canonical F01 backend payload (summary, holdings, defensive_cash_mode)
+    // Normalize canonical F01 + F04 backend payload
     if (raw.summary && typeof raw.summary === 'object') {
       const summary = raw.summary as Record<string, unknown>;
+      const auditBadge = (raw.audit_badge as Record<string, unknown> | undefined) || {};
+      const activeLens = (raw.active_lens as LensPolicyBadgeDTO | undefined) || fallbackPolicy;
+      const availableLenses =
+        Array.isArray(raw.available_lenses) && raw.available_lenses.length > 0
+          ? (raw.available_lenses as LensPolicyBadgeDTO[])
+          : ALL_DEFAULT_LENSES;
+      const lensStatus = (raw.lens_status as LensStatus | undefined) || 'ACTIVE';
       const totalEquity = Number(summary.total_equity ?? 100000);
       const rawHoldings = Array.isArray(raw.holdings)
         ? (raw.holdings as Record<string, unknown>[])
@@ -1204,8 +1292,8 @@ export class SirixApiClient {
       const mappedHoldings: HoldingSummaryCard[] = rawHoldings.map((h) => {
         const posVal = Number(h.position_value ?? h.market_value ?? 0);
         const pnlPct = Number(h.unrealized_pnl_pct ?? 0);
-        const daysHeld = Number(h.days_held ?? 1);
-        const maxDays = Number(h.max_days ?? h.max_hold_days ?? 14);
+        const daysHeld = Number(h.days_held ?? 0);
+        const maxDays = Number(h.max_days ?? h.max_hold_days ?? activeLens.max_holding_days);
         const weightPct = totalEquity > 0 ? Number(((posVal / totalEquity) * 100).toFixed(2)) : 0;
         const urgency = (h.timeline_phase || h.time_barrier_urgency || 'FRESH') as TimeBarrierUrgency;
 
@@ -1227,8 +1315,18 @@ export class SirixApiClient {
           days_held: daysHeld,
           max_hold_days: maxDays,
           time_barrier_urgency: urgency,
-          conviction_score: this.accountTier === 'FREE' ? null : Number(h.conviction_score ?? 88.0),
-          stop_distance_atr: this.accountTier === 'FREE' ? null : Number(h.stop_distance_atr ?? 2.0),
+          conviction_score:
+            this.accountTier === 'FREE'
+              ? null
+              : h.conviction_score != null
+              ? Number(h.conviction_score)
+              : 88.0,
+          stop_distance_atr:
+            this.accountTier === 'FREE'
+              ? null
+              : h.stop_distance_atr != null
+              ? Number(h.stop_distance_atr)
+              : 2.0,
         };
       });
 
@@ -1246,6 +1344,11 @@ export class SirixApiClient {
         epoch_id: Number(raw.epoch_id ?? 1),
         epoch_alias: String(raw.epoch_alias || 'Genesis Epoch'),
         state_revision_id: String(raw.state_revision_id || 'epoch_1_genesis'),
+        active_lens: activeLens,
+        lens_status: lensStatus,
+        max_positions_cap: Number(raw.max_positions_cap ?? activeLens.max_positions_cap),
+        available_lenses: availableLenses,
+        audit_closed_trades_count: Number(auditBadge.closed_trades_count ?? 0),
         total_equity: totalEquity,
         cash_balance: Number(summary.cash_balance ?? 100000),
         invested_capital: Number(summary.invested_value ?? 0),
@@ -1254,7 +1357,9 @@ export class SirixApiClient {
         inception_return_usd: Number(summary.inception_change_amount ?? 0),
         inception_return_pct: Number(summary.inception_change_pct ?? 0),
         portfolio_heat_pct: Number(summary.portfolio_heat_pct ?? 0),
-        max_portfolio_heat_pct: Number(summary.max_portfolio_heat_pct ?? 6.0),
+        max_portfolio_heat_pct: Number(
+          summary.max_portfolio_heat_pct ?? activeLens.max_heat_cap_pct
+        ),
         active_positions_count: mappedHoldings.length + truncatedCount,
         visible_positions_count: mappedHoldings.length,
         is_truncated_for_tier: truncatedCount > 0,
@@ -1264,10 +1369,10 @@ export class SirixApiClient {
               reason_code: killSwitchActive ? 'KILL_SWITCH_ACTIVE' : 'UNIVERSE_CHOPPINESS_HIGH',
               title: killSwitchActive
                 ? 'Emergency Kill-Switch Engaged — 100% Capital in Cash'
-                : 'Autonomous Capital Preservation Active — 100% Cash Allocation',
+                : `0 Active Positions — ${activeLens.display_name} Gate awaiting ${activeLens.entry_gate_label}`,
               explanation: killSwitchActive
                 ? 'All autonomous entries are halted and 100% of portfolio equity is held in cash per your Emergency Kill-Switch directive.'
-                : 'SIRIX currently holds 100% of portfolio equity in cash awaiting verified EOD breakout signals across Russell 2000 (RUT) and S&P MidCap 400 (MID).',
+                : `${activeLens.display_name} holds 100% of capital in cash awaiting qualified EOD setups matching ${activeLens.entry_gate_label} across Russell 2000 (RUT) and S&P MidCap 400 (MID).`,
               candidates_evaluated: 2400,
               capital_preserved_pct: 100.0,
             }
@@ -1304,33 +1409,181 @@ export class SirixApiClient {
     );
   }
 
-  public async getEquityHistory(forceBust = false): Promise<EquityHistoryResponse> {
+  public async getEquityHistory(
+    forceBust = false,
+    lens: StyleLensId = 'balanced'
+  ): Promise<EquityHistoryResponse> {
     if (this.isExplicitSandboxSession()) {
       return {
         active_epoch_id: 2,
         active_epoch_alias: 'ATR 2.5x Calibration',
         state_revision_id: 'epoch_2_20250512T213000Z',
+        lens_id: lens,
         points: SANDBOX_EQUITY_HISTORY,
       };
     }
 
     return this.requestWithAuth<EquityHistoryResponse>(
-      '/api/v1/portfolio/equity-history',
+      `/api/v1/portfolio/equity-history?lens=${encodeURIComponent(lens)}`,
       {},
       forceBust
     );
   }
 
   /* ------------------------------------------------------------------------
-     3. Position Deep-Dive Inspector (GET /api/v1/positions/{ticker})
+     2B. F04 Multi-Lens Style Parliament Comparative Arena
      ------------------------------------------------------------------------ */
-  public async getPositionDeepDive(ticker: string): Promise<PositionDeepDiveResponse> {
+  public async getParliamentComparison(
+    forceBust = false
+  ): Promise<ParliamentComparisonResponse> {
+    if (this.isExplicitSandboxSession()) {
+      const nowIso = '2025-05-12T21:30:00Z';
+      return {
+        as_of_utc: nowIso,
+        epoch_id: 2,
+        epoch_alias: 'ATR 2.5x Calibration',
+        state_revision_id: 'epoch_2_20250512T213000Z',
+        is_legacy_fallback: false,
+        lenses: [
+          {
+            lens_id: 'sniper',
+            display_name: DEFAULT_LENS_POLICIES.sniper.display_name,
+            status: 'ACTIVE',
+            as_of_utc: nowIso,
+            is_stale_epoch: false,
+            policy: DEFAULT_LENS_POLICIES.sniper,
+            total_equity_usd: 105820.4,
+            cash_balance_usd: 64072.1,
+            invested_capital_usd: 41748.3,
+            cumulative_return_pct: 5.82,
+            daily_change_pct: 0.77,
+            portfolio_heat_pct: 2.4,
+            max_heat_cap_pct: 5.0,
+            open_positions_count: 2,
+            max_positions_cap: 4,
+            closed_trades_count: 6,
+            win_rate_pct: 83.3,
+            avg_winner_r: 2.45,
+            expectancy_r: 1.62,
+            max_drawdown_pct: -1.45,
+          },
+          {
+            lens_id: 'balanced',
+            display_name: DEFAULT_LENS_POLICIES.balanced.display_name,
+            status: 'ACTIVE',
+            as_of_utc: nowIso,
+            is_stale_epoch: false,
+            policy: DEFAULT_LENS_POLICIES.balanced,
+            total_equity_usd: 108450.25,
+            cash_balance_usd: 10764.0,
+            invested_capital_usd: 97686.25,
+            cumulative_return_pct: 8.45,
+            daily_change_pct: 1.32,
+            portfolio_heat_pct: 4.15,
+            max_heat_cap_pct: 6.0,
+            open_positions_count: 5,
+            max_positions_cap: 10,
+            closed_trades_count: 8,
+            win_rate_pct: 75.0,
+            avg_winner_r: 2.8,
+            expectancy_r: 1.48,
+            max_drawdown_pct: -2.1,
+          },
+          {
+            lens_id: 'trend_rider',
+            display_name: DEFAULT_LENS_POLICIES.trend_rider.display_name,
+            status: 'ACTIVE',
+            as_of_utc: nowIso,
+            is_stale_epoch: false,
+            policy: DEFAULT_LENS_POLICIES.trend_rider,
+            total_equity_usd: 111240.8,
+            cash_balance_usd: 31850.5,
+            invested_capital_usd: 79390.3,
+            cumulative_return_pct: 11.24,
+            daily_change_pct: 1.59,
+            portfolio_heat_pct: 3.85,
+            max_heat_cap_pct: 6.0,
+            open_positions_count: 4,
+            max_positions_cap: 8,
+            closed_trades_count: 4,
+            win_rate_pct: 62.5,
+            avg_winner_r: 4.35,
+            expectancy_r: 1.94,
+            max_drawdown_pct: -3.2,
+          },
+        ],
+        aligned_equity_series: [
+          {
+            date: '2025-05-01',
+            sniper_nav: 100000,
+            balanced_nav: 100000,
+            trend_rider_nav: 100000,
+            sniper_return_pct: 0,
+            balanced_return_pct: 0,
+            trend_rider_return_pct: 0,
+            benchmark_iwm_norm: 100,
+          },
+          {
+            date: '2025-05-05',
+            sniper_nav: 102100,
+            balanced_nav: 102850,
+            trend_rider_nav: 103420,
+            sniper_return_pct: 2.1,
+            balanced_return_pct: 2.85,
+            trend_rider_return_pct: 3.42,
+            benchmark_iwm_norm: 101.2,
+          },
+          {
+            date: '2025-05-08',
+            sniper_nav: 104120,
+            balanced_nav: 105420,
+            trend_rider_nav: 107600,
+            sniper_return_pct: 4.12,
+            balanced_return_pct: 5.42,
+            trend_rider_return_pct: 7.6,
+            benchmark_iwm_norm: 102.5,
+          },
+          {
+            date: '2025-05-12',
+            sniper_nav: 105820.4,
+            balanced_nav: 108450.25,
+            trend_rider_nav: 111240.8,
+            sniper_return_pct: 5.82,
+            balanced_return_pct: 8.45,
+            trend_rider_return_pct: 11.24,
+            benchmark_iwm_norm: 103.1,
+          },
+        ],
+      };
+    }
+
+    return this.requestWithAuth<ParliamentComparisonResponse>(
+      '/api/v1/parliament/comparison',
+      {},
+      forceBust
+    );
+  }
+
+  /* ------------------------------------------------------------------------
+     3. Position Deep-Dive Inspector (GET /api/v1/positions/{ticker}?lens=...)
+     ------------------------------------------------------------------------ */
+  public async getPositionDeepDive(
+    ticker: string,
+    lens: StyleLensId = 'balanced'
+  ): Promise<PositionDeepDiveResponse> {
     const cleanTicker = ticker.trim().toUpperCase();
+    const fallbackPolicy = DEFAULT_LENS_POLICIES[lens];
+
     if (this.isExplicitSandboxSession()) {
       const base = SANDBOX_DEEP_DIVES[cleanTicker] || SANDBOX_DEEP_DIVES.CELH;
       const isFree = this.accountTier === 'FREE';
+      const isUncapped = fallbackPolicy.profit_atr_mult === null;
       return {
         ...base,
+        lens_id: lens,
+        active_lens: fallbackPolicy,
+        max_hold_days: fallbackPolicy.max_holding_days,
+        days_remaining: Math.max(0, fallbackPolicy.max_holding_days - base.days_held),
         account_tier: this.accountTier,
         is_tier_restricted: isFree,
         r_multiple_current: isFree ? null : base.r_multiple_current,
@@ -1346,27 +1599,38 @@ export class SirixApiClient {
               chandelier_stop_pct: null,
               atr_14: null,
               stop_distance_atr: null,
+              chandelier_atr_mult: fallbackPolicy.chandelier_atr_mult,
+              profit_atr_mult: fallbackPolicy.profit_atr_mult,
             }
-          : base.triple_barrier,
+          : {
+              ...base.triple_barrier,
+              take_profit_price: isUncapped ? null : base.triple_barrier.take_profit_price,
+              take_profit_pct: isUncapped ? null : base.triple_barrier.take_profit_pct,
+              chandelier_atr_mult: fallbackPolicy.chandelier_atr_mult,
+              profit_atr_mult: fallbackPolicy.profit_atr_mult,
+            },
       };
     }
 
-    const cacheKey = `deep_dive_${cleanTicker}_${this.accountTier}`;
+    const cacheKey = `deep_dive_${lens}_${cleanTicker}_${this.accountTier}`;
     const raw = await this.requestWithAuth<Record<string, unknown>>(
-      `/api/v1/positions/${encodeURIComponent(cleanTicker)}`
+      `/api/v1/positions/${encodeURIComponent(cleanTicker)}?lens=${encodeURIComponent(lens)}`
     );
 
     if (raw.barriers && typeof raw.barriers === 'object') {
       const barriers = raw.barriers as Record<string, unknown>;
       const qm = (raw.quant_metrics as Record<string, unknown> | undefined) || {};
       const ohlc = Array.isArray(raw.ohlc_7d) ? (raw.ohlc_7d as Record<string, unknown>[]) : [];
+      const activeLens = (raw.active_lens as LensPolicyBadgeDTO | undefined) || fallbackPolicy;
 
       const entryPrice = Number(raw.entry_price ?? 0);
       const currentPrice = Number(raw.current_price ?? 0);
       const tpPrice = barriers.take_profit != null ? Number(barriers.take_profit) : null;
       const slPrice = barriers.chandelier_stop != null ? Number(barriers.chandelier_stop) : null;
-      const daysHeld = Number(barriers.days_held ?? 1);
-      const maxDays = Number(barriers.max_days ?? 14);
+      const initialStopPrice =
+        barriers.initial_stop != null ? Number(barriers.initial_stop) : null;
+      const daysHeld = Number(barriers.days_held ?? 0);
+      const maxDays = Number(barriers.max_days ?? activeLens.max_holding_days);
       const ratio = maxDays > 0 ? daysHeld / maxDays : 0;
       const urgency: TimeBarrierUrgency =
         ratio <= 0.5 ? 'FRESH' : ratio <= 0.8 ? 'MATURING' : 'CRITICAL';
@@ -1374,6 +1638,14 @@ export class SirixApiClient {
       const rawConv = qm.conviction_score != null ? Number(qm.conviction_score) : null;
       const convPct =
         rawConv != null ? (rawConv <= 1.0 ? Number((rawConv * 100).toFixed(1)) : rawConv) : null;
+      const chandelierMult =
+        barriers.chandelier_atr_mult != null
+          ? Number(barriers.chandelier_atr_mult)
+          : activeLens.chandelier_atr_mult;
+      const profitMult =
+        barriers.profit_atr_mult !== undefined
+          ? (barriers.profit_atr_mult as number | null)
+          : activeLens.profit_atr_mult;
 
       const mappedCandles: DailyCandleBar[] = ohlc.map((bar) => ({
         date: String(bar.date || ''),
@@ -1384,11 +1656,25 @@ export class SirixApiClient {
         volume: Number(bar.volume ?? 1000000),
       }));
 
+      const computedRMultiple =
+        raw.r_multiple_current != null
+          ? Number(raw.r_multiple_current)
+          : initialStopPrice != null && entryPrice > initialStopPrice
+          ? Number(((currentPrice - entryPrice) / (entryPrice - initialStopPrice)).toFixed(2))
+          : 0.0;
+
+      const isUncapped = tpPrice === null;
+      const rationaleText = isUncapped
+        ? `${activeLens.display_name} pure trend-riding position: upper Take-Profit barrier is UNCAPPED (∞). Exits are governed exclusively by the ${chandelierMult}× ATR trailing Chandelier Stop or the ${maxDays}-trading-day vertical time barrier.`
+        : `${activeLens.display_name} autonomous Triple-Barrier position governed by a ${profitMult ?? 3.5}× ATR profit target ceiling, ${chandelierMult}× ATR EOD Chandelier trailing stop, and a ${maxDays}-trading-day vertical time barrier.`;
+
       const normalized: PositionDeepDiveResponse = {
         ticker: String(raw.ticker || cleanTicker),
         company_name: String(raw.company_name || `${cleanTicker} Corp.`),
         universe: (raw.universe as UniverseCode) || 'RUT',
         sector: String(raw.sector || `${raw.universe || 'RUT'} Quantitative Momentum Basket`),
+        lens_id: (raw.lens_id as StyleLensId | undefined) || lens,
+        active_lens: activeLens,
         account_tier: this.accountTier,
         is_tier_restricted: isFree,
         entry_date: String(raw.entry_date || ''),
@@ -1400,7 +1686,7 @@ export class SirixApiClient {
         position_value: Number(raw.position_value ?? 0),
         unrealized_pnl: Number(raw.unrealized_pnl_amount ?? 0),
         unrealized_pnl_pct: Number(raw.unrealized_pnl_pct ?? 0),
-        r_multiple_current: isFree ? null : 1.25,
+        r_multiple_current: isFree ? null : computedRMultiple,
         conviction_score: isFree ? null : convPct,
         momentum_rank_pct: isFree ? null : 95.0,
         next_earnings_date: qm.next_earnings_date ? String(qm.next_earnings_date) : null,
@@ -1414,6 +1700,7 @@ export class SirixApiClient {
               : null,
           entry_price: entryPrice,
           current_price: currentPrice,
+          initial_stop_price: isFree ? null : initialStopPrice,
           chandelier_stop_price: isFree ? null : slPrice,
           chandelier_stop_pct:
             !isFree && slPrice != null && currentPrice > 0
@@ -1424,10 +1711,11 @@ export class SirixApiClient {
             !isFree && barriers.stop_distance_atr != null
               ? Number(barriers.stop_distance_atr)
               : null,
+          chandelier_atr_mult: chandelierMult,
+          profit_atr_mult: profitMult,
         },
         recent_candles: mappedCandles,
-        strategy_rationale:
-          'Autonomous Triple-Barrier position managed via EOD Chandelier trailing stop, profit target ceiling, and 14-trading-day time barrier.',
+        strategy_rationale: rationaleText,
       };
 
       saveSnapshotCache(cacheKey, normalized);
@@ -1440,9 +1728,12 @@ export class SirixApiClient {
   }
 
   /* ------------------------------------------------------------------------
-     4. Algorithmic Universe Search (GET /api/v1/search/{ticker})
+     4. Algorithmic Universe Search (GET /api/v1/search/{ticker}?lens=...)
      ------------------------------------------------------------------------ */
-  public async searchUniverseTicker(query: string): Promise<TickerSearchResult> {
+  public async searchUniverseTicker(
+    query: string,
+    lens: StyleLensId = 'balanced'
+  ): Promise<TickerSearchResult> {
     const clean = query.trim().toUpperCase() || 'DUOL';
 
     if (this.isExplicitSandboxSession()) {
@@ -1560,7 +1851,7 @@ export class SirixApiClient {
     }
 
     const raw = await this.requestWithAuth<Record<string, unknown>>(
-      `/api/v1/search/${encodeURIComponent(clean)}`
+      `/api/v1/search/${encodeURIComponent(clean)}?lens=${encodeURIComponent(lens)}`
     );
 
     if (raw.ticker && raw.status) {
@@ -1601,7 +1892,7 @@ export class SirixApiClient {
             : String(reasons[0]?.title || 'Blocked by Quantitative Screening Gate'),
         plain_English_explanation:
           status === 'HELD'
-            ? `${raw.ticker} is currently an active holding in the autonomous portfolio.`
+            ? `${raw.ticker} is currently an active holding in the ${DEFAULT_LENS_POLICIES[lens].display_name} autonomous portfolio.`
             : String(
                 reasons[0]?.explanation ||
                   'Candidate did not satisfy all quantitative screening thresholds during the latest EOD scan.'
@@ -1615,14 +1906,15 @@ export class SirixApiClient {
   }
 
   /* ------------------------------------------------------------------------
-     5. Closed Trades Audit Log (GET /api/v1/audit-log)
+     5. Closed Trades Audit Log (GET /api/v1/audit-log?lens=...)
      ------------------------------------------------------------------------ */
-  public async getAuditLog(): Promise<AuditLogResponse> {
+  public async getAuditLog(lens: StyleLensId = 'balanced'): Promise<AuditLogResponse> {
     if (this.isExplicitSandboxSession()) {
       const tier = this.accountTier;
       const isFree = tier === 'FREE';
       const visibleTrades = isFree ? SANDBOX_CLOSED_TRADES.slice(0, 5) : SANDBOX_CLOSED_TRADES;
       return {
+        lens_id: lens,
         account_tier: tier,
         total_closed_trades: SANDBOX_CLOSED_TRADES.length,
         win_rate_pct: 87.5,
@@ -1634,8 +1926,10 @@ export class SirixApiClient {
       };
     }
 
-    const cacheKey = `audit_${this.accountTier}`;
-    const raw = await this.requestWithAuth<Record<string, unknown>>('/api/v1/audit-log');
+    const cacheKey = `audit_${lens}_${this.accountTier}`;
+    const raw = await this.requestWithAuth<Record<string, unknown>>(
+      `/api/v1/audit-log?lens=${encodeURIComponent(lens)}`
+    );
 
     if (Array.isArray(raw.items)) {
       const rawItems = raw.items as Record<string, unknown>[];
@@ -1653,6 +1947,10 @@ export class SirixApiClient {
         const reasonKey = String(item.exit_reason || 'TAKE_PROFIT');
         const mappedReason = exitMap[reasonKey] || (reasonKey as ExitReasonCode) || 'TAKE_PROFIT_HIT';
         const pnlPct = Number(item.realized_pnl_pct ?? 0);
+        const rMult =
+          item.r_multiple != null
+            ? Number(item.r_multiple)
+            : Number((pnlPct / 5.0).toFixed(2));
         return {
           trade_id: String(item.trade_id || ''),
           ticker: String(item.ticker || ''),
@@ -1666,21 +1964,32 @@ export class SirixApiClient {
           exit_price: Number(item.exit_price ?? 0),
           realized_pnl: Number(item.realized_pnl_amount ?? item.realized_pnl ?? 0),
           realized_pnl_pct: pnlPct,
-          r_multiple: Number((pnlPct / 5.0).toFixed(2)),
+          r_multiple: rMult,
           exit_reason: mappedReason,
           exit_reason_label: `${reasonKey.replace(/_/g, ' ')} (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%)`,
         };
       });
 
       const winners = trades.filter((t) => t.realized_pnl > 0).length;
-      const winRate = trades.length > 0 ? Number(((winners / trades.length) * 100).toFixed(1)) : 0;
-      const totalPnl = trades.reduce((acc, t) => acc + t.realized_pnl, 0);
+      const winRate =
+        raw.win_rate_pct != null
+          ? Number(raw.win_rate_pct)
+          : trades.length > 0
+          ? Number(((winners / trades.length) * 100).toFixed(1))
+          : 0;
+      const totalPnl =
+        raw.cumulative_realized_pnl != null
+          ? Number(raw.cumulative_realized_pnl)
+          : trades.reduce((acc, t) => acc + t.realized_pnl, 0);
       const avgR =
-        trades.length > 0
+        raw.avg_r_multiple != null
+          ? Number(raw.avg_r_multiple)
+          : trades.length > 0
           ? Number((trades.reduce((acc, t) => acc + t.r_multiple, 0) / trades.length).toFixed(2))
           : 0;
 
       const normalized: AuditLogResponse = {
+        lens_id: (raw.lens_id as StyleLensId | undefined) || lens,
         account_tier: this.accountTier,
         total_closed_trades: totalCount,
         win_rate_pct: winRate,
