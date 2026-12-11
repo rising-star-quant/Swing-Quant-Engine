@@ -1,5 +1,5 @@
-const STATIC_CACHE_NAME = 'sirix-static-cache-v3';
-const STATIC_ASSETS = ['/', '/index.html', '/manifest.webmanifest'];
+const STATIC_CACHE_NAME = 'sirix-static-cache-v4';
+const STATIC_ASSETS = ['/manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -17,7 +17,7 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys.map((key) => {
-            // Purge all prior caches (including legacy v1 caches that stored /api/* payloads)
+            // Purge all prior caches (v1-v3) so stale HTML/JS bundles are immediately evicted
             if (key !== STATIC_CACHE_NAME) {
               return caches.delete(key);
             }
@@ -31,16 +31,43 @@ self.addEventListener('activate', (event) => {
 
 // E.1 Layer 3 Cache Invalidation Policy:
 // - /api/* endpoints: strict NETWORK-ONLY (never read from or written to Cache API)
-// - Static assets (JS/CSS/Icons/HTML): Stale-While-Revalidate
+// - /sw.js: never intercepted (browser handles SW update checks natively)
+// - HTML navigation (/, /index.html): NETWORK-FIRST with offline cache fallback so new deploys appear on first load
+// - Content-hashed static assets (/assets/*, icons, manifest): Stale-While-Revalidate
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
+
+  if (url.pathname === '/sw.js') {
+    return;
+  }
 
   if (url.pathname.startsWith('/api/')) {
+    event.respondWith(fetch(request, { cache: 'no-store' }));
+    return;
+  }
+
+  const isHtmlNavigation =
+    request.mode === 'navigate' ||
+    url.pathname === '/' ||
+    url.pathname === '/index.html';
+
+  if (isHtmlNavigation) {
     event.respondWith(
-      fetch(request, { cache: 'no-store' })
+      fetch(request, { cache: 'no-cache' })
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200) {
+            const copy = networkResponse.clone();
+            caches
+              .open(STATIC_CACHE_NAME)
+              .then((cache) => cache.put('/index.html', copy));
+          }
+          return networkResponse;
+        })
+        .catch(() => caches.match('/index.html').then((cached) => cached || caches.match('/')))
     );
     return;
   }
@@ -49,11 +76,7 @@ self.addEventListener('fetch', (event) => {
     caches.match(request).then((cached) => {
       const fetched = fetch(request)
         .then((networkResponse) => {
-          if (
-            networkResponse &&
-            networkResponse.status === 200 &&
-            url.origin === self.location.origin
-          ) {
+          if (networkResponse && networkResponse.status === 200) {
             caches
               .open(STATIC_CACHE_NAME)
               .then((cache) => cache.put(request, networkResponse.clone()));
@@ -65,3 +88,4 @@ self.addEventListener('fetch', (event) => {
     })
   );
 });
+
