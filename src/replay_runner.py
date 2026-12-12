@@ -249,7 +249,12 @@ def build_final_replay_summary_html(
         closed = ledger.closed_trades_audit
         wins = [t for t in closed if t.realized_pnl_dollars > 0]
         win_rate = (len(wins) / len(closed) * 100.0) if closed else 0.0
-        r_vals = [float(t.r_multiple) for t in closed if t.r_multiple is not None]
+        r_vals = [
+            float(val)
+            for t in closed
+            for val in (getattr(t, "realized_r_multiple", None),)
+            if val is not None
+        ]
         exp_r = (sum(r_vals) / len(r_vals)) if r_vals else 0.0
         max_dd = _compute_lens_drawdown_pct(equity_points, lid)
         sortino = _compute_lens_sortino(equity_points, lid)
@@ -642,7 +647,47 @@ class HistoricalReplayRunner:
         Pre-warms the local Parquet OHLCV cache once through `end_date` so subsequent
         replay days slice strictly point-in-time (`date <= trading_day`) from Parquet
         with zero redundant upstream HTTP calls and zero look-ahead bias.
+
+        Fast-path: if the restored Parquet cache already has >= 90% of `active_universe.json`
+        constituents and core benchmarks (`IWM`, `MDY`) settled through `>= end_date`,
+        skip upstream network ingestion completely (resilient to weekend API maintenance).
         """
+        try:
+            cached_universe = self.orchestrator.ingestion_pipeline._load_active_universe_cache()
+        except Exception:
+            cached_universe = None
+
+        if cached_universe:
+            all_tickers = sorted(
+                {
+                    str(t).strip().upper()
+                    for bucket in cached_universe.values()
+                    for t in bucket
+                    if str(t).strip()
+                }
+            )
+            if all_tickers:
+                bench_ready = all(
+                    (self.orchestrator.market_repo.get_latest_cached_date(b) or date.min) >= end_date
+                    for b in ("IWM", "MDY")
+                )
+                settled = sum(
+                    1
+                    for t in all_tickers
+                    if (self.orchestrator.market_repo.get_latest_cached_date(t) or date.min) >= end_date
+                )
+                coverage = settled / float(len(all_tickers))
+                if bench_ready and coverage >= 0.90:
+                    logger.info(
+                        "Parquet cache already warm through %s (coverage=%.1f%%, %d/%d tickers + IWM/MDY); "
+                        "skipping upstream network ingestion.",
+                        end_date.isoformat(),
+                        coverage * 100.0,
+                        settled,
+                        len(all_tickers),
+                    )
+                    return cached_universe
+
         logger.info(
             "Pre-warming OHLCV Parquet cache once through end_date=%s for point-in-time replay...",
             end_date.isoformat(),
