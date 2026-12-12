@@ -1,6 +1,6 @@
 {
-  "last_successful_eod_timestamp": "2026-12-12T21:42:35.362209Z",
-  "last_updated_utc": "2026-12-12T21:42:35.362209Z",
+  "last_successful_eod_timestamp": "2026-12-12T22:30:23.356036Z",
+  "last_updated_utc": "2026-12-12T22:30:23.356036Z",
   "eod_status": "HEALTHY",
   "epoch_id": "EPOCH_REPLAY_SMOKE_5D",
   "run_type": "EOD",

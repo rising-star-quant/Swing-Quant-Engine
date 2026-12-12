@@ -1,8 +1,8 @@
 {
   "schema_version": "1.0.0",
   "epoch_id": "EPOCH_REPLAY_SMOKE_5D",
-  "state_revision_id": "75b16924-0257-4225-945c-2ca4b4bec8f5",
-  "last_updated_utc": "2026-12-12T21:42:34.597141Z",
+  "state_revision_id": "a187eef9-f6bd-4f43-8d6c-01d18927ec0d",
+  "last_updated_utc": "2026-12-12T22:30:22.711137Z",
   "index_registry": {
     "RUT_2000": {
       "index_id": "RUT_2000",
@@ -87,7 +87,7 @@
       ],
       "open_positions": {
         "FFIV": {
-          "position_id": "897bce69-56bf-4db2-8767-6686363c42b6",
+          "position_id": "98e1a8eb-f4c0-4b61-9807-079a71b586d0",
           "ticker": "FFIV",
           "index_id": "SP_400",
           "lens_id": "sniper",
@@ -106,7 +106,7 @@
           "meta_conviction_scalar": 1.0853
         },
         "CSCO": {
-          "position_id": "2e05db45-ec83-4cce-845a-c5cfaa908b92",
+          "position_id": "eb90e2d5-3055-4232-b546-815215ddd286",
           "ticker": "CSCO",
           "index_id": "SP_400",
           "lens_id": "sniper",
@@ -125,7 +125,7 @@
           "meta_conviction_scalar": 1.1665
         },
         "KRSA": {
-          "position_id": "5e9cd908-e8ce-4ad8-807f-3c871634e151",
+          "position_id": "f23f77c5-7d06-46fe-91e5-b90356ebf9ef",
           "ticker": "KRSA",
           "index_id": "SP_400",
           "lens_id": "sniper",
@@ -144,7 +144,7 @@
           "meta_conviction_scalar": 1.25
         },
         "VRDN": {
-          "position_id": "072d55dd-0678-4054-9418-7258b211b1b8",
+          "position_id": "fd677bde-48ca-4038-8f50-696d0f7d671a",
           "ticker": "VRDN",
           "index_id": "SP_400",
           "lens_id": "sniper",
@@ -165,8 +165,8 @@
       },
       "closed_trades_audit": [
         {
-          "trade_id": "9ab66aaf-37ec-4505-963f-4017028b9b59",
-          "position_id": "d09faa2b-0f87-4a77-a4f0-6f26ed3717ab",
+          "trade_id": "0defd59a-040c-44d4-91c3-a263ece12a49",
+          "position_id": "b1187b9f-4737-4961-88b8-bec2710d5e91",
           "ticker": "R",
           "index_id": "SP_400",
           "lens_id": "sniper",
@@ -182,8 +182,8 @@
           "realized_r_multiple": -1.0
         },
         {
-          "trade_id": "7b1e5884-bb0f-4d91-ac9a-f9c596e0684e",
-          "position_id": "6826cd3f-9e33-4873-bc64-9c4147d6b976",
+          "trade_id": "e848690c-6e0c-4ccd-97d2-d17a39cb5119",
+          "position_id": "07eb4d56-a1e7-449d-90be-6a74bffe48d4",
           "ticker": "LNG",
           "index_id": "SP_400",
           "lens_id": "sniper",
@@ -199,8 +199,8 @@
           "realized_r_multiple": -0.832
         },
         {
-          "trade_id": "418d2707-66f6-4d0c-818b-58949dfa45c9",
-          "position_id": "917440d9-85b3-45e4-bc4e-459954a9d697",
+          "trade_id": "4c4ebe06-f777-471d-bb6e-756ce9f3ab89",
+          "position_id": "89c3f721-ac13-440e-ab9c-3f662ffb88a9",
           "ticker": "TK",
           "index_id": "RUT_2000",
           "lens_id": "sniper",
@@ -235,7 +235,7 @@
       ],
       "open_positions": {
         "FFIV": {
-          "position_id": "16d885e7-53d2-4907-bea2-e3273ceb0632",
+          "position_id": "a4e19dad-b1aa-4756-a681-228db0640a3f",
           "ticker": "FFIV",
           "index_id": "SP_400",
           "lens_id": "balanced",
@@ -254,7 +254,7 @@
           "meta_conviction_scalar": 1.0853
         },
         "LNG": {
-          "position_id": "53daaa4d-1496-4472-95d8-79bf2c7e3b7f",
+          "position_id": "18337f41-4762-44f9-ad1d-732d7c3b4f28",
           "ticker": "LNG",
           "index_id": "SP_400",
           "lens_id": "balanced",
@@ -273,7 +273,7 @@
           "meta_conviction_scalar": 1.073
         },
         "ATEN": {
-          "position_id": "481e5bc5-228d-467b-87ce-c1b846494800",
+          "position_id": "53604569-c641-438a-921b-63c09db7a65f",
           "ticker": "ATEN",
           "index_id": "SP_400",
           "lens_id": "balanced",
@@ -292,7 +292,7 @@
           "meta_conviction_scalar": 1.0344
         },
         "SGHT": {
-          "position_id": "cc8fbb9f-8df4-43db-aa75-32c0e349e44f",
+          "position_id": "0a642949-5e36-4801-845e-f7e405906d81",
           "ticker": "SGHT",
           "index_id": "RUT_2000",
           "lens_id": "balanced",
@@ -311,7 +311,7 @@
           "meta_conviction_scalar": 0.9715
         },
         "BILL": {
-          "position_id": "e7969254-cfd7-4aa0-b818-428eca90a21b",
+          "position_id": "e1f45b2b-770a-43fe-b8f4-4ccfb67cde21",
           "ticker": "BILL",
           "index_id": "SP_400",
           "lens_id": "balanced",
@@ -330,7 +330,7 @@
           "meta_conviction_scalar": 0.936
         },
         "CSCO": {
-          "position_id": "21878340-4604-4416-ac01-70cbfa2b01c7",
+          "position_id": "7147d923-6de0-409c-8905-3011b7151579",
           "ticker": "CSCO",
           "index_id": "SP_400",
           "lens_id": "balanced",
@@ -349,7 +349,7 @@
           "meta_conviction_scalar": 1.1665
         },
         "XERS": {
-          "position_id": "d7082d0d-3972-49e0-8e91-190547e72522",
+          "position_id": "c805327d-d2a9-4d46-9693-9f7c7aac456c",
           "ticker": "XERS",
           "index_id": "SP_400",
           "lens_id": "balanced",
@@ -368,7 +368,7 @@
           "meta_conviction_scalar": 1.11
         },
         "KRSA": {
-          "position_id": "800d1720-c642-4122-ad55-4698b3497adf",
+          "position_id": "54dc400b-43fb-426b-8332-e4c2101836a6",
           "ticker": "KRSA",
           "index_id": "SP_400",
           "lens_id": "balanced",
@@ -387,7 +387,7 @@
           "meta_conviction_scalar": 1.25
         },
         "VRDN": {
-          "position_id": "7c38cc01-65fd-4c5a-8568-40c2828393b6",
+          "position_id": "ba21d518-8acb-4d35-aa0c-c2fd3fa47f2f",
           "ticker": "VRDN",
           "index_id": "SP_400",
           "lens_id": "balanced",
@@ -406,7 +406,7 @@
           "meta_conviction_scalar": 1.157
         },
         "TASK": {
-          "position_id": "bc8c1a44-8917-4f7c-82d8-992cc37f55f1",
+          "position_id": "bd20acaa-cebb-4606-a117-b8df099d9398",
           "ticker": "TASK",
           "index_id": "RUT_2000",
           "lens_id": "balanced",
@@ -427,8 +427,8 @@
       },
       "closed_trades_audit": [
         {
-          "trade_id": "03c01e88-d96c-4f40-a96f-b4dd8c88e9f7",
-          "position_id": "1a981832-0250-4d29-8f39-2e6fe97d7676",
+          "trade_id": "1b83565f-b8de-4e6b-be48-23e2d3d2b808",
+          "position_id": "97ada654-ee52-4a7e-aad6-3171091209af",
           "ticker": "YEXT",
           "index_id": "RUT_2000",
           "lens_id": "balanced",
@@ -444,8 +444,8 @@
           "realized_r_multiple": -1.0
         },
         {
-          "trade_id": "e7da1446-1926-49b9-bddd-a2ea7ebce189",
-          "position_id": "c5a5037b-65cf-4a25-a3f7-a5305224f918",
+          "trade_id": "bc2eb3ed-b747-4508-bf9b-69e75591eb16",
+          "position_id": "6353a879-c2c1-482b-8ae8-d003acc0eb8f",
           "ticker": "R",
           "index_id": "SP_400",
           "lens_id": "balanced",
@@ -461,8 +461,8 @@
           "realized_r_multiple": -1.0
         },
         {
-          "trade_id": "19366efa-2a5a-4921-ae70-605edee7e11c",
-          "position_id": "7f2a03f0-6c72-467f-bc84-223a7c132cf3",
+          "trade_id": "ab131953-f323-41a1-9824-9a81764da375",
+          "position_id": "69fe086a-b7c3-4bcf-b8a5-8887483ec68a",
           "ticker": "SB",
           "index_id": "RUT_2000",
           "lens_id": "balanced",
@@ -478,8 +478,8 @@
           "realized_r_multiple": -1.0
         },
         {
-          "trade_id": "aaa874d3-90c2-40a9-a7b4-66f69264ce85",
-          "position_id": "e18934c3-3306-40b1-b1d1-0ec3951b999b",
+          "trade_id": "ab8f1bec-ae16-41e7-a021-1b800460865c",
+          "position_id": "a4d33bdc-f494-4f9e-9e55-ede748ac82f4",
           "ticker": "SMMT",
           "index_id": "SP_400",
           "lens_id": "balanced",
@@ -495,8 +495,8 @@
           "realized_r_multiple": -1.0
         },
         {
-          "trade_id": "527c38cc-e96f-4b48-ad32-c2b9bbcbcebb",
-          "position_id": "0880a31a-349d-4d4b-8ef9-2e609b8a5798",
+          "trade_id": "5c2b2160-13b7-4945-8987-be91ced750c0",
+          "position_id": "7aeb467a-71b0-4742-b3a7-7b642cb1a6f9",
           "ticker": "TK",
           "index_id": "RUT_2000",
           "lens_id": "balanced",
@@ -531,7 +531,7 @@
       ],
       "open_positions": {
         "FFIV": {
-          "position_id": "5090092e-bc55-461f-93d7-859ce9a8d708",
+          "position_id": "dbd6aaf8-6e7d-447f-bdbe-a50c8ecfa94b",
           "ticker": "FFIV",
           "index_id": "SP_400",
           "lens_id": "trend_rider",
@@ -550,7 +550,7 @@
           "meta_conviction_scalar": 1.0853
         },
         "LNG": {
-          "position_id": "8e160165-4cc3-4db3-b116-56eb844fddfa",
+          "position_id": "c9bb9039-24f4-4043-993d-d64f38de6e27",
           "ticker": "LNG",
           "index_id": "SP_400",
           "lens_id": "trend_rider",
@@ -569,7 +569,7 @@
           "meta_conviction_scalar": 1.073
         },
         "ATEN": {
-          "position_id": "53d47605-f989-4db4-ac3b-da7f0b5be003",
+          "position_id": "da577183-2426-477a-b344-272baf5263a3",
           "ticker": "ATEN",
           "index_id": "SP_400",
           "lens_id": "trend_rider",
@@ -588,7 +588,7 @@
           "meta_conviction_scalar": 1.0344
         },
         "SGHT": {
-          "position_id": "5fc233cc-2ce5-445a-8597-2572288f1898",
+          "position_id": "e812ac0a-c0d2-47e7-b243-2ee1344d1585",
           "ticker": "SGHT",
           "index_id": "RUT_2000",
           "lens_id": "trend_rider",
@@ -607,7 +607,7 @@
           "meta_conviction_scalar": 0.9715
         },
         "SB": {
-          "position_id": "3e91fc58-a7d1-43b7-a719-c10c3405cb3d",
+          "position_id": "793aea77-70ec-4cab-8981-874a711f3dfe",
           "ticker": "SB",
           "index_id": "RUT_2000",
           "lens_id": "trend_rider",
@@ -626,7 +626,7 @@
           "meta_conviction_scalar": 0.9848
         },
         "SMMT": {
-          "position_id": "c369fe51-c55a-4af6-a536-621ad82d859e",
+          "position_id": "5f48db44-50d5-4c93-85b5-607639c7fd95",
           "ticker": "SMMT",
           "index_id": "SP_400",
           "lens_id": "trend_rider",
@@ -645,7 +645,7 @@
           "meta_conviction_scalar": 0.9621
         },
         "CSCO": {
-          "position_id": "db48e02d-afc0-450d-aac5-0c9a2e1fcfc9",
+          "position_id": "ea9a7248-6c48-41e7-b379-e50c37cf7e3b",
           "ticker": "CSCO",
           "index_id": "SP_400",
           "lens_id": "trend_rider",
@@ -664,7 +664,7 @@
           "meta_conviction_scalar": 1.1665
         },
         "TK": {
-          "position_id": "e681846f-6260-44ca-a568-c90845022216",
+          "position_id": "bf0e8587-f064-4418-8fd4-c19e830f54c7",
           "ticker": "TK",
           "index_id": "RUT_2000",
           "lens_id": "trend_rider",
@@ -685,8 +685,8 @@
       },
       "closed_trades_audit": [
         {
-          "trade_id": "4728e468-14aa-433e-a060-58db58eede9c",
-          "position_id": "d165b190-8213-4ecd-bcf5-0306408f9b0b",
+          "trade_id": "98cd3ecf-9d9a-4b12-94b0-7d1d9d35702f",
+          "position_id": "8b2a59fe-17c2-4ff7-b21f-95061c897e39",
           "ticker": "R",
           "index_id": "SP_400",
           "lens_id": "trend_rider",
