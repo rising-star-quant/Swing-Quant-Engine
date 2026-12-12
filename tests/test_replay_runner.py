@@ -431,3 +431,79 @@ def test_format_replay_progress_line_matches_nfr_format() -> None:
     assert "Sniper: $101,420.50 (0 pos)" in line
     assert "Balanced: $101,420.50 (0 pos)" in line
     assert "TrendRider: $101,420.50 (0 pos)" in line
+
+
+def test_final_summary_uses_realized_r_multiple_from_closed_trades() -> None:
+    from uuid import uuid4
+    from src.replay_runner import build_final_replay_summary_html
+    from src.schemas import ClosedTradeAuditSchema, ExitReason
+
+    payload = _seed_production_portfolio("EPOCH_REPLAY_SMOKE_5D", equity=101200.0)
+    state = MultiTenantStateStoreSchema.model_validate(payload)
+    sniper_pid = LENS_PORTFOLIO_IDS["sniper"]
+    trade = ClosedTradeAuditSchema(
+        position_id=uuid4(),
+        ticker="NVDA",
+        index_id="SP_400",
+        lens_id="sniper",
+        entry_date=date(2026, 12, 7),
+        exit_date=date(2026, 12, 11),
+        entry_price=100.0,
+        exit_price=112.0,
+        shares=100,
+        bars_held=4,
+        exit_reason=ExitReason.UPPER_BARRIER_TP,
+        realized_pnl_dollars=1200.0,
+        realized_pnl_pct=0.12,
+        realized_r_multiple=2.4,
+    )
+    updated_sniper = state.tenant_portfolios[sniper_pid].model_copy(
+        update={"closed_trades_audit": [trade]}
+    )
+    updated_state = state.model_copy(
+        update={"tenant_portfolios": {**state.tenant_portfolios, sniper_pid: updated_sniper}}
+    )
+    html_msg = build_final_replay_summary_html(
+        epoch_id="EPOCH_REPLAY_SMOKE_5D",
+        start_date=date(2026, 12, 7),
+        end_date=date(2026, 12, 11),
+        days_executed=5,
+        state=updated_state,
+        equity_points=[{"date": "2026-12-11", "sniper_nav": 101200.0}],
+    )
+    assert "Exp +2.40R" in html_msg
+    assert "WR 100.0%" in html_msg
+
+
+def test_prewarm_skips_network_ingestion_when_parquet_cache_is_already_warm(tmp_path: Path) -> None:
+    settings = _build_test_settings(tmp_path)
+    state_repo = JsonPortfolioStateRepository(settings=settings)
+    market_repo = _FakeMarketRepo(
+        {
+            "IWM": {date(2026, 12, 11): 220.0},
+            "MDY": {date(2026, 12, 11): 550.0},
+            "AAA": {date(2026, 12, 11): 50.0},
+            "BBB": {date(2026, 12, 11): 60.0},
+        }
+    )
+    market_repo.get_latest_cached_date = lambda t: (  # type: ignore[attr-defined]
+        date(2026, 12, 11) if t.upper() in ("IWM", "MDY", "AAA", "BBB") else None
+    )
+    orch = _FakeOrchestrator(state_repo=state_repo, market_repo=market_repo)
+    orch.ingestion_pipeline = type(  # type: ignore[attr-defined]
+        "_StubPipeline",
+        (),
+        {"_load_active_universe_cache": staticmethod(lambda: {"RUT_2000": ["AAA"], "SP_400": ["BBB"]})},
+    )()
+
+    runner = HistoricalReplayRunner(
+        settings=settings,
+        orchestrator=orch,  # type: ignore[arg-type]
+        gcs_reader=_InMemoryGCSReader(),  # type: ignore[arg-type]
+        notifier=_FakeNotifier(),  # type: ignore[arg-type]
+        sleep_fn=lambda _: None,
+    )
+    universe = runner._prewarm_ohlcv_window(end_date=date(2026, 12, 11))
+    assert universe == {"RUT_2000": ["AAA"], "SP_400": ["BBB"]}
+    assert orch.prewarm_dates == []
+
