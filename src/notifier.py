@@ -644,6 +644,29 @@ class TelegramNotifier:
 
         return False
 
+    def send_html_message(
+        self,
+        html_text: str,
+        chat_id: Optional[str] = None,
+    ) -> bool:
+        """
+        Public helper that dispatches an arbitrary pre-formatted HTML message
+        (automatically chunked to Telegram's 4096-char limit) to `chat_id` or the
+        configured default `settings.telegram_chat_id`.
+        """
+        target_chat = (chat_id or self.settings.telegram_chat_id or "").strip()
+        if not target_chat:
+            self.logger.info(
+                "Telegram chat_id not configured; skipping send_html_message dispatch."
+            )
+            return False
+        chunks = self._split_html_chunks(html_text)
+        all_ok = True
+        for chunk in chunks:
+            if not self._send_html_payload(target_chat, chunk):
+                all_ok = False
+        return all_ok
+
     def dispatch_tenant_daily_report(
         self,
         portfolio: VirtualPortfolioLedgerSchema,

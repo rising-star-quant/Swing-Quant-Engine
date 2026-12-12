@@ -81,7 +81,7 @@ class _FakeMarketRepo:
         if not series:
             return None
         rows = [
-            {"date": pd.Timestamp(d), "close": px}
+            {"date": pd.Timestamp(d), "Close": px}
             for d, px in sorted(series.items())
             if as_of_date is None or d <= as_of_date
         ]

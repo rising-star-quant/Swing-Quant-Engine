@@ -472,7 +472,9 @@ class HistoricalReplayRunner:
                 as_of_date=as_of_date,
             )
             if df is not None and not df.empty:
-                return float(df["close"].iloc[-1])
+                for col in ("Close", "close", "Adj Close", "adj_close"):
+                    if col in df.columns:
+                        return float(df[col].iloc[-1])
         except Exception:
             return None
         return None
