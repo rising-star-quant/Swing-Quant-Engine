@@ -1,0 +1,88 @@
+{
+  "points": [
+    {
+      "date": "2026-12-06",
+      "raw_portfolio_value": 100000.0,
+      "portfolio_nav": 100000.0,
+      "sniper_nav": 100000.0,
+      "balanced_nav": 100000.0,
+      "trend_rider_nav": 100000.0,
+      "sniper_return_pct": 0.0,
+      "balanced_return_pct": 0.0,
+      "trend_rider_return_pct": 0.0,
+      "benchmark_iwm_norm": 100.0,
+      "benchmark_mdy_norm": 100.0,
+      "epoch_id": "EPOCH_REPLAY_SMOKE_5D"
+    },
+    {
+      "date": "2026-12-07",
+      "raw_portfolio_value": 100000.0,
+      "portfolio_nav": 100000.0,
+      "sniper_nav": 100000.0,
+      "balanced_nav": 100000.0,
+      "trend_rider_nav": 100000.0,
+      "sniper_return_pct": 0.0,
+      "balanced_return_pct": 0.0,
+      "trend_rider_return_pct": 0.0,
+      "benchmark_iwm_norm": 100.0,
+      "benchmark_mdy_norm": 100.0,
+      "epoch_id": "EPOCH_REPLAY_SMOKE_5D"
+    },
+    {
+      "date": "2026-12-08",
+      "raw_portfolio_value": 101598.17,
+      "portfolio_nav": 101598.17,
+      "sniper_nav": 100918.61,
+      "balanced_nav": 101598.17,
+      "trend_rider_nav": 101557.9,
+      "sniper_return_pct": 0.9186,
+      "balanced_return_pct": 1.5982,
+      "trend_rider_return_pct": 1.5579,
+      "benchmark_iwm_norm": 100.0,
+      "benchmark_mdy_norm": 100.0,
+      "epoch_id": "EPOCH_REPLAY_SMOKE_5D"
+    },
+    {
+      "date": "2026-12-09",
+      "raw_portfolio_value": 100439.81,
+      "portfolio_nav": 100439.81,
+      "sniper_nav": 100695.76,
+      "balanced_nav": 100439.81,
+      "trend_rider_nav": 100358.72,
+      "sniper_return_pct": 0.6958,
+      "balanced_return_pct": 0.4398,
+      "trend_rider_return_pct": 0.3587,
+      "benchmark_iwm_norm": 100.0,
+      "benchmark_mdy_norm": 100.0,
+      "epoch_id": "EPOCH_REPLAY_SMOKE_5D"
+    },
+    {
+      "date": "2026-12-10",
+      "raw_portfolio_value": 97940.62,
+      "portfolio_nav": 97940.62,
+      "sniper_nav": 98767.94,
+      "balanced_nav": 97940.62,
+      "trend_rider_nav": 98415.39,
+      "sniper_return_pct": -1.2321,
+      "balanced_return_pct": -2.0594,
+      "trend_rider_return_pct": -1.5846,
+      "benchmark_iwm_norm": 100.0,
+      "benchmark_mdy_norm": 100.0,
+      "epoch_id": "EPOCH_REPLAY_SMOKE_5D"
+    },
+    {
+      "date": "2026-12-11",
+      "raw_portfolio_value": 97783.14,
+      "portfolio_nav": 97783.14,
+      "sniper_nav": 97572.95,
+      "balanced_nav": 97783.14,
+      "trend_rider_nav": 98155.41,
+      "sniper_return_pct": -2.4271,
+      "balanced_return_pct": -2.2169,
+      "trend_rider_return_pct": -1.8446,
+      "benchmark_iwm_norm": 100.0,
+      "benchmark_mdy_norm": 100.0,
+      "epoch_id": "EPOCH_REPLAY_SMOKE_5D"
+    }
+  ]
+}

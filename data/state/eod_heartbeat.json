@@ -1,18 +1,17 @@
 {
-  "last_successful_eod_timestamp": "2026-12-12T11:37:13.379735Z",
-  "last_updated_utc": "2026-12-12T11:37:13.379735Z",
+  "last_successful_eod_timestamp": "2026-12-12T21:42:35.362209Z",
+  "last_updated_utc": "2026-12-12T21:42:35.362209Z",
   "eod_status": "HEALTHY",
+  "epoch_id": "EPOCH_REPLAY_SMOKE_5D",
+  "run_type": "EOD",
   "trading_date": "2026-12-11",
   "last_trading_date_processed": "2026-12-11",
   "active_data_provider": "alpaca",
-  "alpaca_data_feed": "iex",
-  "current_portfolio_heat_pct": 4.06,
-  "portfolio_heat_pct": 4.06,
   "open_positions_count": 22,
-  "total_equity": 96143.24,
-  "evaluated_count": 2602,
-  "passed_tests_count": 33,
-  "final_stage_count": 7,
-  "opened_count": 2,
-  "closed_count": 2
+  "total_equity": 97783.14,
+  "evaluated_count": 2601,
+  "passed_tests_count": 36,
+  "final_stage_count": 10,
+  "opened_count": 0,
+  "closed_count": 0
 }
