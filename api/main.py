@@ -2371,7 +2371,12 @@ async def get_parliament_comparison(
     elif aligned_series[-1]["date"] < clip_date:
         aligned_series.append(latest_point)
     elif aligned_series[-1]["date"] == clip_date:
-        aligned_series[-1] = {**aligned_series[-1], **latest_point}
+        existing_iwm = aligned_series[-1].get("benchmark_iwm_norm", 100.0)
+        aligned_series[-1] = {
+            **aligned_series[-1],
+            **latest_point,
+            "benchmark_iwm_norm": existing_iwm,
+        }
 
     return ParliamentComparisonResponseContract(
         as_of_utc=latest_iso,

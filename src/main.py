@@ -1271,6 +1271,7 @@ class QuantPipelineOrchestrator:
         self,
         as_of_date: Optional[date] = None,
         synced_constituents_map: Optional[Dict[str, List[str]]] = None,
+        skip_live_quotes: bool = False,
     ) -> Dict[str, Any]:
         """
         Standalone Stage 3 (`--stage evaluate` / `QUANT_EVALUATION_AND_PERSIST`):
@@ -1311,6 +1312,7 @@ class QuantPipelineOrchestrator:
                 bench_df = self.market_repo.load_ohlcv(
                     bench_symbol,
                     lookback_days=self.settings.backtest_lookback_days,
+                    as_of_date=target_date,
                 )
                 if bench_df is not None and not bench_df.empty:
                     benchmark_frames[bench_symbol] = bench_df
@@ -1342,6 +1344,7 @@ class QuantPipelineOrchestrator:
                     t_df = self.market_repo.load_ohlcv(
                         ticker,
                         lookback_days=self.settings.backtest_lookback_days,
+                        as_of_date=target_date,
                     )
                     metrics = PrimaryScreeningEngine._extract_audit_metrics(
                         None, t_df, as_of_ts
@@ -1372,6 +1375,7 @@ class QuantPipelineOrchestrator:
                 t_df = self.market_repo.load_ohlcv(
                     ticker,
                     lookback_days=self.settings.backtest_lookback_days,
+                    as_of_date=target_date,
                 )
                 if t_df is not None and not t_df.empty:
                     ohlcv_index_map[ticker] = t_df
@@ -1382,7 +1386,7 @@ class QuantPipelineOrchestrator:
 
             spread_map = (
                 self.provider.fetch_current_quotes_spread_proxy(spread_query_tickers)
-                if spread_query_tickers
+                if (spread_query_tickers and not skip_live_quotes)
                 else {}
             )
 
@@ -1445,6 +1449,7 @@ class QuantPipelineOrchestrator:
                 held_df = self.market_repo.load_ohlcv(
                     held_ticker,
                     lookback_days=self.settings.screening_lookback_days,
+                    as_of_date=target_date,
                 )
                 if held_df is not None and not held_df.empty:
                     held_df = held_df.copy()
@@ -1791,6 +1796,9 @@ class QuantPipelineOrchestrator:
         as_of_date: Optional[date] = None,
         retry_attempts: int = 3,
         retry_backoff_sec: int = 600,
+        skip_telegram: bool = False,
+        skip_ingestion: bool = False,
+        preloaded_constituents_map: Optional[Dict[str, List[str]]] = None,
     ) -> Dict[str, Any]:
         """
         Executes the daily EOD quantitative execution cycle:
@@ -1798,7 +1806,7 @@ class QuantPipelineOrchestrator:
         Stage 3: Global Market Data Ingestion, t-1 Split Guard & >= 98% T_0 Audit
         Stage 4: Global Shared Compute & Per-Tenant Triple-Barrier Reconciliation
         Stage 5: Atomic State & Heartbeat Persistence (`virtual_portfolio.json` + `eod_heartbeat.json`)
-        Stage 6: Mandatory Telegram EOD Telemetry & Daily Heartbeat Dispatch
+        Stage 6: Mandatory Telegram EOD Telemetry & Daily Heartbeat Dispatch (suppressed when `skip_telegram=True`)
         """
         start_time = time.monotonic()
         target_date: date = resolve_t0_date(as_of_date)
@@ -1851,8 +1859,8 @@ class QuantPipelineOrchestrator:
             # -----------------------------------------------------------------
             # Stage 2B — Dynamic Liquidity Universe Discovery (if Alpaca active or cache missing)
             # -----------------------------------------------------------------
-            precomputed_universe: Optional[Dict[str, List[str]]] = None
-            if (
+            precomputed_universe: Optional[Dict[str, List[str]]] = preloaded_constituents_map
+            if precomputed_universe is None and (
                 isinstance(self.data_provider.primary, AlpacaDataProvider)
                 or self.active_universe_cache_path.is_file()
             ):
@@ -1871,15 +1879,18 @@ class QuantPipelineOrchestrator:
             # Stage 3 — Data Ingestion, t-1 Split Guard & T_0 Completeness Audit
             # -----------------------------------------------------------------
             current_stage = "Stage 3: DATA_INGESTION_AND_AUDIT"
-            synced_constituents_map = self._ingest_with_settlement_retry(
-                active_indices=active_indices,
-                global_excluded_tickers=global_excluded_tickers,
-                all_open_position_tickers=all_open_position_tickers,
-                target_date=target_date,
-                retry_attempts=retry_attempts,
-                retry_backoff_sec=retry_backoff_sec,
-                precomputed_universe=precomputed_universe,
-            )
+            if skip_ingestion:
+                synced_constituents_map = precomputed_universe
+            else:
+                synced_constituents_map = self._ingest_with_settlement_retry(
+                    active_indices=active_indices,
+                    global_excluded_tickers=global_excluded_tickers,
+                    all_open_position_tickers=all_open_position_tickers,
+                    target_date=target_date,
+                    retry_attempts=retry_attempts,
+                    retry_backoff_sec=retry_backoff_sec,
+                    precomputed_universe=precomputed_universe,
+                )
 
             # -----------------------------------------------------------------
             # Stage 4 & 5 — Quant Evaluation & Atomic State Persistence
@@ -1888,6 +1899,7 @@ class QuantPipelineOrchestrator:
             eval_context = self.run_evaluate_stage(
                 as_of_date=target_date,
                 synced_constituents_map=synced_constituents_map,
+                skip_live_quotes=skip_ingestion,
             )
 
             # -----------------------------------------------------------------
@@ -1895,10 +1907,17 @@ class QuantPipelineOrchestrator:
             #           (Strictly Non-Blocking After Atomic State Commit)
             # -----------------------------------------------------------------
             current_stage = "Stage 6: TELEMETRY_AND_HEARTBEAT"
-            tenant_reports = self.run_notify_stage(
-                as_of_date=target_date,
-                eval_context=eval_context,
-            )
+            if skip_telegram:
+                tenant_reports = []
+                self.logger.debug(
+                    f"[Stage 6: TELEMETRY_AND_HEARTBEAT] Suppressed per-day Telegram dispatch "
+                    f"(skip_telegram=True, date={target_date})."
+                )
+            else:
+                tenant_reports = self.run_notify_stage(
+                    as_of_date=target_date,
+                    eval_context=eval_context,
+                )
 
             active_data_provider = str(eval_context["active_data_provider"])
             evaluated_count = int(eval_context["evaluated_count"])
