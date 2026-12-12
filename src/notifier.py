@@ -660,7 +660,7 @@ class TelegramNotifier:
                 "Telegram chat_id not configured; skipping send_html_message dispatch."
             )
             return False
-        chunks = self._split_html_chunks(html_text)
+        chunks = self._chunk_html_text(html_text)
         all_ok = True
         for chunk in chunks:
             if not self._send_html_payload(target_chat, chunk):

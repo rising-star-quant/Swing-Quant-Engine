@@ -507,3 +507,24 @@ def test_prewarm_skips_network_ingestion_when_parquet_cache_is_already_warm(tmp_
     assert universe == {"RUT_2000": ["AAA"], "SP_400": ["BBB"]}
     assert orch.prewarm_dates == []
 
+
+def test_telegram_notifier_send_html_message_chunks_and_dispatches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.notifier import TelegramNotifier
+
+    sent: List[tuple[str, str]] = []
+    settings = get_settings().model_copy(update={"telegram_chat_id": "123456"})
+    notifier = TelegramNotifier(settings=settings)
+    monkeypatch.setattr(
+        notifier,
+        "_send_html_payload",
+        lambda chat_id, text: sent.append((chat_id, text)) or True,
+    )
+    ok = notifier.send_html_message("<b>SIRIX Replay Summary</b>\nAll 3 lenses complete.")
+    assert ok is True
+    assert len(sent) == 1
+    assert sent[0][0] == "123456"
+    assert "SIRIX Replay Summary" in sent[0][1]
+
+
