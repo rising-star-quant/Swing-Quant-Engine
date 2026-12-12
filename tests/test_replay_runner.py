@@ -174,6 +174,7 @@ def _build_test_settings(tmp_path: Path):
             "base_dir": tmp_path,
             "data_dir": data_dir,
             "state_file_path": data_dir / "virtual_portfolio.json",
+            "virtual_portfolio_path": data_dir / "virtual_portfolio.json",
             "environment": "test",
             "dry_run": False,
         }
