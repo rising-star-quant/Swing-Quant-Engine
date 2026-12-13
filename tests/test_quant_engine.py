@@ -1527,5 +1527,135 @@ def test_calibrated_style_policies_toggle_and_defaults() -> None:
     assert cal_trend.k_profit_atr is None
 
 
+def test_profit_lock_ratchet_locks_stop_above_entry_at_plus_0_25r() -> None:
+    """
+    Verifies Challenger V3 Lever 2 (Profit-Lock Ratchet):
+    1. Defaults to False in Production.
+    2. When highest_close reaches +1.5R above entry, trailing_stop_price locks strictly
+       above entry_price at entry + 0.25R (guaranteed positive profit floor) and never drops.
+    """
+    from src.config import get_settings
+
+    assert get_settings().enable_profit_lock_ratchet is False
+
+    # Entry $100, Initial Stop $96 => initial_R = $4.00
+    # +1.5R trigger = $106.00; +0.25R floor = $101.00
+    pos = TripleBarrierPositionSchema(
+        ticker="LOCK",
+        index_id="SP_400",
+        lens_id="balanced",
+        entry_date=date(2026, 5, 1),
+        entry_price=100.0,
+        current_price=100.0,
+        shares=100,
+        entry_atr=2.0,
+        initial_stop_price=96.0,
+        trailing_stop_price=96.0,
+        take_profit_price=112.0,
+        initial_risk_dollars=400.0,
+        max_holding_bars=14,
+        bars_held=1,
+        highest_close_since_entry=100.0,
+    )
+
+    # Below +1.5R ($105.00 < $106.00) with wide Chandelier (3.0 * 2.5 = 7.5 -> $97.50): profit lock NOT triggered
+    stop_below = pos.apply_chandelier_ratchet(
+        bar_close=105.0,
+        current_atr=2.5,
+        k_stop_atr=3.0,
+        profit_lock_trigger_r=1.5,
+        profit_lock_floor_r=0.25,
+    )
+    assert stop_below == 97.5
+    assert stop_below < pos.entry_price
+
+    # Hits +1.5R ($106.00): Chandelier would be 106 - 7.5 = $98.50, but Profit-Lock floors at $101.00 (+0.25R!)
+    stop_locked = pos.apply_chandelier_ratchet(
+        bar_close=106.0,
+        current_atr=2.5,
+        k_stop_atr=3.0,
+        profit_lock_trigger_r=1.5,
+        profit_lock_floor_r=0.25,
+    )
+    assert stop_locked == 101.0
+    assert stop_locked > pos.entry_price
+
+    # Pullback bar ($103.00): trailing stop never moves downward
+    stop_after_pullback = pos.apply_chandelier_ratchet(
+        bar_close=103.0,
+        current_atr=2.5,
+        k_stop_atr=3.0,
+        profit_lock_trigger_r=1.5,
+        profit_lock_floor_r=0.25,
+    )
+    assert stop_after_pullback == 101.0
+
+
+def test_drawdown_risk_throttle_halves_position_size_when_drawdown_exceeds_6pct(
+    sample_directional_signal: DirectionalSignalSchema,
+) -> None:
+    """
+    Verifies Challenger V3 Lever 1 (Dynamic Drawdown Risk Throttle):
+    1. Defaults to False in Production.
+    2. When enabled and ledger is >= 6% below peak_equity, halves risk-sized shares
+       compared to normal (at-peak) operation.
+    """
+    from src.config import get_settings
+
+    default_settings = get_settings()
+    assert default_settings.enable_drawdown_risk_throttle is False
+
+    meta_sig = MetaLabeledSignalSchema(
+        primary_signal=sample_directional_signal.model_copy(
+            update={"primary_score": 92.0, "close_price": 50.0, "atr_14": 2.0}
+        ),
+        historical_ev_r_multiple=0.60,
+        historical_win_rate=0.55,
+        historical_sample_size=20,
+        initial_stop_price=46.0,
+        take_profit_price=59.0,
+        max_holding_bars=14,
+        meta_conviction_scalar=1.0,
+        is_approved=True,
+    )
+
+    uid = uuid4()
+    as_of = sample_directional_signal.as_of_date
+
+    # Ledger at peak ($100k / peak $100k -> 0% DD)
+    ledger_peak = VirtualPortfolioLedgerSchema(
+        user_id=uid,
+        lens_id="balanced",
+        as_of_date=as_of,
+        cash_balance=100_000.0,
+        total_equity=100_000.0,
+        peak_equity=100_000.0,
+        subscribed_indices=[sample_directional_signal.index_id],
+    )
+    # Ledger in -8% drawdown ($92k / peak $100k -> -8% DD <= -6% threshold)
+    ledger_dd = VirtualPortfolioLedgerSchema(
+        user_id=uid,
+        lens_id="balanced",
+        as_of_date=as_of,
+        cash_balance=92_000.0,
+        total_equity=92_000.0,
+        peak_equity=100_000.0,
+        subscribed_indices=[sample_directional_signal.index_id],
+    )
+
+    v3_settings = default_settings.model_copy(
+        update={"enable_drawdown_risk_throttle": True}
+    )
+    reconciler = TenantPortfolioReconciler(settings=v3_settings)
+    pos_peak = reconciler.allocate_new_signals(ledger_peak, [meta_sig], as_of_date=as_of)
+    pos_dd = reconciler.allocate_new_signals(ledger_dd, [meta_sig], as_of_date=as_of)
+
+    assert len(pos_peak) == 1 and len(pos_dd) == 1
+    # Peak risk budget = $1,000 / $4 = 250 shares; DD risk budget = $920 * 0.5 / $4 = 115 shares
+    assert pos_peak[0].shares == 250
+    assert pos_dd[0].shares == 115
+
+
+
 
 

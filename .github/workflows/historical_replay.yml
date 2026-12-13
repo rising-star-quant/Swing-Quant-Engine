@@ -37,7 +37,17 @@ on:
         type: boolean
         default: false
       enable_calibrated_style_policies:
-        description: 'Challenger Feature Flag: Enable Phase 3 calibrated Style Parliament quality floors (Balanced & Trend Rider 82/0.20R; Balanced max 6 pos, Chandelier 3.0x)'
+        description: 'Challenger Feature Flag: Enable Phase 3 calibrated Style Parliament quality floors (Balanced 82/0.20R/max 6 pos/Chandelier 3.0x)'
+        required: false
+        type: boolean
+        default: false
+      enable_drawdown_risk_throttle:
+        description: 'Challenger V3 Feature Flag: Halve per-trade risk and heat budget when portfolio drawdown from peak_equity >= 6%'
+        required: false
+        type: boolean
+        default: false
+      enable_profit_lock_ratchet:
+        description: 'Challenger V3 Feature Flag: Lock trailing stop to at least +0.25R above entry once position reaches +1.5R peak'
         required: false
         type: boolean
         default: false
@@ -174,6 +184,8 @@ jobs:
           ENABLE_MACRO_REGIME_GATE: ${{ github.event.inputs.enable_macro_regime_gate == 'true' && 'true' || 'false' }}
           ENABLE_ANTI_CHASING_GUARD: ${{ github.event.inputs.enable_anti_chasing_guard == 'true' && 'true' || 'false' }}
           ENABLE_CALIBRATED_STYLE_POLICIES: ${{ github.event.inputs.enable_calibrated_style_policies == 'true' && 'true' || 'false' }}
+          ENABLE_DRAWDOWN_RISK_THROTTLE: ${{ github.event.inputs.enable_drawdown_risk_throttle == 'true' && 'true' || 'false' }}
+          ENABLE_PROFIT_LOCK_RATCHET: ${{ github.event.inputs.enable_profit_lock_ratchet == 'true' && 'true' || 'false' }}
           REPLAY_RESUME_MODE: ${{ github.event.inputs.resume_mode == 'true' && 'true' || 'false' }}
           REPLAY_SEND_SUMMARY: ${{ github.event.inputs.send_final_telegram_summary == 'true' && 'true' || 'false' }}
         run: |

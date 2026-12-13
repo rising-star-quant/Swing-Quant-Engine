@@ -1550,11 +1550,21 @@ class TenantPortfolioReconciler:
             else:
                 # Position stays open: advance holding counter and ratchet trailing stop
                 pos.bars_held += 1
+                profit_lock_trigger = (
+                    float(getattr(self.settings, "profit_lock_trigger_r", 1.5))
+                    if getattr(self.settings, "enable_profit_lock_ratchet", False)
+                    else None
+                )
+                profit_lock_floor = float(
+                    getattr(self.settings, "profit_lock_floor_r", 0.25)
+                )
                 pos.apply_chandelier_ratchet(
                     bar_close=close_t,
                     current_atr=current_atr,
                     k_stop_atr=k_stop,
                     as_of_date=as_of_date,
+                    profit_lock_trigger_r=profit_lock_trigger,
+                    profit_lock_floor_r=profit_lock_floor,
                 )
 
         ledger.recalculate_equity(as_of_date=as_of_date)
@@ -1600,6 +1610,24 @@ class TenantPortfolioReconciler:
             if policy is not None
             else ledger.max_position_notional_pct
         )
+
+        # Challenger V3: Dynamic Drawdown Risk Throttle
+        drawdown_risk_scalar = 1.0
+        if getattr(self.settings, "enable_drawdown_risk_throttle", False):
+            peak_eq = max(
+                float(ledger.peak_equity) if ledger.peak_equity is not None else ledger.total_equity,
+                ledger.total_equity,
+            )
+            if peak_eq > 0.0:
+                current_dd = (ledger.total_equity / peak_eq) - 1.0
+                dd_threshold = float(
+                    getattr(self.settings, "drawdown_throttle_threshold_pct", 0.06)
+                )
+                if current_dd <= -dd_threshold:
+                    drawdown_risk_scalar = float(
+                        getattr(self.settings, "drawdown_throttle_risk_scalar", 0.50)
+                    )
+                    max_heat_fraction = round(max_heat_fraction * drawdown_risk_scalar, 6)
 
         # Sort approved signals deterministically by (historical_ev_r_multiple, primary_score)
         eligible_signals = [
@@ -1669,9 +1697,9 @@ class TenantPortfolioReconciler:
             if risk_per_share <= 0.0 or entry_price <= 0.0:
                 continue
 
-            # 1. Single-Trade Risk Budget: Base 1.0% * conviction_scalar, capped strictly at max_risk_per_trade_pct
+            # 1. Single-Trade Risk Budget: Base 1.0% * drawdown_risk_scalar * conviction_scalar
             base_trade_risk_dollars = (
-                ledger.total_equity * ledger.max_risk_per_trade_pct
+                ledger.total_equity * ledger.max_risk_per_trade_pct * drawdown_risk_scalar
             )
             scaled_risk_dollars = base_trade_risk_dollars * min(
                 1.0, sig.meta_conviction_scalar

@@ -937,11 +937,16 @@ class TripleBarrierPositionSchema(BaseModel):
         current_atr: float,
         k_stop_atr: float = 2.0,
         as_of_date: Optional[date] = None,
+        profit_lock_trigger_r: Optional[float] = None,
+        profit_lock_floor_r: float = 0.25,
     ) -> float:
         """
         Updates `current_price`, `highest_close_since_entry`, and ratchets `trailing_stop_price`
         strictly upward:
             Stop_t = max(Stop_{t-1}, HighestClose_{entry..t} - k_stop * ATR_14(t))
+        When `profit_lock_trigger_r` is set and `highest_close_since_entry` reaches
+        `entry_price + profit_lock_trigger_r * initial_R`, enforces a monotonic floor at
+        `entry_price + profit_lock_floor_r * initial_R` (locking positive profit above entry).
         Returns the updated `trailing_stop_price`.
         """
         if bar_close <= 0.0 or current_atr <= 0.0:
@@ -952,7 +957,19 @@ class TripleBarrierPositionSchema(BaseModel):
         new_highest_close = max(self.highest_close_since_entry, bar_close)
         candidate_stop = round(new_highest_close - (k_stop_atr * current_atr), 4)
         ratcheted_stop = round(max(self.trailing_stop_price, candidate_stop), 4)
-    
+
+        if profit_lock_trigger_r is not None and profit_lock_trigger_r > 0.0:
+            initial_risk_per_share = self.entry_price - self.initial_stop_price
+            if initial_risk_per_share > 0.0 and (
+                (new_highest_close - self.entry_price)
+                >= (profit_lock_trigger_r * initial_risk_per_share)
+            ):
+                profit_lock_stop = round(
+                    self.entry_price + (profit_lock_floor_r * initial_risk_per_share),
+                    4,
+                )
+                ratcheted_stop = round(max(ratcheted_stop, profit_lock_stop), 4)
+
         self.current_price = round(bar_close, 4)
         self.highest_close_since_entry = round(new_highest_close, 4)
         self.trailing_stop_price = ratcheted_stop
@@ -1058,6 +1075,11 @@ class VirtualPortfolioLedgerSchema(BaseModel):
         gt=0.0,
         description="Total mark-to-market Net Asset Value (cash_balance + open positions market value)",
     )
+    peak_equity: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        description="Running all-time high-water mark equity in USD for Dynamic Drawdown Risk Throttle",
+    )
     max_risk_per_trade_pct: float = Field(
         default=0.01,
         gt=0.0,
@@ -1133,12 +1155,14 @@ class VirtualPortfolioLedgerSchema(BaseModel):
         return round(max(0.0, max_heat_dollars - self.total_open_risk_dollars), 2)
 
     def recalculate_equity(self, as_of_date: Optional[date] = None) -> float:
-        """Recomputes and updates `total_equity = cash_balance + open_positions_market_value`."""
+        """Recomputes and updates `total_equity = cash_balance + open_positions_market_value` and `peak_equity`."""
         if as_of_date is not None:
             self.as_of_date = as_of_date
         self.total_equity = round(
             self.cash_balance + self.open_positions_market_value, 2
         )
+        prev_peak = self.peak_equity if self.peak_equity is not None else self.total_equity
+        self.peak_equity = round(max(prev_peak, self.total_equity), 2)
         return self.total_equity
     def record_position_entry(
         self,

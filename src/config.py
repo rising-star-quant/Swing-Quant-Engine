@@ -383,9 +383,49 @@ class SystemSettings(BaseSettings):
         default=False,
         description=(
             "When True, activates Phase 3 calibrated Style Parliament entry quality floors "
-            "(Balanced & Trend Rider min_primary_score=82.0, min_ev_r_multiple=0.20, Balanced max_open_positions=6, chandelier=3.0x). "
-            "Sniper remains unmodified."
+            "(Balanced min_primary_score=82.0, min_ev_r_multiple=0.20, max_open_positions=6, chandelier=3.0x). "
+            "Sniper and Trend Rider remain unmodified."
         ),
+    )
+
+    # --- Challenger V3: Dynamic Drawdown Risk Throttle & Profit-Lock Ratchet ---
+    enable_drawdown_risk_throttle: bool = Field(
+        default=False,
+        description=(
+            "When True, halves per-trade risk and aggregate portfolio heat cap whenever "
+            "a lens portfolio's drawdown from peak_equity reaches drawdown_throttle_threshold_pct."
+        ),
+    )
+    drawdown_throttle_threshold_pct: float = Field(
+        default=0.06,
+        gt=0.01,
+        le=0.30,
+        description="Drawdown magnitude from peak_equity (e.g. 0.06 = -6.0%) that activates half-risk throttle",
+    )
+    drawdown_throttle_risk_scalar: float = Field(
+        default=0.50,
+        gt=0.10,
+        le=1.0,
+        description="Risk multiplier applied to per-trade risk and heat budget during drawdown throttle (default: 0.50)",
+    )
+    enable_profit_lock_ratchet: bool = Field(
+        default=False,
+        description=(
+            "When True, once a position's highest_close_since_entry reaches +profit_lock_trigger_r * initial_R, "
+            "ratchets trailing_stop_price to at least entry_price + profit_lock_floor_r * initial_R (guaranteed profit lock)."
+        ),
+    )
+    profit_lock_trigger_r: float = Field(
+        default=1.5,
+        ge=0.5,
+        le=5.0,
+        description="Unrealized R-multiple peak required to trigger the Profit-Lock Ratchet (default: 1.5R)",
+    )
+    profit_lock_floor_r: float = Field(
+        default=0.25,
+        ge=0.0,
+        le=2.0,
+        description="Minimum locked R-multiple above entry_price once profit_lock_trigger_r is reached (default: +0.25R)",
     )
 
     # --- Risk Engine & Portfolio Heat Guardrails ---
