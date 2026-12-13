@@ -266,6 +266,176 @@ def build_final_replay_summary_html(
     return "\n".join(lines)
 
 
+def compute_portfolio_scorecard_metrics(
+    portfolio_payload: Dict[str, Any],
+    equity_points: Sequence[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """
+    Computes standardized quantitative KPIs per Style Parliament lens from a
+    persisted `virtual_portfolio.json` dict and `equity_history.json` points list.
+    """
+    iwm_end = float(equity_points[-1].get("benchmark_iwm_norm", 100.0)) if equity_points else 100.0
+    mdy_end = float(equity_points[-1].get("benchmark_mdy_norm", 100.0)) if equity_points else 100.0
+    iwm_return_pct = round(iwm_end - 100.0, 2)
+    mdy_return_pct = round(mdy_end - 100.0, 2)
+
+    portfolios_raw = portfolio_payload.get("tenant_portfolios", {})
+    lenses_out: Dict[str, Dict[str, Any]] = {}
+
+    for lid in STYLE_LENS_ORDER:
+        ledger = next(
+            (v for v in portfolios_raw.values() if isinstance(v, dict) and v.get("lens_id") == lid),
+            None,
+        )
+        if ledger is None:
+            continue
+        eq = round(float(ledger.get("total_equity", INITIAL_GENESIS_EQUITY)), 2)
+        ret_pct = round(((eq - INITIAL_GENESIS_EQUITY) / INITIAL_GENESIS_EQUITY) * 100.0, 2)
+        alpha_iwm = round(ret_pct - iwm_return_pct, 2)
+        closed = ledger.get("closed_trades_audit", []) or []
+        opens = ledger.get("open_positions", {}) or {}
+        wins = [t for t in closed if float(t.get("realized_pnl_dollars", 0.0)) > 0.0]
+        win_rate = round((len(wins) / len(closed)) * 100.0, 1) if closed else 0.0
+        r_vals = [
+            float(t["realized_r_multiple"])
+            for t in closed
+            if t.get("realized_r_multiple") is not None
+        ]
+        exp_r = round(sum(r_vals) / len(r_vals), 2) if r_vals else 0.0
+        gross_win = sum(
+            float(t.get("realized_pnl_dollars", 0.0))
+            for t in closed
+            if float(t.get("realized_pnl_dollars", 0.0)) > 0.0
+        )
+        gross_loss = abs(
+            sum(
+                float(t.get("realized_pnl_dollars", 0.0))
+                for t in closed
+                if float(t.get("realized_pnl_dollars", 0.0)) < 0.0
+            )
+        )
+        profit_factor = round(gross_win / gross_loss, 2) if gross_loss > 0 else (99.0 if gross_win > 0 else 0.0)
+        max_dd = _compute_lens_drawdown_pct(equity_points, lid)
+        sortino = _compute_lens_sortino(equity_points, lid)
+        n_sessions = max(1, len(equity_points) - 1)
+        ann_ret = (((eq / INITIAL_GENESIS_EQUITY) ** (252.0 / n_sessions)) - 1.0) * 100.0 if eq > 0 else -100.0
+        calmar = round(ann_ret / abs(max_dd), 2) if abs(max_dd) > 1e-6 else 0.0
+
+        lenses_out[lid] = {
+            "final_equity": eq,
+            "return_pct": ret_pct,
+            "alpha_vs_iwm_pct": alpha_iwm,
+            "max_drawdown_pct": max_dd,
+            "sortino": sortino,
+            "calmar": calmar,
+            "open_positions": len(opens),
+            "closed_trades": len(closed),
+            "win_rate_pct": win_rate,
+            "expectancy_r": exp_r,
+            "profit_factor": profit_factor,
+        }
+
+    return {
+        "epoch_id": portfolio_payload.get("epoch_id", "UNKNOWN"),
+        "sessions": max(0, len(equity_points) - 1),
+        "iwm_return_pct": iwm_return_pct,
+        "mdy_return_pct": mdy_return_pct,
+        "lenses": lenses_out,
+    }
+
+
+def build_experiment_scorecard(
+    *,
+    challenger_payload: Dict[str, Any],
+    challenger_equity_points: Sequence[Dict[str, Any]],
+    champion_payload: Optional[Dict[str, Any]],
+    champion_equity_points: Sequence[Dict[str, Any]],
+    start_date: date,
+    end_date: date,
+) -> Tuple[Dict[str, Any], str]:
+    """
+    Builds both a machine-readable JSON dict and a Markdown Champion vs. Challenger
+    Scorecard comparing every Style Parliament lens against the active Production Champion.
+    """
+    challenger_metrics = compute_portfolio_scorecard_metrics(
+        challenger_payload, challenger_equity_points
+    )
+    champion_metrics = (
+        compute_portfolio_scorecard_metrics(champion_payload, champion_equity_points)
+        if champion_payload is not None
+        else None
+    )
+
+    deltas: Dict[str, Dict[str, float]] = {}
+    if champion_metrics is not None:
+        for lid in STYLE_LENS_ORDER:
+            ch = challenger_metrics["lenses"].get(lid)
+            cp = champion_metrics["lenses"].get(lid)
+            if ch and cp:
+                deltas[lid] = {
+                    "return_pct": round(ch["return_pct"] - cp["return_pct"], 2),
+                    "max_drawdown_pct": round(ch["max_drawdown_pct"] - cp["max_drawdown_pct"], 2),
+                    "sortino": round(ch["sortino"] - cp["sortino"], 2),
+                    "calmar": round(ch["calmar"] - cp["calmar"], 2),
+                    "expectancy_r": round(ch["expectancy_r"] - cp["expectancy_r"], 2),
+                    "closed_trades": int(ch["closed_trades"] - cp["closed_trades"]),
+                }
+
+    scorecard_json = {
+        "mode": "EXPERIMENT_SANDBOX",
+        "window": {"start_date": start_date.isoformat(), "end_date": end_date.isoformat()},
+        "challenger": challenger_metrics,
+        "champion": champion_metrics,
+        "deltas": deltas,
+    }
+
+    lines: List[str] = [
+        f"# SIRIX Experiment Scorecard — `{challenger_metrics['epoch_id']}`",
+        "",
+        f"- **Window:** `{start_date.isoformat()}` → `{end_date.isoformat()}` ({challenger_metrics['sessions']} NYSE sessions)",
+        f"- **Benchmarks:** `IWM {challenger_metrics['iwm_return_pct']:+.2f}%` | `MDY {challenger_metrics['mdy_return_pct']:+.2f}%`",
+        f"- **Champion Baseline:** `{champion_metrics['epoch_id']}`" if champion_metrics else "- **Champion Baseline:** _Not available (standalone experiment)_",
+        "",
+        "## Challenger Performance",
+        "",
+        "| Lens | Final Equity | Return % | Alpha vs IWM | Max DD % | Sortino | Calmar | Closed | Win Rate | Exp R | PF |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for lid in STYLE_LENS_ORDER:
+        m = challenger_metrics["lenses"].get(lid)
+        if not m:
+            continue
+        lines.append(
+            f"| **{_LENS_DISPLAY_LABELS[lid]}** | ${m['final_equity']:,.2f} | {m['return_pct']:+.2f}% | "
+            f"{m['alpha_vs_iwm_pct']:+.2f}% | {m['max_drawdown_pct']:.2f}% | {m['sortino']:.2f} | "
+            f"{m['calmar']:.2f} | {m['closed_trades']} | {m['win_rate_pct']:.1f}% | "
+            f"{m['expectancy_r']:+.2f}R | {m['profit_factor']:.2f} |"
+        )
+
+    if champion_metrics and deltas:
+        lines.extend(
+            [
+                "",
+                f"## Delta vs. Champion (`{champion_metrics['epoch_id']}`)",
+                "",
+                "| Lens | Δ Return % | Δ Max DD % (+ = better) | Δ Sortino | Δ Calmar | Δ Exp R | Δ Trades |",
+                "| :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
+            ]
+        )
+        for lid in STYLE_LENS_ORDER:
+            d = deltas.get(lid)
+            if not d:
+                continue
+            lines.append(
+                f"| **{_LENS_DISPLAY_LABELS[lid]}** | {d['return_pct']:+.2f}% | "
+                f"{d['max_drawdown_pct']:+.2f}% | {d['sortino']:+.2f} | "
+                f"{d['calmar']:+.2f} | {d['expectancy_r']:+.2f}R | {d['closed_trades']:+d} |"
+            )
+
+    return scorecard_json, "\n".join(lines) + "\n"
+
+
+
 class HistoricalReplayRunner:
     """
     Autonomous Chronological Historical EOD Replay Engine (`historical-replay-v1`).
@@ -392,6 +562,7 @@ class HistoricalReplayRunner:
         epoch_id: str,
         genesis_date: date,
         initial_equity: float = INITIAL_GENESIS_EQUITY,
+        sync_to_gcs: bool = True,
     ) -> MultiTenantStateStoreSchema:
         """
         Initializes clean Genesis shadow portfolios ($100,000 cash, 0 open positions,
@@ -454,7 +625,7 @@ class HistoricalReplayRunner:
             "benchmark_mdy_norm": 100.0,
             "epoch_id": epoch_id,
         }
-        self._persist_equity_history([genesis_point])
+        self._persist_equity_history([genesis_point], sync_to_gcs=sync_to_gcs)
         logger.info(
             "Initialized clean Genesis state for epoch='%s' (genesis_date=%s, equity=$%.2f per lens).",
             epoch_id,
@@ -550,12 +721,20 @@ class HistoricalReplayRunner:
         equity_points.append(point)
         equity_points.sort(key=lambda item: str(item.get("date", "")))
 
-    def _persist_equity_history(self, equity_points: List[Dict[str, Any]]) -> None:
-        """Writes equity_history.json and equity_curve.json locally and atomically to GCS."""
+    def _persist_equity_history(
+        self,
+        equity_points: List[Dict[str, Any]],
+        *,
+        sync_to_gcs: bool = True,
+    ) -> None:
+        """Writes equity_history.json and equity_curve.json locally and optionally to GCS."""
         payload = {"points": equity_points}
         atomic_write_json(self.data_dir / "equity_curve.json", payload)
         atomic_write_json(self.state_dir / "equity_curve.json", payload)
         atomic_write_json(self.state_dir / "equity_history.json", payload)
+
+        if not sync_to_gcs:
+            return
 
         try:
             self.gcs_reader.write_json_atomically(
@@ -579,10 +758,12 @@ class HistoricalReplayRunner:
         trading_day: date,
         equity_points: List[Dict[str, Any]],
         cycle_result: Dict[str, Any],
+        sync_to_gcs: bool = True,
     ) -> None:
         """
         Stamps `epoch_id` on state, updates heartbeat with `run_type=EOD`, and persists
-        virtual_portfolio, equity_history, equity_curve, and heartbeat atomically to disk & GCS.
+        virtual_portfolio, equity_history, equity_curve, and heartbeat atomically to disk
+        (and to GCS when `sync_to_gcs=True`).
         """
         if state.epoch_id != epoch_id:
             state = state.model_copy(update={"epoch_id": epoch_id})
@@ -592,7 +773,7 @@ class HistoricalReplayRunner:
         atomic_write_json(self.data_dir / "virtual_portfolio.json", vp_dict)
         atomic_write_json(self.state_dir / "virtual_portfolio.json", vp_dict)
 
-        self._persist_equity_history(equity_points)
+        self._persist_equity_history(equity_points, sync_to_gcs=sync_to_gcs)
 
         lenses = _extract_lens_ledgers(state)
         balanced = lenses.get("balanced")
@@ -621,6 +802,9 @@ class HistoricalReplayRunner:
         atomic_write_json(self.state_dir / "eod_heartbeat.json", telemetry_payload)
         atomic_write_json(self.data_dir / "eod_telemetry.json", telemetry_payload)
         atomic_write_json(self.state_dir / "eod_telemetry.json", telemetry_payload)
+
+        if not sync_to_gcs:
+            return
 
         try:
             self.gcs_reader.write_json_atomically(
@@ -714,11 +898,19 @@ class HistoricalReplayRunner:
         send_final_telegram_summary: bool = True,
         inter_day_sleep_sec: float = DEFAULT_INTER_DAY_SLEEP_SEC,
         prewarm_cache: bool = True,
+        experiment_mode: bool = False,
+        experiment_output_dir: Optional[Path] = None,
     ) -> Dict[str, Any]:
         """
         Executes the full chronological historical EOD replay from `start_date` to `end_date`.
+
+        When `experiment_mode=True` (Champion vs. Challenger sandbox):
+        - `confirm_overwrite` is NOT required because active production state is never mutated.
+        - All state writes are isolated under `experiment_output_dir` (default: `data/experiments/{epoch_id}`).
+        - Zero GCS writes, zero pre-replay backup overwrites, and zero Cloud Run cache invalidations.
+        - Emits `scorecard.json` and `scorecard.md` comparing Challenger vs. active Champion baseline.
         """
-        if not confirm_overwrite:
+        if not experiment_mode and not confirm_overwrite:
             raise ReplaySafetyInterlockError(
                 "REPLAY_ABORTED: confirm_overwrite must be explicitly set to True "
                 "before mutating active portfolio state."
@@ -731,6 +923,23 @@ class HistoricalReplayRunner:
                 f"and {end_date.isoformat()}."
             )
 
+        # Snapshot Champion baseline read-only BEFORE redirecting data_dir in experiment_mode
+        champion_payload: Optional[Dict[str, Any]] = None
+        champion_equity_points: List[Dict[str, Any]] = []
+        if experiment_mode:
+            champion_payload = self._read_existing_portfolio_payload()
+            champion_equity_points = self._read_existing_equity_history()
+            exp_root = (
+                Path(experiment_output_dir)
+                if experiment_output_dir is not None
+                else (self.data_dir / "experiments" / epoch_id)
+            )
+            exp_root.mkdir(parents=True, exist_ok=True)
+            self.data_dir = exp_root
+            self.state_dir = exp_root / "state"
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+
+        sync_to_gcs = not experiment_mode
         backup_key: Optional[str] = None
         equity_points: List[Dict[str, Any]] = []
         remaining_days = list(trading_days)
@@ -759,13 +968,30 @@ class HistoricalReplayRunner:
                 len(trading_days),
             )
         else:
-            backup_key = self.backup_production_state()
+            if not experiment_mode:
+                backup_key = self.backup_production_state()
             genesis_anchor = trading_days[0] - timedelta(days=1)
             self.initialize_genesis_state(
                 epoch_id=epoch_id,
                 genesis_date=genesis_anchor,
+                sync_to_gcs=sync_to_gcs,
             )
-            equity_points = self._read_existing_equity_history()
+            equity_points = [
+                {
+                    "date": genesis_anchor.isoformat(),
+                    "raw_portfolio_value": INITIAL_GENESIS_EQUITY,
+                    "portfolio_nav": INITIAL_GENESIS_EQUITY,
+                    "sniper_nav": INITIAL_GENESIS_EQUITY,
+                    "balanced_nav": INITIAL_GENESIS_EQUITY,
+                    "trend_rider_nav": INITIAL_GENESIS_EQUITY,
+                    "sniper_return_pct": 0.0,
+                    "balanced_return_pct": 0.0,
+                    "trend_rider_return_pct": 0.0,
+                    "benchmark_iwm_norm": 100.0,
+                    "benchmark_mdy_norm": 100.0,
+                    "epoch_id": epoch_id,
+                }
+            ]
 
         preloaded_universe: Optional[Dict[str, List[str]]] = None
         if prewarm_cache and remaining_days:
@@ -813,6 +1039,7 @@ class HistoricalReplayRunner:
                 trading_day=trading_day,
                 equity_points=equity_points,
                 cycle_result=cycle_result if isinstance(cycle_result, dict) else {},
+                sync_to_gcs=sync_to_gcs,
             )
 
             progress_line = format_replay_progress_line(
@@ -830,8 +1057,28 @@ class HistoricalReplayRunner:
             if inter_day_sleep_sec > 0 and offset < len(remaining_days):
                 self.sleep_fn(inter_day_sleep_sec)
 
+        scorecard_json_path: Optional[str] = None
+        scorecard_md_path: Optional[str] = None
+        if experiment_mode:
+            challenger_payload = json.loads(latest_state.model_dump_json())
+            sc_json, sc_md = build_experiment_scorecard(
+                challenger_payload=challenger_payload,
+                challenger_equity_points=equity_points,
+                champion_payload=champion_payload,
+                champion_equity_points=champion_equity_points,
+                start_date=trading_days[0],
+                end_date=trading_days[-1],
+            )
+            sc_json_file = self.data_dir / "scorecard.json"
+            sc_md_file = self.data_dir / "scorecard.md"
+            atomic_write_json(sc_json_file, sc_json)
+            sc_md_file.write_text(sc_md, encoding="utf-8")
+            scorecard_json_path = str(sc_json_file)
+            scorecard_md_path = str(sc_md_file)
+            print("\n" + sc_md, flush=True)
+
         telegram_sent = False
-        if send_final_telegram_summary:
+        if send_final_telegram_summary and not experiment_mode:
             summary_html = build_final_replay_summary_html(
                 epoch_id=epoch_id,
                 start_date=trading_days[0],
@@ -845,22 +1092,27 @@ class HistoricalReplayRunner:
             except Exception as exc:
                 logger.warning("Final replay Telegram summary dispatch warning: %s", exc)
 
-        try:
-            self.orchestrator.trigger_cloud_run_cache_invalidation(strict=False)
-        except Exception as exc:
-            logger.debug("Cloud Run cache invalidation skipped: %s", exc)
+        if not experiment_mode:
+            try:
+                self.orchestrator.trigger_cloud_run_cache_invalidation(strict=False)
+            except Exception as exc:
+                logger.debug("Cloud Run cache invalidation skipped: %s", exc)
 
         return {
             "status": "COMPLETED",
+            "mode": "EXPERIMENT_SANDBOX" if experiment_mode else "PRODUCTION_CUTOVER",
             "epoch_id": epoch_id,
             "start_date": trading_days[0].isoformat(),
             "end_date": trading_days[-1].isoformat(),
             "total_trading_days": total_days,
             "days_executed": days_executed,
             "resume_mode": resume_mode,
+            "experiment_mode": experiment_mode,
             "backup_key": backup_key,
             "telegram_summary_sent": telegram_sent,
             "equity_points_count": len(equity_points),
+            "scorecard_json_path": scorecard_json_path,
+            "scorecard_md_path": scorecard_md_path,
         }
 
 
@@ -890,6 +1142,17 @@ def parse_replay_cli_args(argv: Optional[List[str]] = None) -> argparse.Namespac
         "--confirm-overwrite",
         action="store_true",
         help="Required safety interlock authorizing pre-replay backup and active state overwrite.",
+    )
+    parser.add_argument(
+        "--experiment-mode",
+        action="store_true",
+        help="Run in isolated Champion vs. Challenger sandbox (zero GCS/Git production mutations; emits Scorecard).",
+    )
+    parser.add_argument(
+        "--experiment-output-dir",
+        type=str,
+        default=None,
+        help="Optional directory for isolated experiment outputs (default: data/experiments/<epoch_id>).",
     )
     parser.add_argument(
         "--resume-mode",
@@ -930,6 +1193,26 @@ def main(argv: Optional[List[str]] = None) -> int:
         logger.error("Invalid ISO date argument: %s", exc)
         return 1
 
+    epoch_id = args.epoch_id.strip() or DEFAULT_EPOCH_ID
+    experiment_mode = bool(args.experiment_mode)
+    exp_dir: Optional[Path] = None
+    if experiment_mode:
+        exp_dir = (
+            Path(args.experiment_output_dir).resolve()
+            if args.experiment_output_dir
+            else (settings.virtual_portfolio_path.parent / "experiments" / epoch_id).resolve()
+        )
+        exp_dir.mkdir(parents=True, exist_ok=True)
+        # Isolate orchestrator state writes inside exp_dir while preserving read-only OHLCV/universe cache
+        os.environ.pop("SIRIX_GCS_BUCKET", None)
+        os.environ.pop("GCS_BUCKET_NAME", None)
+        settings = settings.model_copy(
+            update={
+                "virtual_portfolio_path": exp_dir / "virtual_portfolio.json",
+                "state_file_path": exp_dir / "virtual_portfolio.json",
+            }
+        )
+
     prewarm = not args.no_prewarm_cache
     sleep_sec = (
         DEFAULT_INTER_DAY_SLEEP_SEC
@@ -938,16 +1221,24 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
 
     runner = HistoricalReplayRunner(settings=settings)
+    if experiment_mode:
+        # Point initial read-only Champion lookup at the real repo data/ before run_replay isolates data_dir
+        repo_data_dir = get_settings().virtual_portfolio_path.parent
+        runner.data_dir = repo_data_dir
+        runner.state_dir = repo_data_dir / "state"
+
     try:
         summary = runner.run_replay(
             start_date=start_d,
             end_date=end_d,
-            epoch_id=args.epoch_id.strip() or DEFAULT_EPOCH_ID,
+            epoch_id=epoch_id,
             confirm_overwrite=bool(args.confirm_overwrite),
             resume_mode=bool(args.resume_mode),
             send_final_telegram_summary=not bool(args.no_final_telegram_summary),
             inter_day_sleep_sec=sleep_sec,
             prewarm_cache=prewarm,
+            experiment_mode=experiment_mode,
+            experiment_output_dir=exp_dir,
         )
     except ReplaySafetyInterlockError as exc:
         logger.error("%s", exc)
