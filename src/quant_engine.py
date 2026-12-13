@@ -723,6 +723,41 @@ class PrimaryScreeningEngine:
                 )
                 continue
 
+            # 7. Anti-Chasing / Overextension Exhaustion Guard (Feature-Flagged Challenger)
+            if getattr(self.settings, "enable_anti_chasing_guard", False):
+                rsi_14 = (
+                    float(latest["RSI_14"])
+                    if "RSI_14" in latest and not pd.isna(latest["RSI_14"])
+                    else 50.0
+                )
+                sma20_atr_ext = (
+                    (close_price - sma_20) / atr_14
+                    if atr_14 > 0.0 and sma_20 > 0.0
+                    else 0.0
+                )
+                max_rsi = float(
+                    getattr(self.settings, "anti_chasing_max_rsi_14", 75.0)
+                )
+                max_ext = float(
+                    getattr(self.settings, "anti_chasing_max_sma20_atr_ext", 2.5)
+                )
+                if rsi_14 > max_rsi or sma20_atr_ext > max_ext:
+                    audit_store[ticker] = self._build_audit_record(
+                        as_of_date=as_of_date,
+                        ticker=ticker,
+                        index_id=index_cfg.index_id,
+                        data_provider=data_provider,
+                        metrics=metrics,
+                        primary_score=0.0,
+                        decision_status="REJECTED_PRIMARY_GATES",
+                        rejection_reason=(
+                            f"ANTI_CHASING_VETO: Overextended breakout entry "
+                            f"(RSI_14={rsi_14:.1f} vs max {max_rsi:.1f}, "
+                            f"SMA20_ATR_EXT={sma20_atr_ext:.2f}x vs max {max_ext:.2f}x)"
+                        ),
+                    )
+                    continue
+
             candidate_metrics_by_ticker[ticker] = metrics
             raw_candidates.append(
                 {
@@ -1344,15 +1379,18 @@ class TenantPortfolioReconciler:
         )
         self.logger = logging.getLogger("SwingQuantEngine.Reconciler")
 
-    @staticmethod
     def _resolve_style_policy(
+        self,
         ledger: VirtualPortfolioLedgerSchema,
         style_policy: Optional[StylePolicyConfig] = None,
     ) -> Optional[StylePolicyConfig]:
         if style_policy is not None:
             return style_policy
         if ledger.lens_id is not None:
-            return get_style_policy(ledger.lens_id)
+            calibrated = bool(
+                getattr(self.settings, "enable_calibrated_style_policies", False)
+            )
+            return get_style_policy(ledger.lens_id, calibrated=calibrated)
         return None
 
     @staticmethod
@@ -1443,7 +1481,12 @@ class TenantPortfolioReconciler:
             if policy is not None:
                 k_stop = policy.chandelier_atr_mult
             elif pos.lens_id is not None:
-                k_stop = get_style_policy(pos.lens_id).chandelier_atr_mult
+                k_stop = get_style_policy(
+                    pos.lens_id,
+                    calibrated=bool(
+                        getattr(self.settings, "enable_calibrated_style_policies", False)
+                    ),
+                ).chandelier_atr_mult
             else:
                 k_stop = index_cfg.k_stop_atr if index_cfg is not None else 2.0
 

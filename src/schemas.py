@@ -198,14 +198,50 @@ DEFAULT_STYLE_POLICIES: Dict[StyleLensId, StylePolicyConfig] = {
 }
 
 
-def get_style_policy(lens_id: Union[StyleLensId, str]) -> StylePolicyConfig:
+CALIBRATED_STYLE_POLICIES: Dict[StyleLensId, StylePolicyConfig] = {
+    "sniper": DEFAULT_STYLE_POLICIES["sniper"],
+    "balanced": StylePolicyConfig(
+        lens_id="balanced",
+        display_name="⚖️ Balanced",
+        min_primary_score=82.0,
+        min_ev_r_multiple=0.20,
+        max_portfolio_heat_pct=6.0,
+        max_open_positions=6,
+        max_position_notional_pct=0.15,
+        k_stop_atr=2.0,
+        k_profit_atr=4.5,
+        max_holding_bars=14,
+        chandelier_atr_mult=3.0,
+    ),
+    "trend_rider": StylePolicyConfig(
+        lens_id="trend_rider",
+        display_name="🌊 Trend Rider",
+        min_primary_score=82.0,
+        min_ev_r_multiple=0.20,
+        max_portfolio_heat_pct=6.0,
+        max_open_positions=8,
+        max_position_notional_pct=0.15,
+        k_stop_atr=2.5,
+        k_profit_atr=None,
+        max_holding_bars=60,
+        chandelier_atr_mult=3.5,
+    ),
+}
+
+
+def get_style_policy(
+    lens_id: Union[StyleLensId, str],
+    *,
+    calibrated: bool = False,
+) -> StylePolicyConfig:
     """Returns the canonical `StylePolicyConfig` for the given style lens identifier."""
     normalized = str(lens_id).strip().lower()
-    if normalized not in DEFAULT_STYLE_POLICIES:
+    table = CALIBRATED_STYLE_POLICIES if calibrated else DEFAULT_STYLE_POLICIES
+    if normalized not in table:
         raise KeyError(
             f"Unknown StyleLensId '{lens_id}'. Valid lenses: {list(STYLE_LENS_ORDER)}."
         )
-    return DEFAULT_STYLE_POLICIES[normalized]  # type: ignore[index]
+    return table[normalized]  # type: ignore[index]
 
 
 # =============================================================================

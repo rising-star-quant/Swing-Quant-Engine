@@ -359,6 +359,35 @@ class SystemSettings(BaseSettings):
         description="Maximum 14-day Choppiness Index above which new entries are vetoed as sideways/choppy (default: 61.8)",
     )
 
+    # --- Phase 3: Entry Quality & Anti-Chasing Guards (Feature-Flagged Challengers) ---
+    enable_anti_chasing_guard: bool = Field(
+        default=False,
+        description=(
+            "When True, rejects overextended breakout entries with RSI_14 > anti_chasing_max_rsi_14 "
+            "or (Close - SMA_20) / ATR_14 > anti_chasing_max_sma20_atr_ext to prevent Day 1-3 blow-off stop-outs."
+        ),
+    )
+    anti_chasing_max_rsi_14: float = Field(
+        default=75.0,
+        ge=50.0,
+        le=95.0,
+        description="Maximum allowed 14-day RSI on entry when enable_anti_chasing_guard is True (default: 75.0)",
+    )
+    anti_chasing_max_sma20_atr_ext: float = Field(
+        default=2.5,
+        ge=0.5,
+        le=10.0,
+        description="Maximum allowed (Close - SMA_20) / ATR_14 extension on entry when enable_anti_chasing_guard is True (default: 2.5)",
+    )
+    enable_calibrated_style_policies: bool = Field(
+        default=False,
+        description=(
+            "When True, activates Phase 3 calibrated Style Parliament entry quality floors "
+            "(Balanced & Trend Rider min_primary_score=82.0, min_ev_r_multiple=0.20, Balanced max_open_positions=6, chandelier=3.0x). "
+            "Sniper remains unmodified."
+        ),
+    )
+
     # --- Risk Engine & Portfolio Heat Guardrails ---
     default_initial_equity: float = Field(
         default=100_000.0,

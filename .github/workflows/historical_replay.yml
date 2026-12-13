@@ -31,6 +31,16 @@ on:
         required: false
         type: boolean
         default: false
+      enable_anti_chasing_guard:
+        description: 'Challenger Feature Flag: Reject overextended entries (RSI_14 > 75 or (Close - SMA_20)/ATR_14 > 2.5)'
+        required: false
+        type: boolean
+        default: false
+      enable_calibrated_style_policies:
+        description: 'Challenger Feature Flag: Enable Phase 3 calibrated Style Parliament quality floors (Balanced & Trend Rider 82/0.20R; Balanced max 6 pos, Chandelier 3.0x)'
+        required: false
+        type: boolean
+        default: false
       resume_mode:
         description: 'When true, bypasses Genesis reset and resumes after virtual_portfolio.as_of_date'
         required: false
@@ -162,6 +172,8 @@ jobs:
           REPLAY_CONFIRM_OVERWRITE: ${{ github.event.inputs.confirm_overwrite == 'true' && 'true' || 'false' }}
           REPLAY_EXPERIMENT_MODE: ${{ github.event.inputs.experiment_mode == 'true' && 'true' || 'false' }}
           ENABLE_MACRO_REGIME_GATE: ${{ github.event.inputs.enable_macro_regime_gate == 'true' && 'true' || 'false' }}
+          ENABLE_ANTI_CHASING_GUARD: ${{ github.event.inputs.enable_anti_chasing_guard == 'true' && 'true' || 'false' }}
+          ENABLE_CALIBRATED_STYLE_POLICIES: ${{ github.event.inputs.enable_calibrated_style_policies == 'true' && 'true' || 'false' }}
           REPLAY_RESUME_MODE: ${{ github.event.inputs.resume_mode == 'true' && 'true' || 'false' }}
           REPLAY_SEND_SUMMARY: ${{ github.event.inputs.send_final_telegram_summary == 'true' && 'true' || 'false' }}
         run: |

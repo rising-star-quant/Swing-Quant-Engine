@@ -30,6 +30,7 @@ try:
         MultiTenantStateStoreSchema,
         StyleLensId,
         VirtualPortfolioLedgerSchema,
+        get_style_policy,
     )
     from src.storage import (
         DEFAULT_ADMIN_USER_ID,
@@ -52,6 +53,7 @@ except ImportError:
         MultiTenantStateStoreSchema,
         StyleLensId,
         VirtualPortfolioLedgerSchema,
+        get_style_policy,
     )
     from storage import (  # type: ignore[no-redef]
         DEFAULT_ADMIN_USER_ID,
@@ -581,7 +583,12 @@ class HistoricalReplayRunner:
         clean_equity = round(float(initial_equity), 2)
         genesis_portfolios: Dict[UUID, VirtualPortfolioLedgerSchema] = {}
         for lid in STYLE_LENS_ORDER:
-            policy = DEFAULT_STYLE_POLICIES[lid]
+            policy = get_style_policy(
+                lid,
+                calibrated=bool(
+                    getattr(self.settings, "enable_calibrated_style_policies", False)
+                ),
+            )
             pid = LENS_PORTFOLIO_IDS[lid]
             genesis_portfolios[pid] = VirtualPortfolioLedgerSchema(
                 portfolio_id=pid,
@@ -1061,6 +1068,7 @@ class HistoricalReplayRunner:
         scorecard_md_path: Optional[str] = None
         if experiment_mode:
             challenger_payload = json.loads(latest_state.model_dump_json())
+            challenger_payload["epoch_id"] = epoch_id
             sc_json, sc_md = build_experiment_scorecard(
                 challenger_payload=challenger_payload,
                 challenger_equity_points=equity_points,
