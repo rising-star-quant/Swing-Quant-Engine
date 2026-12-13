@@ -26,6 +26,11 @@ on:
         required: false
         type: boolean
         default: false
+      enable_macro_regime_gate:
+        description: 'Challenger Feature Flag: Enable Benchmark SMA-50 + Choppiness Index (14d) DEFENSIVE_CASH gate for new entries'
+        required: false
+        type: boolean
+        default: false
       resume_mode:
         description: 'When true, bypasses Genesis reset and resumes after virtual_portfolio.as_of_date'
         required: false
@@ -156,6 +161,7 @@ jobs:
           REPLAY_EPOCH_ID: ${{ github.event.inputs.epoch_id || 'EPOCH_REPLAY_3M' }}
           REPLAY_CONFIRM_OVERWRITE: ${{ github.event.inputs.confirm_overwrite == 'true' && 'true' || 'false' }}
           REPLAY_EXPERIMENT_MODE: ${{ github.event.inputs.experiment_mode == 'true' && 'true' || 'false' }}
+          ENABLE_MACRO_REGIME_GATE: ${{ github.event.inputs.enable_macro_regime_gate == 'true' && 'true' || 'false' }}
           REPLAY_RESUME_MODE: ${{ github.event.inputs.resume_mode == 'true' && 'true' || 'false' }}
           REPLAY_SEND_SUMMARY: ${{ github.event.inputs.send_final_telegram_summary == 'true' && 'true' || 'false' }}
         run: |

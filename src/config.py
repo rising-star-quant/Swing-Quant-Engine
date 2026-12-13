@@ -337,6 +337,28 @@ class SystemSettings(BaseSettings):
         description="Conservative round-trip execution slippage + commission estimate in basis points",
     )
 
+    # --- Macro Regime & Choppiness Gate (Feature-Flagged Challenger) ---
+    enable_macro_regime_gate: bool = Field(
+        default=False,
+        description=(
+            "When True, pauses new buy entries (DEFENSIVE_CASH) for an index if its "
+            "benchmark closes below SMA_N or its 14-day Choppiness Index exceeds threshold. "
+            "Existing open positions always continue normal Triple-Barrier/Chandelier management."
+        ),
+    )
+    macro_regime_sma_period: int = Field(
+        default=50,
+        ge=10,
+        le=250,
+        description="Benchmark Simple Moving Average period for macro trend gate (default: 50)",
+    )
+    macro_regime_choppiness_max: float = Field(
+        default=61.8,
+        ge=38.2,
+        le=90.0,
+        description="Maximum 14-day Choppiness Index above which new entries are vetoed as sideways/choppy (default: 61.8)",
+    )
+
     # --- Risk Engine & Portfolio Heat Guardrails ---
     default_initial_equity: float = Field(
         default=100_000.0,
