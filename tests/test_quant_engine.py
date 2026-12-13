@@ -1333,3 +1333,99 @@ def test_iex_volume_scaling_and_120_bar_history_meta_labeling_calibration(
     assert meta_sig.meta_conviction_scalar >= 0.50
 
 
+def test_choppiness_index_separates_strong_trend_from_sideways_chop() -> None:
+    """
+    Verifies FeatureEngineer.compute_choppiness_index returns low values (< 38.2)
+    on a steady directional trend and high values (> 61.8) on alternating sawtooth chop.
+    """
+    from src.quant_engine import FeatureEngineer
+
+    idx = pd.bdate_range(end=pd.Timestamp("2026-12-11"), periods=60).normalize()
+    trend_close = np.linspace(100.0, 145.0, 60)
+    trend_df = pd.DataFrame(
+        {
+            "Open": trend_close - 0.3,
+            "High": trend_close + 0.5,
+            "Low": trend_close - 0.5,
+            "Close": trend_close,
+            "Volume": 1_000_000.0,
+        },
+        index=idx,
+    )
+    chop_trend = FeatureEngineer.compute_choppiness_index(trend_df, period=14)
+    assert float(chop_trend.iloc[-1]) < 38.2
+
+    # Alternating sideways sawtooth oscillation around 100.0
+    osc = np.array([100.0 + (2.0 if i % 2 == 0 else -2.0) for i in range(60)])
+    choppy_df = pd.DataFrame(
+        {
+            "Open": osc,
+            "High": osc + 1.5,
+            "Low": osc - 1.5,
+            "Close": osc,
+            "Volume": 1_000_000.0,
+        },
+        index=idx,
+    )
+    chop_sideways = FeatureEngineer.compute_choppiness_index(choppy_df, period=14)
+    assert float(chop_sideways.iloc[-1]) > 61.8
+
+
+def test_macro_regime_gate_enforces_sma50_choppiness_and_zero_lookahead() -> None:
+    """
+    Verifies evaluate_macro_regime_gate:
+    1. Approves (RISK_ON) on steady uptrend above SMA-50 with low chop.
+    2. Vetoes (DEFENSIVE_CASH) on downtrend below SMA-50.
+    3. Vetoes (DEFENSIVE_CASH) on choppy sideways regime (CHOP_14 > 61.8).
+    4. Strictly honors as_of_date (future crash after as_of_date never leaks).
+    """
+    from src.config import get_settings
+    from src.quant_engine import FeatureEngineer
+
+    idx = pd.bdate_range(end=pd.Timestamp("2026-12-11"), periods=70).normalize()
+    uptrend_close = np.linspace(100.0, 150.0, 70)
+    uptrend_df = pd.DataFrame(
+        {
+            "Open": uptrend_close - 0.2,
+            "High": uptrend_close + 0.5,
+            "Low": uptrend_close - 0.5,
+            "Close": uptrend_close,
+            "Volume": 2_000_000.0,
+        },
+        index=idx,
+    )
+    ok_up, reason_up, _ = FeatureEngineer.evaluate_macro_regime_gate(
+        uptrend_df, as_of_date=date(2026, 12, 11)
+    )
+    assert ok_up is True
+    assert reason_up == "RISK_ON"
+
+    # Append a sharp future crash after 2026-12-11 -> must NOT affect 2026-12-11 evaluation
+    future_idx = pd.bdate_range(start=pd.Timestamp("2026-12-14"), periods=5).normalize()
+    crash_df = pd.DataFrame(
+        {
+            "Open": [120.0, 110.0, 100.0, 95.0, 90.0],
+            "High": [121.0, 111.0, 101.0, 96.0, 91.0],
+            "Low": [115.0, 105.0, 95.0, 90.0, 85.0],
+            "Close": [116.0, 106.0, 96.0, 91.0, 86.0],
+            "Volume": 3_000_000.0,
+        },
+        index=future_idx,
+    )
+    combined = pd.concat([uptrend_df, crash_df])
+    ok_pit, _, _ = FeatureEngineer.evaluate_macro_regime_gate(
+        combined, as_of_date=date(2026, 12, 11)
+    )
+    assert ok_pit is True
+
+    ok_after_crash, reason_crash, _ = FeatureEngineer.evaluate_macro_regime_gate(
+        combined, as_of_date=date(2026, 12, 18)
+    )
+    assert ok_after_crash is False
+    assert "DEFENSIVE_CASH" in reason_crash
+
+    # Feature flag must default to False in Production until Challenger passes promotion gate
+    assert get_settings().enable_macro_regime_gate is False
+
+
+

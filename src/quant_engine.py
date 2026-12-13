@@ -116,6 +116,108 @@ class FeatureEngineer:
         rsi = rsi.where((avg_gain > 0.0) | (avg_loss > 0.0), 50.0)
         return rsi.clip(lower=0.0, upper=100.0)
 
+    @staticmethod
+    def compute_choppiness_index(df: pd.DataFrame, period: int = 14) -> pd.Series:
+        """
+        Computes the 14-day Choppiness Index (`CHOP_14`) in [0.0, 100.0]:
+            CHOP = 100 * log10(sum(TR, period) / (max(High, period) - min(Low, period))) / log10(period)
+        Values > 61.8 indicate a choppy/sideways regime; values < 38.2 indicate a strong trend.
+        """
+        if df is None or df.empty or period < 2:
+            return pd.Series(dtype=float)
+
+        high_col = "High" if "High" in df.columns else "high"
+        low_col = "Low" if "Low" in df.columns else "low"
+        close_col = "Close" if "Close" in df.columns else "close"
+
+        high = df[high_col].astype(float)
+        low = df[low_col].astype(float)
+        close = df[close_col].astype(float)
+        prev_close = close.shift(1)
+
+        tr = pd.concat(
+            [high - low, (high - prev_close).abs(), (low - prev_close).abs()],
+            axis=1,
+        ).max(axis=1)
+
+        sum_tr = tr.rolling(window=period, min_periods=period).sum()
+        max_high = high.rolling(window=period, min_periods=period).max()
+        min_low = low.rolling(window=period, min_periods=period).min()
+        hl_range = (max_high - min_low).replace(0.0, np.nan)
+
+        ratio = (sum_tr / hl_range).where((sum_tr > 0.0) & (hl_range > 0.0), np.nan)
+        chop = 100.0 * np.log10(ratio) / np.log10(float(period))
+        return chop.clip(lower=0.0, upper=100.0)
+
+    @classmethod
+    def evaluate_macro_regime_gate(
+        cls,
+        benchmark_df: Optional[pd.DataFrame],
+        as_of_date: date,
+        *,
+        sma_period: int = 50,
+        chop_period: int = 14,
+        max_choppiness: float = 61.8,
+    ) -> Tuple[bool, str, Dict[str, float]]:
+        """
+        Point-in-Time Macro Regime Gate for an index benchmark (`IWM` / `MDY`).
+        Strictly slices `benchmark_df` to `index <= as_of_date` (zero look-ahead).
+
+        Returns `(is_risk_on, reason, metrics_dict)`:
+        - `False` (`DEFENSIVE_CASH`) when `Close < SMA_{sma_period}` OR `CHOP_{chop_period} > max_choppiness`.
+        - `True` (`RISK_ON`) otherwise (or fail-open when insufficient historical bars exist).
+        """
+        if benchmark_df is None or benchmark_df.empty:
+            return True, "INSUFFICIENT_BENCHMARK_HISTORY", {}
+
+        df = benchmark_df.sort_index()
+        if isinstance(df.index, pd.DatetimeIndex):
+            as_of_ts = pd.Timestamp(as_of_date)
+            if df.index.tz is not None and as_of_ts.tzinfo is None:
+                as_of_ts = as_of_ts.tz_localize(df.index.tz)
+            df = df.loc[df.index <= as_of_ts]
+
+        min_bars = max(sma_period, chop_period)
+        if len(df) < min_bars:
+            return True, "INSUFFICIENT_BENCHMARK_HISTORY", {"bars": float(len(df))}
+
+        close_col = "Close" if "Close" in df.columns else "close"
+        close_series = df[close_col].astype(float)
+        latest_close = float(close_series.iloc[-1])
+        sma_val = float(close_series.rolling(window=sma_period, min_periods=sma_period).mean().iloc[-1])
+        chop_series = cls.compute_choppiness_index(df, period=chop_period)
+        latest_chop = float(chop_series.iloc[-1]) if not pd.isna(chop_series.iloc[-1]) else 50.0
+
+        metrics = {
+            "benchmark_close": round(latest_close, 4),
+            "benchmark_sma": round(sma_val, 4),
+            "benchmark_chop_14": round(latest_chop, 2),
+        }
+
+        below_sma = latest_close < sma_val
+        too_choppy = latest_chop > max_choppiness
+
+        if below_sma and too_choppy:
+            return (
+                False,
+                f"DEFENSIVE_CASH: Benchmark Close ({latest_close:.2f}) < SMA_{sma_period} ({sma_val:.2f}) "
+                f"and CHOP_{chop_period} ({latest_chop:.1f}) > {max_choppiness:.1f}",
+                metrics,
+            )
+        if below_sma:
+            return (
+                False,
+                f"DEFENSIVE_CASH: Benchmark Close ({latest_close:.2f}) < SMA_{sma_period} ({sma_val:.2f})",
+                metrics,
+            )
+        if too_choppy:
+            return (
+                False,
+                f"DEFENSIVE_CASH: Benchmark CHOP_{chop_period} ({latest_chop:.1f}) > {max_choppiness:.1f} (sideways chop)",
+                metrics,
+            )
+        return True, "RISK_ON", metrics
+
     @classmethod
     def compute_indicators(
         cls,

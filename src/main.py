@@ -1368,6 +1368,21 @@ class QuantPipelineOrchestrator:
                     )
                 continue
 
+            if self.settings.enable_macro_regime_gate:
+                regime_ok, regime_reason, _ = FeatureEngineer.evaluate_macro_regime_gate(
+                    benchmark_df=bench_df,
+                    as_of_date=target_date,
+                    sma_period=self.settings.macro_regime_sma_period,
+                    max_choppiness=self.settings.macro_regime_choppiness_max,
+                )
+                if not regime_ok:
+                    self.logger.info(
+                        f"[Stage 4: QUANT_EVALUATION] MACRO_REGIME_VETO ({idx_id}/{bench_symbol} "
+                        f"on {target_date}): {regime_reason}. Skipping new entries; open positions still reconcile."
+                    )
+                    primary_signals_by_index[idx_id] = []
+                    continue
+
             ohlcv_index_map: Dict[str, pd.DataFrame] = {}
             spread_query_tickers: List[str] = []
             for raw_ticker in constituent_tickers:
