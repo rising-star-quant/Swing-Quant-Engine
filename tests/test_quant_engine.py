@@ -1428,4 +1428,105 @@ def test_macro_regime_gate_enforces_sma50_choppiness_and_zero_lookahead() -> Non
     assert get_settings().enable_macro_regime_gate is False
 
 
+def test_anti_chasing_guard_rejects_overextended_breakout_when_enabled(
+    sample_index_config: IndexConfigSchema,
+) -> None:
+    """
+    Verifies Gate 7 (Anti-Chasing / Overextension Guard):
+    1. Defaults to False in Production (overextended parabolic breakout still passes).
+    2. When enable_anti_chasing_guard=True, rejects overextended entries (RSI_14 > 75
+       or (Close - SMA_20)/ATR_14 > 2.5) with ANTI_CHASING_VETO in the audit store.
+    """
+    from src.config import get_settings
+
+    as_of = date(2026, 11, 10)
+    benchmark_df = _build_ohlcv_dataframe(
+        num_days=250,
+        end_date=as_of,
+        base_price=100.0,
+        daily_drift=0.0005,
+        base_volume=5_000_000.0,
+    )
+    # Parabolic blow-off series: steady uptrend + massive final 5-day vertical spike -> RSI > 80 & >3 ATR above SMA_20
+    parabolic_df = _build_ohlcv_dataframe(
+        num_days=250,
+        end_date=as_of,
+        base_price=50.0,
+        daily_drift=0.0025,
+        base_volume=1_800_000.0,
+        trigger_breakout_on_last_bar=True,
+    ).copy()
+    for i in range(-5, 0):
+        mult = 1.0 + (6 + i) * 0.04
+        parabolic_df.iloc[i, parabolic_df.columns.get_loc("Open")] *= mult * 0.99
+        parabolic_df.iloc[i, parabolic_df.columns.get_loc("High")] *= mult * 1.01
+        parabolic_df.iloc[i, parabolic_df.columns.get_loc("Low")] *= mult * 0.985
+        parabolic_df.iloc[i, parabolic_df.columns.get_loc("Close")] *= mult
+        parabolic_df.iloc[i, parabolic_df.columns.get_loc("Volume")] *= 3.0
+
+    # Default Production settings: guard is OFF -> candidate passes
+    default_settings = get_settings()
+    assert default_settings.enable_anti_chasing_guard is False
+    engine_off = PrimaryScreeningEngine(settings=default_settings)
+    signals_off = engine_off.screen_index_universe(
+        ohlcv_map={"SPIKE": parabolic_df},
+        benchmark_df=benchmark_df,
+        index_cfg=sample_index_config,
+        as_of_date=as_of,
+    )
+    assert [s.ticker for s in signals_off] == ["SPIKE"]
+
+    # Challenger settings: guard is ON -> candidate vetoed as overextended
+    challenger_settings = default_settings.model_copy(
+        update={"enable_anti_chasing_guard": True}
+    )
+    engine_on = PrimaryScreeningEngine(settings=challenger_settings)
+    audit_store: Dict[str, object] = {}
+    signals_on = engine_on.screen_index_universe(
+        ohlcv_map={"SPIKE": parabolic_df},
+        benchmark_df=benchmark_df,
+        index_cfg=sample_index_config,
+        as_of_date=as_of,
+        audit_records=audit_store,  # type: ignore[arg-type]
+    )
+    assert signals_on == []
+    assert "SPIKE" in audit_store
+    assert "ANTI_CHASING_VETO" in str(getattr(audit_store["SPIKE"], "rejection_reason", ""))
+
+
+def test_calibrated_style_policies_toggle_and_defaults() -> None:
+    """
+    Verifies Phase 3 Calibrated Style Policies:
+    1. enable_calibrated_style_policies defaults to False in Production.
+    2. DEFAULT_STYLE_POLICIES remains untouched; calibrated=True raises Balanced & Trend Rider
+       entry floors (82.0 / 0.20R), caps Balanced at 6 positions & 3.0x Chandelier, and leaves Sniper unchanged.
+    """
+    from src.config import get_settings
+    from src.schemas import DEFAULT_STYLE_POLICIES, get_style_policy
+
+    default_settings = get_settings()
+    assert default_settings.enable_calibrated_style_policies is False
+
+    # Production defaults untouched
+    assert get_style_policy("balanced", calibrated=False).min_primary_score == 75.0
+    assert get_style_policy("balanced", calibrated=False).min_ev_r_multiple == 0.0
+    assert get_style_policy("balanced", calibrated=False).max_open_positions == 10
+    assert get_style_policy("trend_rider", calibrated=False).min_ev_r_multiple == 0.0
+
+    # Calibrated Challenger policies
+    cal_sniper = get_style_policy("sniper", calibrated=True)
+    cal_balanced = get_style_policy("balanced", calibrated=True)
+    cal_trend = get_style_policy("trend_rider", calibrated=True)
+
+    assert cal_sniper == DEFAULT_STYLE_POLICIES["sniper"]
+    assert cal_balanced.min_primary_score == 82.0
+    assert cal_balanced.min_ev_r_multiple == 0.20
+    assert cal_balanced.max_open_positions == 6
+    assert cal_balanced.chandelier_atr_mult == 3.0
+    assert cal_trend.min_primary_score == 82.0
+    assert cal_trend.min_ev_r_multiple == 0.20
+    assert cal_trend.k_profit_atr is None
+
+
+
 
