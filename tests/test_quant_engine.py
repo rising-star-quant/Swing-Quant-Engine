@@ -1523,8 +1523,7 @@ def test_calibrated_style_policies_toggle_and_defaults() -> None:
     assert cal_balanced.min_ev_r_multiple == 0.20
     assert cal_balanced.max_open_positions == 6
     assert cal_balanced.chandelier_atr_mult == 3.0
-    assert cal_trend.min_primary_score == 82.0
-    assert cal_trend.min_ev_r_multiple == 0.20
+    assert cal_trend == DEFAULT_STYLE_POLICIES["trend_rider"]
     assert cal_trend.k_profit_atr is None
 
 

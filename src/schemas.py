@@ -213,19 +213,7 @@ CALIBRATED_STYLE_POLICIES: Dict[StyleLensId, StylePolicyConfig] = {
         max_holding_bars=14,
         chandelier_atr_mult=3.0,
     ),
-    "trend_rider": StylePolicyConfig(
-        lens_id="trend_rider",
-        display_name="🌊 Trend Rider",
-        min_primary_score=82.0,
-        min_ev_r_multiple=0.20,
-        max_portfolio_heat_pct=6.0,
-        max_open_positions=8,
-        max_position_notional_pct=0.15,
-        k_stop_atr=2.5,
-        k_profit_atr=None,
-        max_holding_bars=60,
-        chandelier_atr_mult=3.5,
-    ),
+    "trend_rider": DEFAULT_STYLE_POLICIES["trend_rider"],
 }
 
 
