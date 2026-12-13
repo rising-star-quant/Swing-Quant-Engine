@@ -528,3 +528,88 @@ def test_telegram_notifier_send_html_message_chunks_and_dispatches(
     assert "SIRIX Replay Summary" in sent[0][1]
 
 
+def test_experiment_mode_is_non_destructive_and_generates_scorecard(tmp_path: Path) -> None:
+    """
+    AC-4: Verifies experiment_mode=True runs without confirm_overwrite, performs
+    ZERO GCS/Telegram/Cloud Run/Production mutations, and emits Champion vs.
+    Challenger scorecard.json + scorecard.md in the isolated experiment directory.
+    """
+    settings = _build_test_settings(tmp_path)
+    champion_payload = _seed_production_portfolio("EPOCH_REPLAY_3M", equity=96000.0)
+    champion_equity = {
+        "points": [
+            {"date": "2026-12-06", "sniper_nav": 100000.0, "balanced_nav": 100000.0, "trend_rider_nav": 100000.0, "benchmark_iwm_norm": 100.0},
+            {"date": "2026-12-09", "sniper_nav": 96000.0, "balanced_nav": 96000.0, "trend_rider_nav": 96000.0, "benchmark_iwm_norm": 98.0},
+        ]
+    }
+    gcs = _InMemoryGCSReader(
+        {
+            "state/virtual_portfolio.json": champion_payload,
+            "state/equity_history.json": champion_equity,
+        }
+    )
+
+    exp_dir = tmp_path / "exp_challenger_01"
+    exp_settings = settings.model_copy(
+        update={
+            "virtual_portfolio_path": exp_dir / "virtual_portfolio.json",
+            "state_file_path": exp_dir / "virtual_portfolio.json",
+        }
+    )
+    exp_state_repo = JsonPortfolioStateRepository(settings=exp_settings)
+    market_repo = _FakeMarketRepo(
+        {
+            "IWM": {date(2026, 12, 7): 200.0, date(2026, 12, 8): 201.0, date(2026, 12, 9): 202.0},
+            "MDY": {date(2026, 12, 7): 500.0, date(2026, 12, 8): 502.0, date(2026, 12, 9): 505.0},
+        }
+    )
+    orch = _FakeOrchestrator(state_repo=exp_state_repo, market_repo=market_repo)
+    notifier = _FakeNotifier()
+
+    runner = HistoricalReplayRunner(
+        settings=settings,
+        orchestrator=orch,  # type: ignore[arg-type]
+        gcs_reader=gcs,  # type: ignore[arg-type]
+        notifier=notifier,  # type: ignore[arg-type]
+        sleep_fn=lambda _: None,
+    )
+
+    result = runner.run_replay(
+        start_date=date(2026, 12, 7),
+        end_date=date(2026, 12, 9),
+        epoch_id="EXP_REGIME_TEST",
+        confirm_overwrite=False,
+        experiment_mode=True,
+        experiment_output_dir=exp_dir,
+        send_final_telegram_summary=True,
+        inter_day_sleep_sec=0.0,
+        prewarm_cache=True,
+    )
+
+    # Zero mutations to GCS, Telegram, Cloud Run, or Production Champion
+    assert result["mode"] == "EXPERIMENT_SANDBOX"
+    assert result["experiment_mode"] is True
+    assert result["backup_key"] is None
+    assert result["telegram_summary_sent"] is False
+    assert gcs.write_order == []
+    assert gcs.objects["state/virtual_portfolio.json"]["epoch_id"] == "EPOCH_REPLAY_3M"
+    assert notifier.messages == []
+    assert orch.cache_invalidated is False
+
+    # Scorecard files generated cleanly inside isolated experiment directory
+    sc_json_path = Path(result["scorecard_json_path"])
+    sc_md_path = Path(result["scorecard_md_path"])
+    assert sc_json_path.is_file()
+    assert sc_md_path.is_file()
+
+    sc_data = json.loads(sc_json_path.read_text(encoding="utf-8"))
+    assert sc_data["challenger"]["epoch_id"] == "EXP_REGIME_TEST"
+    assert sc_data["champion"]["epoch_id"] == "EPOCH_REPLAY_3M"
+    # Challenger Sniper ended at $101,500 (+1.5%) vs Champion $96,000 (-4.0%) -> +5.5% delta
+    assert sc_data["deltas"]["sniper"]["return_pct"] == 5.5
+    sc_md_text = sc_md_path.read_text(encoding="utf-8")
+    assert "SIRIX Experiment Scorecard" in sc_md_text
+    assert "Delta vs. Champion" in sc_md_text
+
+
+

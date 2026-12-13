@@ -17,8 +17,13 @@ on:
         type: string
         default: 'EPOCH_REPLAY_3M'
       confirm_overwrite:
-        description: 'CRITICAL SAFETY INTERLOCK: Must be checked (true) to authorize pre-replay backup and active state overwrite'
+        description: 'CRITICAL SAFETY INTERLOCK: Must be checked (true) for production cutover (not required when experiment_mode=true)'
         required: true
+        type: boolean
+        default: false
+      experiment_mode:
+        description: 'Non-destructive Champion vs. Challenger A/B sandbox (zero GCS/Git production mutations; publishes Scorecard artifact)'
+        required: false
         type: boolean
         default: false
       resume_mode:
@@ -27,7 +32,7 @@ on:
         type: boolean
         default: false
       send_final_telegram_summary:
-        description: 'Transmit one consolidated Telegram summary upon completion (intermediate days remain silent)'
+        description: 'Transmit one consolidated Telegram summary upon completion (intermediate days remain silent; suppressed in experiment_mode)'
         required: false
         type: boolean
         default: true
@@ -36,9 +41,9 @@ permissions:
   contents: write
   id-token: write
 
-# Shared lock with daily_quant_pipeline.yml so a historical replay and scheduled EOD never collide
+# Production cutovers share the sirix-eod-prod lock; non-destructive experiments run isolated
 concurrency:
-  group: sirix-eod-prod
+  group: ${{ github.event.inputs.experiment_mode == 'true' && format('sirix-replay-exp-{0}', github.run_id) || 'sirix-eod-prod' }}
   cancel-in-progress: false
 
 env:
@@ -47,7 +52,7 @@ env:
 
 jobs:
   historical-replay:
-    name: Chronological Historical EOD Replay (${{ github.event.inputs.start_date }} -> ${{ github.event.inputs.end_date }})
+    name: Chronological Historical EOD Replay (${{ github.event.inputs.experiment_mode == 'true' && 'EXPERIMENT' || 'CUTOVER' }} ${{ github.event.inputs.start_date }} -> ${{ github.event.inputs.end_date }})
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -55,9 +60,9 @@ jobs:
 
     steps:
       - name: Stage 0 — Safety Interlock Verification
-        if: ${{ github.event.inputs.confirm_overwrite != 'true' }}
+        if: ${{ github.event.inputs.experiment_mode != 'true' && github.event.inputs.confirm_overwrite != 'true' }}
         run: |
-          echo "::error::REPLAY_ABORTED: confirm_overwrite must be set to true before mutating active production state."
+          echo "::error::REPLAY_ABORTED: confirm_overwrite must be set to true before mutating active production state (or enable experiment_mode=true for a non-destructive sandbox run)."
           exit 1
 
       - name: Stage 1 — Checkout Repository
@@ -134,22 +139,23 @@ jobs:
       - name: Stage 4 — Execute Chronological Historical EOD Replay
         env:
           PYTHONPATH: .
-          ENVIRONMENT: production
+          ENVIRONMENT: ${{ github.event.inputs.experiment_mode == 'true' && 'sandbox' || 'production' }}
           DRY_RUN: 'false'
           ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
           ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
           ALPACA_DATA_FEED: ${{ steps.cache_scope.outputs.feed_tag || vars.ALPACA_DATA_FEED || 'iex' }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ github.event.inputs.experiment_mode == 'true' && '' || secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ github.event.inputs.experiment_mode == 'true' && '' || secrets.TELEGRAM_CHAT_ID }}
           JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY }}
-          SIRIX_GCS_BUCKET: ${{ vars.SIRIX_GCS_BUCKET || vars.GCS_BUCKET_NAME || secrets.SIRIX_GCS_BUCKET || secrets.GCS_BUCKET_NAME || 'sirix-quant-state-prod' }}
-          GCS_BUCKET_NAME: ${{ vars.SIRIX_GCS_BUCKET || vars.GCS_BUCKET_NAME || secrets.SIRIX_GCS_BUCKET || secrets.GCS_BUCKET_NAME || 'sirix-quant-state-prod' }}
+          SIRIX_GCS_BUCKET: ${{ github.event.inputs.experiment_mode == 'true' && '' || (vars.SIRIX_GCS_BUCKET || vars.GCS_BUCKET_NAME || secrets.SIRIX_GCS_BUCKET || secrets.GCS_BUCKET_NAME || 'sirix-quant-state-prod') }}
+          GCS_BUCKET_NAME: ${{ github.event.inputs.experiment_mode == 'true' && '' || (vars.SIRIX_GCS_BUCKET || vars.GCS_BUCKET_NAME || secrets.SIRIX_GCS_BUCKET || secrets.GCS_BUCKET_NAME || 'sirix-quant-state-prod') }}
           INTERNAL_SCHEDULER_TOKEN: ${{ secrets.INTERNAL_SCHEDULER_TOKEN }}
           SIRIX_CLOUD_RUN_URL: ${{ vars.SIRIX_CLOUD_RUN_URL || secrets.SIRIX_CLOUD_RUN_URL }}
           REPLAY_START_DATE: ${{ github.event.inputs.start_date }}
           REPLAY_END_DATE: ${{ github.event.inputs.end_date }}
           REPLAY_EPOCH_ID: ${{ github.event.inputs.epoch_id || 'EPOCH_REPLAY_3M' }}
           REPLAY_CONFIRM_OVERWRITE: ${{ github.event.inputs.confirm_overwrite == 'true' && 'true' || 'false' }}
+          REPLAY_EXPERIMENT_MODE: ${{ github.event.inputs.experiment_mode == 'true' && 'true' || 'false' }}
           REPLAY_RESUME_MODE: ${{ github.event.inputs.resume_mode == 'true' && 'true' || 'false' }}
           REPLAY_SEND_SUMMARY: ${{ github.event.inputs.send_final_telegram_summary == 'true' && 'true' || 'false' }}
         run: |
@@ -158,7 +164,9 @@ jobs:
             "--end-date" "${REPLAY_END_DATE}"
             "--epoch-id" "${REPLAY_EPOCH_ID}"
           )
-          if [ "${REPLAY_CONFIRM_OVERWRITE}" = "true" ]; then
+          if [ "${REPLAY_EXPERIMENT_MODE}" = "true" ]; then
+            ARGS+=("--experiment-mode" "--experiment-output-dir" "data/experiments/${REPLAY_EPOCH_ID}")
+          elif [ "${REPLAY_CONFIRM_OVERWRITE}" = "true" ]; then
             ARGS+=("--confirm-overwrite")
           fi
           if [ "${REPLAY_RESUME_MODE}" = "true" ]; then
@@ -169,14 +177,28 @@ jobs:
           fi
           python -m src.replay_runner "${ARGS[@]}"
 
-          # Trigger Cloud Run in-memory TTL cache invalidation if configured
-          if [ -n "${SIRIX_CLOUD_RUN_URL:-}" ] && [ -n "${INTERNAL_SCHEDULER_TOKEN:-}" ]; then
+          # Publish Champion vs. Challenger Scorecard to GitHub Actions Step Summary
+          if [ "${REPLAY_EXPERIMENT_MODE}" = "true" ] && [ -f "data/experiments/${REPLAY_EPOCH_ID}/scorecard.md" ]; then
+            cat "data/experiments/${REPLAY_EPOCH_ID}/scorecard.md" >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+          # Trigger Cloud Run in-memory TTL cache invalidation ONLY for Production Cutover runs
+          if [ "${REPLAY_EXPERIMENT_MODE}" != "true" ] && [ -n "${SIRIX_CLOUD_RUN_URL:-}" ] && [ -n "${INTERNAL_SCHEDULER_TOKEN:-}" ]; then
             curl -fsS -X POST "${SIRIX_CLOUD_RUN_URL%/}/api/internal/trigger-eod" \
               -H "X-Sirix-Scheduler-Token: ${INTERNAL_SCHEDULER_TOKEN}" || true
           fi
 
+      - name: Stage 4B — Upload Experiment Scorecard & Ledger Artifact
+        if: ${{ success() && github.event.inputs.experiment_mode == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: replay-experiment-${{ github.event.inputs.epoch_id || 'EPOCH_REPLAY_3M' }}-${{ github.run_id }}
+          path: data/experiments/${{ github.event.inputs.epoch_id || 'EPOCH_REPLAY_3M' }}
+          retention-days: 90
+          if-no-files-found: error
+
       - name: Stage 5 — Atomic Git State Persistence Commit (Authoritative Cutover)
-        if: ${{ success() }}
+        if: ${{ success() && github.event.inputs.experiment_mode != 'true' }}
         env:
           REPLAY_START_DATE: ${{ github.event.inputs.start_date }}
           REPLAY_END_DATE: ${{ github.event.inputs.end_date }}
@@ -246,7 +268,7 @@ jobs:
           done
 
       - name: Stage 6 — Critical Failure Alert Dispatch
-        if: ${{ failure() && github.event.inputs.confirm_overwrite == 'true' }}
+        if: ${{ failure() && github.event.inputs.experiment_mode != 'true' && github.event.inputs.confirm_overwrite == 'true' }}
         env:
           PYTHONPATH: .
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
