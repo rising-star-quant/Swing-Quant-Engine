@@ -484,7 +484,7 @@ def test_multi_lens_switching_and_uncapped_trend_rider(
     assert bal["active_lens"]["lens_id"] == "balanced"
     assert bal["active_lens"]["max_holding_days"] == 14
     assert bal["active_lens"]["profit_atr_mult"] == 4.5
-    assert bal["max_positions_cap"] == 10
+    assert bal["max_positions_cap"] == 6
     assert bal["summary"]["max_portfolio_heat_pct"] == 6.0
     assert len(bal["holdings"]) == 1
     assert bal["holdings"][0]["max_days"] == 14
