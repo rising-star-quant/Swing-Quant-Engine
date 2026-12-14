@@ -1,0 +1,125 @@
+name: SIRIX — Provision Google Cloud Scheduler (Exact EOD Trigger)
+
+on:
+  workflow_dispatch:
+    inputs:
+      schedule:
+        description: 'Cron expression in target time_zone (default: 20 16 * * 1-5 = 16:20 NY / 23:20 IL)'
+        required: false
+        type: string
+        default: '20 16 * * 1-5'
+      time_zone:
+        description: 'IANA time zone for DST-safe scheduling (default: America/New_York)'
+        required: false
+        type: string
+        default: 'America/New_York'
+      job_name:
+        description: 'Cloud Scheduler job name in GCP'
+        required: false
+        type: string
+        default: 'sirix-daily-eod-trigger'
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  provision-scheduler:
+    name: Provision GCP Cloud Scheduler Job
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+      GCP_PROJECT_ID_VAR: ${{ vars.GCP_PROJECT_ID }}
+      GCP_PROJECT_ID_SECRET: ${{ secrets.GCP_PROJECT_ID }}
+      GCP_REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+      GH_DISPATCH_PAT: ${{ secrets.GH_DISPATCH_PAT }}
+      SCHED_CRON: ${{ github.event.inputs.schedule || '20 16 * * 1-5' }}
+      SCHED_TZ: ${{ github.event.inputs.time_zone || 'America/New_York' }}
+      SCHED_JOB_NAME: ${{ github.event.inputs.job_name || 'sirix-daily-eod-trigger' }}
+
+    steps:
+      - name: Validate Required Secrets
+        run: |
+          if [ -z "${GH_DISPATCH_PAT}" ]; then
+            echo "::error::Missing secrets.GH_DISPATCH_PAT. Create a Fine-Grained GitHub PAT with Actions (Read & Write) on this repository and save it under Repository Secrets as GH_DISPATCH_PAT."
+            exit 1
+          fi
+          WIF_PROVIDER="${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}"
+          WIF_SA="${{ vars.GCP_SERVICE_ACCOUNT }}"
+          if { [ -z "${WIF_PROVIDER}" ] || [ -z "${WIF_SA}" ]; } && [ -z "${GCP_SA_KEY}" ]; then
+            echo "::error::Missing Google Cloud credentials."
+            exit 1
+          fi
+
+      - name: Authenticate to Google Cloud via Workload Identity Federation (OIDC)
+        if: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Authenticate to Google Cloud via Service Account Key (Fallback)
+        if: ${{ (vars.GCP_WORKLOAD_IDENTITY_PROVIDER == '' || vars.GCP_SERVICE_ACCOUNT == '') && env.GCP_SA_KEY != '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Set Up Google Cloud SDK (gcloud)
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Create or Update Cloud Scheduler HTTP Job
+        run: |
+          set -euo pipefail
+          PROJECT_ID="${GCP_PROJECT_ID_VAR:-${GCP_PROJECT_ID_SECRET:-}}"
+          if [ -z "${PROJECT_ID}" ]; then
+            PROJECT_ID="$(gcloud config get-value project 2>/dev/null || true)"
+          fi
+          if [ -z "${PROJECT_ID}" ] || [ "${PROJECT_ID}" = "(unset)" ]; then
+            echo "::error::Unable to resolve GCP_PROJECT_ID."
+            exit 1
+          fi
+
+          gcloud config set project "${PROJECT_ID}" --quiet
+          gcloud services enable cloudscheduler.googleapis.com --project="${PROJECT_ID}" --quiet || true
+
+          TARGET_URI="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/daily_quant_pipeline.yml/dispatches"
+          BODY='{"ref":"main","inputs":{"target_stage":"all","dry_run":"false","force_run":"false"}}'
+          HEADERS="Accept=application/vnd.github+json,Authorization=Bearer ${GH_DISPATCH_PAT},Content-Type=application/json,X-GitHub-Api-Version=2022-11-28"
+
+          if gcloud scheduler jobs describe "${SCHED_JOB_NAME}" \
+            --location="${GCP_REGION}" \
+            --project="${PROJECT_ID}" >/dev/null 2>&1; then
+            echo "Updating existing Cloud Scheduler job '${SCHED_JOB_NAME}' in ${GCP_REGION}..."
+            gcloud scheduler jobs update http "${SCHED_JOB_NAME}" \
+              --location="${GCP_REGION}" \
+              --project="${PROJECT_ID}" \
+              --schedule="${SCHED_CRON}" \
+              --time-zone="${SCHED_TZ}" \
+              --uri="${TARGET_URI}" \
+              --http-method=POST \
+              --update-headers="${HEADERS}" \
+              --message-body="${BODY}" \
+              --attempt-deadline="30s" \
+              --quiet
+          else
+            echo "Creating new Cloud Scheduler job '${SCHED_JOB_NAME}' in ${GCP_REGION}..."
+            gcloud scheduler jobs create http "${SCHED_JOB_NAME}" \
+              --location="${GCP_REGION}" \
+              --project="${PROJECT_ID}" \
+              --schedule="${SCHED_CRON}" \
+              --time-zone="${SCHED_TZ}" \
+              --uri="${TARGET_URI}" \
+              --http-method=POST \
+              --headers="${HEADERS}" \
+              --message-body="${BODY}" \
+              --attempt-deadline="30s" \
+              --description="SIRIX Exact-SLA Daily EOD Pipeline Trigger (16:20 America/New_York, Mon-Fri)" \
+              --quiet
+          fi
+
+          echo "=== Verified Cloud Scheduler Job State ==="
+          gcloud scheduler jobs describe "${SCHED_JOB_NAME}" \
+            --location="${GCP_REGION}" \
+            --project="${PROJECT_ID}" \
+            --format="yaml(name,schedule,timeZone,state,httpTarget.uri,httpTarget.httpMethod)"
