@@ -1,17 +1,18 @@
 {
-  "last_successful_eod_timestamp": "2026-12-14T03:47:37.078532Z",
-  "last_updated_utc": "2026-12-14T03:47:37.078532Z",
+  "last_successful_eod_timestamp": "2026-12-14T21:22:35.467313Z",
+  "last_updated_utc": "2026-12-14T21:22:35.467313Z",
   "eod_status": "HEALTHY",
-  "epoch_id": "EPOCH_PROD_V2_1Y",
-  "run_type": "EOD",
-  "trading_date": "2026-12-11",
-  "last_trading_date_processed": "2026-12-11",
+  "trading_date": "2026-12-14",
+  "last_trading_date_processed": "2026-12-14",
   "active_data_provider": "alpaca",
-  "open_positions_count": 16,
-  "total_equity": 126001.13,
+  "alpaca_data_feed": "iex",
+  "current_portfolio_heat_pct": 1.01,
+  "portfolio_heat_pct": 1.01,
+  "open_positions_count": 14,
+  "total_equity": 106537.73,
   "evaluated_count": 0,
   "passed_tests_count": 0,
   "final_stage_count": 0,
   "opened_count": 0,
-  "closed_count": 0
+  "closed_count": 2
 }
