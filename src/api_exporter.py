@@ -611,6 +611,23 @@ class SirixCloudExporter:
                 else 0.0
             )
 
+            next_ed_str: Optional[str] = None
+            blackout_active = False
+            try:
+                from src.earnings_calendar import EarningsCalendarService
+
+                ec_svc = EarningsCalendarService(allow_network=False)
+                is_blk, next_ed, _ = ec_svc.check_earnings_blackout(
+                    ticker,
+                    target_date,
+                    blackout_trading_days=5,
+                )
+                if next_ed is not None:
+                    next_ed_str = next_ed.isoformat()
+                    blackout_active = bool(is_blk)
+            except Exception:
+                pass
+
             positions_detail_map[ticker] = {
                 "ticker": ticker,
                 "company_name": self.resolve_company_name(ticker),
@@ -641,8 +658,8 @@ class SirixCloudExporter:
                     "atr_pct": atr_pct,
                     "conviction_score": conviction,
                     "portfolio_risk_contribution_pct": risk_contrib_pct,
-                    "next_earnings_date": (target_date + timedelta(days=45)).isoformat(),
-                    "earnings_blackout_active": False,
+                    "next_earnings_date": next_ed_str or (target_date + timedelta(days=45)).isoformat(),
+                    "earnings_blackout_active": blackout_active,
                 },
                 "ohlc_7d": self._build_7d_ohlc(ticker, pos, target_date, current_price),
             }

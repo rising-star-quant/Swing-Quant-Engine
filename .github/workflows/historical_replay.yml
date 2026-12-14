@@ -51,6 +51,11 @@ on:
         required: false
         type: boolean
         default: false
+      enable_earnings_blackout_guard:
+        description: 'Challenger V4 Feature Flag: Veto new entries within 5 trading days of an upcoming earnings report (disk-cached yfinance)'
+        required: false
+        type: boolean
+        default: false
       resume_mode:
         description: 'When true, bypasses Genesis reset and resumes after virtual_portfolio.as_of_date'
         required: false
@@ -186,6 +191,7 @@ jobs:
           ENABLE_CALIBRATED_STYLE_POLICIES: ${{ github.event.inputs.enable_calibrated_style_policies == 'true' && 'true' || 'false' }}
           ENABLE_DRAWDOWN_RISK_THROTTLE: ${{ github.event.inputs.enable_drawdown_risk_throttle == 'true' && 'true' || 'false' }}
           ENABLE_PROFIT_LOCK_RATCHET: ${{ github.event.inputs.enable_profit_lock_ratchet == 'true' && 'true' || 'false' }}
+          ENABLE_EARNINGS_BLACKOUT_GUARD: ${{ github.event.inputs.enable_earnings_blackout_guard == 'true' && 'true' || 'false' }}
           REPLAY_RESUME_MODE: ${{ github.event.inputs.resume_mode == 'true' && 'true' || 'false' }}
           REPLAY_SEND_SUMMARY: ${{ github.event.inputs.send_final_telegram_summary == 'true' && 'true' || 'false' }}
         run: |

@@ -568,6 +568,11 @@ class QuantPipelineOrchestrator:
         self.screening_engine = PrimaryScreeningEngine(settings=self.settings)
         self.backtest_engine = MetaLabelingBacktestEngine(settings=self.settings)
         self.reconciler = TenantPortfolioReconciler(settings=self.settings)
+        from src.earnings_calendar import EarningsCalendarService
+
+        self.earnings_calendar = EarningsCalendarService(
+            cache_path=self.settings.earnings_calendar_cache_path,
+        )
         self.cloud_exporter = SirixCloudExporter(market_repo=self.market_repo)
 
     @property
@@ -1457,6 +1462,52 @@ class QuantPipelineOrchestrator:
                 List[ClosedTradeAuditSchema],
             ]
         ] = []
+
+        # Lever 3 / Phase 4: Point-in-Time Real Earnings Blackout Guard (Feature-Flagged)
+        if (
+            getattr(self.settings, "enable_earnings_blackout_guard", False)
+            and approved_signals
+            and not kill_switch_active
+        ):
+            blackout_days = int(
+                getattr(self.settings, "earnings_blackout_trading_days", 5)
+            )
+            filtered_signals: List[MetaLabeledSignalSchema] = []
+            for sig in approved_signals:
+                tk = sig.primary_signal.ticker
+                is_blk, next_ed, days_until = (
+                    self.earnings_calendar.check_earnings_blackout(
+                        tk,
+                        target_date,
+                        blackout_trading_days=blackout_days,
+                    )
+                )
+                if is_blk:
+                    self.logger.info(
+                        "[Stage 4: QUANT_EVALUATION] EARNINGS_BLACKOUT_VETO (%s on %s): "
+                        "Upcoming earnings on %s (%s trading days <= %sd). Blocking new entry.",
+                        tk,
+                        target_date.isoformat(),
+                        next_ed.isoformat() if next_ed else "unknown",
+                        days_until,
+                        blackout_days,
+                    )
+                    existing_rec = audit_records.get(tk)
+                    if existing_rec is not None:
+                        audit_records[tk] = existing_rec.model_copy(
+                            update={
+                                "decision_status": "REJECTED_PRIMARY_GATES",
+                                "rejection_reason": (
+                                    f"EARNINGS_BLACKOUT_VETO: Upcoming earnings on "
+                                    f"{next_ed.isoformat() if next_ed else 'unknown'} "
+                                    f"({days_until} trading days <= {blackout_days}d)"
+                                ),
+                            }
+                        )
+                else:
+                    filtered_signals.append(sig)
+            self.earnings_calendar.save_cache()
+            approved_signals = filtered_signals
 
         for ledger in state.tenant_portfolios.values():
             tenant_open_ohlcv: Dict[str, pd.DataFrame] = {}
