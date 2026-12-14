@@ -142,6 +142,10 @@ class StylePolicyConfig(BaseModel):
     k_profit_atr: Optional[float] = Field(default=None, gt=1.0, le=50.0)
     max_holding_bars: int = Field(..., ge=1, le=252)
     chandelier_atr_mult: float = Field(..., gt=0.5, le=10.0)
+    enable_earnings_blackout: bool = Field(
+        default=False,
+        description="When True, vetoes new buy entries within 5 trading days of an upcoming earnings report for this lens.",
+    )
 
     @property
     def max_portfolio_heat_fraction(self) -> float:
@@ -168,19 +172,21 @@ DEFAULT_STYLE_POLICIES: Dict[StyleLensId, StylePolicyConfig] = {
         k_profit_atr=3.5,
         max_holding_bars=10,
         chandelier_atr_mult=2.0,
+        enable_earnings_blackout=False,
     ),
     "balanced": StylePolicyConfig(
         lens_id="balanced",
         display_name="⚖️ Balanced",
-        min_primary_score=75.0,
-        min_ev_r_multiple=0.0,
+        min_primary_score=82.0,
+        min_ev_r_multiple=0.20,
         max_portfolio_heat_pct=6.0,
-        max_open_positions=10,
+        max_open_positions=6,
         max_position_notional_pct=0.15,
         k_stop_atr=2.0,
         k_profit_atr=4.5,
         max_holding_bars=14,
-        chandelier_atr_mult=2.5,
+        chandelier_atr_mult=3.0,
+        enable_earnings_blackout=False,
     ),
     "trend_rider": StylePolicyConfig(
         lens_id="trend_rider",
@@ -194,27 +200,14 @@ DEFAULT_STYLE_POLICIES: Dict[StyleLensId, StylePolicyConfig] = {
         k_profit_atr=None,
         max_holding_bars=60,
         chandelier_atr_mult=3.5,
+        enable_earnings_blackout=True,
     ),
 }
 
 
-CALIBRATED_STYLE_POLICIES: Dict[StyleLensId, StylePolicyConfig] = {
-    "sniper": DEFAULT_STYLE_POLICIES["sniper"],
-    "balanced": StylePolicyConfig(
-        lens_id="balanced",
-        display_name="⚖️ Balanced",
-        min_primary_score=82.0,
-        min_ev_r_multiple=0.20,
-        max_portfolio_heat_pct=6.0,
-        max_open_positions=6,
-        max_position_notional_pct=0.15,
-        k_stop_atr=2.0,
-        k_profit_atr=4.5,
-        max_holding_bars=14,
-        chandelier_atr_mult=3.0,
-    ),
-    "trend_rider": DEFAULT_STYLE_POLICIES["trend_rider"],
-}
+CALIBRATED_STYLE_POLICIES: Dict[StyleLensId, StylePolicyConfig] = dict(
+    DEFAULT_STYLE_POLICIES
+)
 
 
 def get_style_policy(

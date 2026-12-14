@@ -81,3 +81,21 @@ To enable disciplined, zero-overfitting strategy calibration (e.g., Macro Regime
 * **Overfitting Safeguard (Dual-Window Promotion Gate):** Any Challenger strategy change must be validated across at least two distinct market regimes (e.g., Q4 Bear/Chop window and Q3 Normal/Bull Out-of-Sample window) before promotion to `main` and Production cutover.
 
 
+
+---
+
+## 7. Production V2 Strategy Promotion Record (2026-12-14)
+Validated via full 1-year (250 NYSE sessions: `2025-12-15` → `2026-12-11`, `IWM +5.53%`, `MDY +6.66%`) non-destructive Champion vs. Challenger experiments (`EXP_1Y_CHAMPION` → `EXP_1Y_WINNER_V2` → `EXP_1Y_CHALLENGER_V3` → `EXP_1Y_CHALLENGER_V4`).
+
+### Promoted Global Risk Controls (Default `True` in `src/config.py`)
+- **Macro Regime Gate (`enable_macro_regime_gate=True`):** Pauses new entries (`DEFENSIVE_CASH`) when benchmark `Close < SMA_50` or `CHOP_14 > 61.8`; open positions continue normal management.
+- **Dynamic Drawdown Risk Throttle (`enable_drawdown_risk_throttle=True`):** Halves per-trade risk and aggregate heat budget (`0.50x`) when a lens portfolio's drawdown from `peak_equity` reaches `-6.0%`.
+- **Profit-Lock Ratchet (`enable_profit_lock_ratchet=True`):** Once `highest_close_since_entry >= entry + 1.5R`, monotonically locks `trailing_stop_price >= entry + 0.25R`.
+- **Anti-Chasing Guard (`enable_anti_chasing_guard=False`):** Permanently disabled (rejected in Q3/Q4 A/B testing).
+
+### Promoted Style Parliament Policies (`DEFAULT_STYLE_POLICIES` in `src/schemas.py`)
+| Lens | Entry Floor (`Score / EV`) | Max Pos / Heat | Stop / TP / Chandelier / Horizon | Earnings Blackout (5d) | 1-Year Validated Return / MaxDD / Sortino / PF |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **🎯 Sniper** | `88.0 / 0.35R` | `4 / 5.0%` | `1.5x / 3.5x / 2.0x / 10d` | `OFF` | `+10.96%` / `-12.19%` / `1.27` / `1.20` |
+| **⚖️ Balanced** | `82.0 / 0.20R` | `6 / 6.0%` | `2.0x / 4.5x / 3.0x / 14d` | `OFF` | `+28.43%` / `-11.29%` / `3.10` / `1.51` |
+| **🌊 Trend Rider** | `75.0 / 0.00R` | `8 / 6.0%` | `2.5x / Uncapped / 3.5x / 60d` | **`ON (5d)`** | `+18.17%` / `-11.83%` / `1.83` / `1.94` |

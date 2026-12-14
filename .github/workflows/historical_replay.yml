@@ -27,35 +27,35 @@ on:
         type: boolean
         default: false
       enable_macro_regime_gate:
-        description: 'Challenger Feature Flag: Enable Benchmark SMA-50 + Choppiness Index (14d) DEFENSIVE_CASH gate for new entries'
+        description: 'Production V2 Default (ON): Benchmark SMA-50 + Choppiness Index (14d) DEFENSIVE_CASH gate for new entries'
         required: false
         type: boolean
-        default: false
+        default: true
       enable_anti_chasing_guard:
-        description: 'Challenger Feature Flag: Reject overextended entries (RSI_14 > 75 or (Close - SMA_20)/ATR_14 > 2.5)'
+        description: 'Disabled (rejected in A/B): Reject overextended entries (RSI_14 > 75 or (Close - SMA_20)/ATR_14 > 2.5)'
         required: false
         type: boolean
         default: false
       enable_calibrated_style_policies:
-        description: 'Challenger Feature Flag: Enable Phase 3 calibrated Style Parliament quality floors (Balanced 82/0.20R/max 6 pos/Chandelier 3.0x)'
+        description: 'Production V2 Default (ON): Balanced 82/0.20R/max 6 pos/Chandelier 3.0x; Sniper & Trend Rider original'
         required: false
         type: boolean
-        default: false
+        default: true
       enable_drawdown_risk_throttle:
-        description: 'Challenger V3 Feature Flag: Halve per-trade risk and heat budget when portfolio drawdown from peak_equity >= 6%'
+        description: 'Production V2 Default (ON): Halve per-trade risk and heat budget when portfolio drawdown from peak_equity >= 6%'
         required: false
         type: boolean
-        default: false
+        default: true
       enable_profit_lock_ratchet:
-        description: 'Challenger V3 Feature Flag: Lock trailing stop to at least +0.25R above entry once position reaches +1.5R peak'
+        description: 'Production V2 Default (ON): Lock trailing stop to at least +0.25R above entry once position reaches +1.5R peak'
         required: false
         type: boolean
-        default: false
+        default: true
       enable_earnings_blackout_guard:
-        description: 'Challenger V4 Feature Flag: Veto new entries within 5 trading days of an upcoming earnings report (disk-cached yfinance)'
+        description: 'Production V2 Default (ON, per-lens): Veto new entries within 5 trading days of earnings for Trend Rider'
         required: false
         type: boolean
-        default: false
+        default: true
       resume_mode:
         description: 'When true, bypasses Genesis reset and resumes after virtual_portfolio.as_of_date'
         required: false

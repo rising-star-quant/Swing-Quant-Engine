@@ -1463,7 +1463,8 @@ class QuantPipelineOrchestrator:
             ]
         ] = []
 
-        # Lever 3 / Phase 4: Point-in-Time Real Earnings Blackout Guard (Feature-Flagged)
+        # Lever 3 / Phase 4: Point-in-Time Real Earnings Blackout Guard (Per-Lens Enforcement)
+        blackout_tickers: Set[str] = set()
         if (
             getattr(self.settings, "enable_earnings_blackout_guard", False)
             and approved_signals
@@ -1472,42 +1473,39 @@ class QuantPipelineOrchestrator:
             blackout_days = int(
                 getattr(self.settings, "earnings_blackout_trading_days", 5)
             )
-            filtered_signals: List[MetaLabeledSignalSchema] = []
-            for sig in approved_signals:
-                tk = sig.primary_signal.ticker
-                is_blk, next_ed, days_until = (
-                    self.earnings_calendar.check_earnings_blackout(
-                        tk,
-                        target_date,
-                        blackout_trading_days=blackout_days,
+            any_lens_uses_blackout = any(
+                (
+                    self.reconciler._resolve_style_policy(ledger) is not None
+                    and getattr(
+                        self.reconciler._resolve_style_policy(ledger),
+                        "enable_earnings_blackout",
+                        False,
                     )
                 )
-                if is_blk:
-                    self.logger.info(
-                        "[Stage 4: QUANT_EVALUATION] EARNINGS_BLACKOUT_VETO (%s on %s): "
-                        "Upcoming earnings on %s (%s trading days <= %sd). Blocking new entry.",
-                        tk,
-                        target_date.isoformat(),
-                        next_ed.isoformat() if next_ed else "unknown",
-                        days_until,
-                        blackout_days,
-                    )
-                    existing_rec = audit_records.get(tk)
-                    if existing_rec is not None:
-                        audit_records[tk] = existing_rec.model_copy(
-                            update={
-                                "decision_status": "REJECTED_PRIMARY_GATES",
-                                "rejection_reason": (
-                                    f"EARNINGS_BLACKOUT_VETO: Upcoming earnings on "
-                                    f"{next_ed.isoformat() if next_ed else 'unknown'} "
-                                    f"({days_until} trading days <= {blackout_days}d)"
-                                ),
-                            }
+                for ledger in state.tenant_portfolios.values()
+            )
+            if any_lens_uses_blackout:
+                for sig in approved_signals:
+                    tk = sig.primary_signal.ticker
+                    is_blk, next_ed, days_until = (
+                        self.earnings_calendar.check_earnings_blackout(
+                            tk,
+                            target_date,
+                            blackout_trading_days=blackout_days,
                         )
-                else:
-                    filtered_signals.append(sig)
-            self.earnings_calendar.save_cache()
-            approved_signals = filtered_signals
+                    )
+                    if is_blk:
+                        blackout_tickers.add(tk)
+                        self.logger.info(
+                            "[Stage 4: QUANT_EVALUATION] EARNINGS_BLACKOUT_VETO (%s on %s): "
+                            "Upcoming earnings on %s (%s trading days <= %sd). Blocking entry for blackout-enabled lenses.",
+                            tk,
+                            target_date.isoformat(),
+                            next_ed.isoformat() if next_ed else "unknown",
+                            days_until,
+                            blackout_days,
+                        )
+                self.earnings_calendar.save_cache()
 
         for ledger in state.tenant_portfolios.values():
             tenant_open_ohlcv: Dict[str, pd.DataFrame] = {}
@@ -1531,7 +1529,22 @@ class QuantPipelineOrchestrator:
                 )
             )
 
-            effective_signals = [] if kill_switch_active else approved_signals
+            lens_policy = self.reconciler._resolve_style_policy(ledger)
+            lens_blackout_enabled = bool(
+                lens_policy is not None
+                and getattr(lens_policy, "enable_earnings_blackout", False)
+            )
+            if kill_switch_active:
+                effective_signals = []
+            elif lens_blackout_enabled and blackout_tickers:
+                effective_signals = [
+                    sig
+                    for sig in approved_signals
+                    if sig.primary_signal.ticker not in blackout_tickers
+                ]
+            else:
+                effective_signals = approved_signals
+
             opened_positions: List[TripleBarrierPositionSchema] = (
                 self.reconciler.allocate_new_signals(
                     ledger=ledger,

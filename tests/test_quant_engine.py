@@ -1424,8 +1424,8 @@ def test_macro_regime_gate_enforces_sma50_choppiness_and_zero_lookahead() -> Non
     assert ok_after_crash is False
     assert "DEFENSIVE_CASH" in reason_crash
 
-    # Feature flag must default to False in Production until Challenger passes promotion gate
-    assert get_settings().enable_macro_regime_gate is False
+    # Promoted to Production V2 default (True) after 1-year 27/27 validation
+    assert get_settings().enable_macro_regime_gate is True
 
 
 def test_anti_chasing_guard_rejects_overextended_breakout_when_enabled(
@@ -1433,7 +1433,7 @@ def test_anti_chasing_guard_rejects_overextended_breakout_when_enabled(
 ) -> None:
     """
     Verifies Gate 7 (Anti-Chasing / Overextension Guard):
-    1. Defaults to False in Production (overextended parabolic breakout still passes).
+    1. Defaults to False in Production (scientifically rejected in Q3/Q4 A/B testing).
     2. When enable_anti_chasing_guard=True, rejects overextended entries (RSI_14 > 75
        or (Close - SMA_20)/ATR_14 > 2.5) with ANTI_CHASING_VETO in the audit store.
     """
@@ -1496,47 +1496,44 @@ def test_anti_chasing_guard_rejects_overextended_breakout_when_enabled(
 
 def test_calibrated_style_policies_toggle_and_defaults() -> None:
     """
-    Verifies Phase 3 Calibrated Style Policies:
-    1. enable_calibrated_style_policies defaults to False in Production.
-    2. DEFAULT_STYLE_POLICIES remains untouched; calibrated=True raises Balanced & Trend Rider
-       entry floors (82.0 / 0.20R), caps Balanced at 6 positions & 3.0x Chandelier, and leaves Sniper unchanged.
+    Verifies Production V2 Promoted Style Parliament Policies:
+    1. Balanced promoted to 82.0 / 0.20R / max 6 positions / 3.0x Chandelier / blackout OFF.
+    2. Sniper at proven 88.0 / 0.35R / max 4 positions / blackout OFF.
+    3. Trend Rider at proven 75.0 / 0.0R / Uncapped TP / 60d / blackout ON.
     """
     from src.config import get_settings
     from src.schemas import DEFAULT_STYLE_POLICIES, get_style_policy
 
     default_settings = get_settings()
-    assert default_settings.enable_calibrated_style_policies is False
+    assert default_settings.enable_calibrated_style_policies is True
 
-    # Production defaults untouched
-    assert get_style_policy("balanced", calibrated=False).min_primary_score == 75.0
-    assert get_style_policy("balanced", calibrated=False).min_ev_r_multiple == 0.0
-    assert get_style_policy("balanced", calibrated=False).max_open_positions == 10
-    assert get_style_policy("trend_rider", calibrated=False).min_ev_r_multiple == 0.0
+    sniper = get_style_policy("sniper")
+    balanced = get_style_policy("balanced")
+    trend = get_style_policy("trend_rider")
 
-    # Calibrated Challenger policies
-    cal_sniper = get_style_policy("sniper", calibrated=True)
-    cal_balanced = get_style_policy("balanced", calibrated=True)
-    cal_trend = get_style_policy("trend_rider", calibrated=True)
-
-    assert cal_sniper == DEFAULT_STYLE_POLICIES["sniper"]
-    assert cal_balanced.min_primary_score == 82.0
-    assert cal_balanced.min_ev_r_multiple == 0.20
-    assert cal_balanced.max_open_positions == 6
-    assert cal_balanced.chandelier_atr_mult == 3.0
-    assert cal_trend == DEFAULT_STYLE_POLICIES["trend_rider"]
-    assert cal_trend.k_profit_atr is None
+    assert sniper == DEFAULT_STYLE_POLICIES["sniper"]
+    assert sniper.enable_earnings_blackout is False
+    assert balanced.min_primary_score == 82.0
+    assert balanced.min_ev_r_multiple == 0.20
+    assert balanced.max_open_positions == 6
+    assert balanced.chandelier_atr_mult == 3.0
+    assert balanced.enable_earnings_blackout is False
+    assert trend.min_primary_score == 75.0
+    assert trend.min_ev_r_multiple == 0.0
+    assert trend.k_profit_atr is None
+    assert trend.enable_earnings_blackout is True
 
 
 def test_profit_lock_ratchet_locks_stop_above_entry_at_plus_0_25r() -> None:
     """
-    Verifies Challenger V3 Lever 2 (Profit-Lock Ratchet):
-    1. Defaults to False in Production.
+    Verifies Challenger V3 Lever 2 (Profit-Lock Ratchet — Promoted to Production V2):
+    1. Promoted to True in Production V2.
     2. When highest_close reaches +1.5R above entry, trailing_stop_price locks strictly
        above entry_price at entry + 0.25R (guaranteed positive profit floor) and never drops.
     """
     from src.config import get_settings
 
-    assert get_settings().enable_profit_lock_ratchet is False
+    assert get_settings().enable_profit_lock_ratchet is True
 
     # Entry $100, Initial Stop $96 => initial_R = $4.00
     # +1.5R trigger = $106.00; +0.25R floor = $101.00
@@ -1595,15 +1592,15 @@ def test_drawdown_risk_throttle_halves_position_size_when_drawdown_exceeds_6pct(
     sample_directional_signal: DirectionalSignalSchema,
 ) -> None:
     """
-    Verifies Challenger V3 Lever 1 (Dynamic Drawdown Risk Throttle):
-    1. Defaults to False in Production.
+    Verifies Challenger V3 Lever 1 (Dynamic Drawdown Risk Throttle — Promoted to Production V2):
+    1. Promoted to True in Production V2.
     2. When enabled and ledger is >= 6% below peak_equity, halves risk-sized shares
        compared to normal (at-peak) operation.
     """
     from src.config import get_settings
 
     default_settings = get_settings()
-    assert default_settings.enable_drawdown_risk_throttle is False
+    assert default_settings.enable_drawdown_risk_throttle is True
 
     meta_sig = MetaLabeledSignalSchema(
         primary_signal=sample_directional_signal.model_copy(
@@ -1658,8 +1655,8 @@ def test_drawdown_risk_throttle_halves_position_size_when_drawdown_exceeds_6pct(
 
 def test_earnings_blackout_service_pit_window_cache_and_fail_open(tmp_path: Path) -> None:
     """
-    Verifies Lever 3 (Real Point-in-Time Earnings Blackout Guard):
-    1. Defaults to False in Production.
+    Verifies Lever 3 (Real Point-in-Time Earnings Blackout Guard — Promoted Per-Lens to Production V2):
+    1. Promoted to True in Production V2 (active per-lens for Trend Rider).
     2. Blocks entries within [0, 5] trading days before an earnings date (e.g. ADEA 2026-05-05).
     3. Allows entries > 5 trading days before earnings and the day immediately after earnings.
     4. Persists fetched dates to disk JSON cache and serves subsequent lookups offline.
@@ -1668,7 +1665,7 @@ def test_earnings_blackout_service_pit_window_cache_and_fail_open(tmp_path: Path
     from src.config import get_settings
     from src.earnings_calendar import EarningsCalendarService
 
-    assert get_settings().enable_earnings_blackout_guard is False
+    assert get_settings().enable_earnings_blackout_guard is True
 
     cache_file = tmp_path / "earnings_calendar.json"
     fetch_calls = {"count": 0}

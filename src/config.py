@@ -337,9 +337,9 @@ class SystemSettings(BaseSettings):
         description="Conservative round-trip execution slippage + commission estimate in basis points",
     )
 
-    # --- Macro Regime & Choppiness Gate (Feature-Flagged Challenger) ---
+    # --- Macro Regime & Choppiness Gate (Promoted to Production V2) ---
     enable_macro_regime_gate: bool = Field(
-        default=False,
+        default=True,
         description=(
             "When True, pauses new buy entries (DEFENSIVE_CASH) for an index if its "
             "benchmark closes below SMA_N or its 14-day Choppiness Index exceeds threshold. "
@@ -359,12 +359,13 @@ class SystemSettings(BaseSettings):
         description="Maximum 14-day Choppiness Index above which new entries are vetoed as sideways/choppy (default: 61.8)",
     )
 
-    # --- Phase 3: Entry Quality & Anti-Chasing Guards (Feature-Flagged Challengers) ---
+    # --- Phase 3: Entry Quality & Anti-Chasing Guards ---
     enable_anti_chasing_guard: bool = Field(
         default=False,
         description=(
+            "Disabled by default (scientifically rejected in Q3/Q4 A/B testing). "
             "When True, rejects overextended breakout entries with RSI_14 > anti_chasing_max_rsi_14 "
-            "or (Close - SMA_20) / ATR_14 > anti_chasing_max_sma20_atr_ext to prevent Day 1-3 blow-off stop-outs."
+            "or (Close - SMA_20) / ATR_14 > anti_chasing_max_sma20_atr_ext."
         ),
     )
     anti_chasing_max_rsi_14: float = Field(
@@ -380,17 +381,16 @@ class SystemSettings(BaseSettings):
         description="Maximum allowed (Close - SMA_20) / ATR_14 extension on entry when enable_anti_chasing_guard is True (default: 2.5)",
     )
     enable_calibrated_style_policies: bool = Field(
-        default=False,
+        default=True,
         description=(
-            "When True, activates Phase 3 calibrated Style Parliament entry quality floors "
-            "(Balanced min_primary_score=82.0, min_ev_r_multiple=0.20, max_open_positions=6, chandelier=3.0x). "
-            "Sniper and Trend Rider remain unmodified."
+            "Promoted to Production V2: Balanced min_primary_score=82.0, min_ev_r_multiple=0.20, "
+            "max_open_positions=6, chandelier=3.0x; Sniper and Trend Rider at proven original baselines."
         ),
     )
 
-    # --- Challenger V3: Dynamic Drawdown Risk Throttle & Profit-Lock Ratchet ---
+    # --- Challenger V3 (Promoted to Production V2): Dynamic Drawdown Risk Throttle & Profit-Lock Ratchet ---
     enable_drawdown_risk_throttle: bool = Field(
-        default=False,
+        default=True,
         description=(
             "When True, halves per-trade risk and aggregate portfolio heat cap whenever "
             "a lens portfolio's drawdown from peak_equity reaches drawdown_throttle_threshold_pct."
@@ -409,7 +409,7 @@ class SystemSettings(BaseSettings):
         description="Risk multiplier applied to per-trade risk and heat budget during drawdown throttle (default: 0.50)",
     )
     enable_profit_lock_ratchet: bool = Field(
-        default=False,
+        default=True,
         description=(
             "When True, once a position's highest_close_since_entry reaches +profit_lock_trigger_r * initial_R, "
             "ratchets trailing_stop_price to at least entry_price + profit_lock_floor_r * initial_R (guaranteed profit lock)."
@@ -428,13 +428,12 @@ class SystemSettings(BaseSettings):
         description="Minimum locked R-multiple above entry_price once profit_lock_trigger_r is reached (default: +0.25R)",
     )
 
-    # --- Lever 3 / Phase 4: Point-in-Time Real Earnings Blackout Guard ---
+    # --- Lever 3 / Phase 4 (Promoted Per-Lens to Production V2): Point-in-Time Real Earnings Blackout Guard ---
     enable_earnings_blackout_guard: bool = Field(
-        default=False,
+        default=True,
         description=(
-            "When True, vetoes new buy entries for any shortlisted ticker with an upcoming "
-            "earnings report within earnings_blackout_trading_days (default: 5 trading days) "
-            "using disk-cached yfinance earnings calendars (fail-open on network errors)."
+            "When True, enforces Point-in-Time Earnings Blackout (5 trading days prior to earnings) "
+            "for every Style Lens whose policy has enable_earnings_blackout=True (Trend Rider in Production V2)."
         ),
     )
     earnings_blackout_trading_days: int = Field(
