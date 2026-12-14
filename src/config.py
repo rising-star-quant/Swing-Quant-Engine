@@ -428,6 +428,26 @@ class SystemSettings(BaseSettings):
         description="Minimum locked R-multiple above entry_price once profit_lock_trigger_r is reached (default: +0.25R)",
     )
 
+    # --- Lever 3 / Phase 4: Point-in-Time Real Earnings Blackout Guard ---
+    enable_earnings_blackout_guard: bool = Field(
+        default=False,
+        description=(
+            "When True, vetoes new buy entries for any shortlisted ticker with an upcoming "
+            "earnings report within earnings_blackout_trading_days (default: 5 trading days) "
+            "using disk-cached yfinance earnings calendars (fail-open on network errors)."
+        ),
+    )
+    earnings_blackout_trading_days: int = Field(
+        default=5,
+        ge=1,
+        le=15,
+        description="Number of trading days prior to an earnings report during which new entries are vetoed (default: 5)",
+    )
+    earnings_calendar_cache_path: Path = Field(
+        default=Path("data/cache/earnings_calendar.json"),
+        description="Persistent JSON cache path for Point-in-Time corporate earnings dates",
+    )
+
     # --- Risk Engine & Portfolio Heat Guardrails ---
     default_initial_equity: float = Field(
         default=100_000.0,

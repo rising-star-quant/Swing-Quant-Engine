@@ -1656,6 +1656,83 @@ def test_drawdown_risk_throttle_halves_position_size_when_drawdown_exceeds_6pct(
     assert pos_dd[0].shares == 115
 
 
+def test_earnings_blackout_service_pit_window_cache_and_fail_open(tmp_path: Path) -> None:
+    """
+    Verifies Lever 3 (Real Point-in-Time Earnings Blackout Guard):
+    1. Defaults to False in Production.
+    2. Blocks entries within [0, 5] trading days before an earnings date (e.g. ADEA 2026-05-05).
+    3. Allows entries > 5 trading days before earnings and the day immediately after earnings.
+    4. Persists fetched dates to disk JSON cache and serves subsequent lookups offline.
+    5. Fails open (False, None, None) if fetcher raises a network error.
+    """
+    from src.config import get_settings
+    from src.earnings_calendar import EarningsCalendarService
+
+    assert get_settings().enable_earnings_blackout_guard is False
+
+    cache_file = tmp_path / "earnings_calendar.json"
+    fetch_calls = {"count": 0}
+
+    def fake_fetcher(sym: str) -> List[date]:
+        fetch_calls["count"] += 1
+        if sym == "ADEA":
+            return [date(2026, 2, 23), date(2026, 5, 5), date(2026, 8, 4)]
+        if sym == "ERR":
+            raise RuntimeError("Simulated Yahoo Finance timeout")
+        return []
+
+    svc = EarningsCalendarService(cache_path=cache_file, fetcher=fake_fetcher)
+
+    # 2 trading days before 2026-05-05 -> BLOCKED
+    is_blk, next_ed, days_until = svc.check_earnings_blackout(
+        "ADEA", date(2026, 5, 1), blackout_trading_days=5
+    )
+    assert is_blk is True
+    assert next_ed == date(2026, 5, 5)
+    assert days_until == 2
+
+    # On earnings day itself (0 trading days) -> BLOCKED
+    is_blk_same, _, days_same = svc.check_earnings_blackout(
+        "ADEA", date(2026, 5, 5), blackout_trading_days=5
+    )
+    assert is_blk_same is True
+    assert days_same == 0
+
+    # 11 trading days before earnings -> ALLOWED
+    is_blk_far, next_ed_far, days_far = svc.check_earnings_blackout(
+        "ADEA", date(2026, 4, 20), blackout_trading_days=5
+    )
+    assert is_blk_far is False
+    assert next_ed_far == date(2026, 5, 5)
+    assert days_far == 11
+
+    # Day AFTER 2026-05-05 earnings -> ALLOWED (next earnings is 2026-08-04)
+    is_blk_after, next_ed_after, _ = svc.check_earnings_blackout(
+        "ADEA", date(2026, 5, 6), blackout_trading_days=5
+    )
+    assert is_blk_after is False
+    assert next_ed_after == date(2026, 8, 4)
+
+    # Disk cache persistence: only 1 fetch call for ADEA, and offline reload works
+    assert fetch_calls["count"] == 1
+    svc.save_cache()
+    assert cache_file.exists()
+
+    offline_svc = EarningsCalendarService(cache_path=cache_file, allow_network=False)
+    is_blk_offline, next_ed_offline, _ = offline_svc.check_earnings_blackout(
+        "ADEA", date(2026, 5, 1), blackout_trading_days=5
+    )
+    assert is_blk_offline is True
+    assert next_ed_offline == date(2026, 5, 5)
+
+    # Network error -> fail-open (never crashes pipeline)
+    is_blk_err, next_ed_err, days_err = svc.check_earnings_blackout(
+        "ERR", date(2026, 5, 1), blackout_trading_days=5
+    )
+    assert (is_blk_err, next_ed_err, days_err) == (False, None, None)
+
+
+
 
 
 
