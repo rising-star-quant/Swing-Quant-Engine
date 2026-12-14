@@ -103,7 +103,13 @@ const SirixTerminalShell: React.FC = () => {
   );
 
   const handleSelectLens = useCallback((lens: StyleLensId) => {
-    setActiveLens(lens);
+    setActiveLens((prev) => {
+      if (prev === lens) return prev;
+      setSelectedTicker(null);
+      setDeepDive(null);
+      setApiError(null);
+      return lens;
+    });
   }, []);
 
   // E.1 Manual Force Sync Button (clears localStorage cache + appends ?t=<timestamp>)
@@ -159,6 +165,11 @@ const SirixTerminalShell: React.FC = () => {
       setDeepDive(null);
       return;
     }
+    // Wait until overview has hydrated for the activeLens so we never query a previous lens's ticker (avoids spurious 404)
+    if (overview?.active_lens?.lens_id && overview.active_lens.lens_id !== activeLens) {
+      setDeepDive(null);
+      return;
+    }
     let active = true;
     setLoadingDeepDive(true);
     sirixClient
@@ -186,7 +197,7 @@ const SirixTerminalShell: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [isAuthenticated, selectedTicker, activeLens, accountTier]);
+  }, [isAuthenticated, selectedTicker, activeLens, accountTier, overview?.active_lens?.lens_id]);
 
   if (authInitializing) {
     return (
