@@ -1,7 +1,7 @@
 {
   "RUT_2000": {
     "index_id": "RUT_2000",
-    "display_name": "Russell 2000 Small-Cap Index",
+    "display_name": "US Secondary-Liquidity Equities (Small-Cap Tier)",
     "benchmark_ticker": "IWM",
     "tier": "SMALL_CAP",
     "is_active": true,
@@ -18,7 +18,7 @@
   },
   "SP_400": {
     "index_id": "SP_400",
-    "display_name": "S&P MidCap 400 Index",
+    "display_name": "US High-Liquidity Equities (Large & Mid-Cap Tier)",
     "benchmark_ticker": "MDY",
     "tier": "MID_CAP",
     "is_active": true,

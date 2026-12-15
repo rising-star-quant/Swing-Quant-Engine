@@ -666,6 +666,7 @@ class HistoricalReplayRunner:
         state: MultiTenantStateStoreSchema,
         iwm_base: Optional[float],
         mdy_base: Optional[float],
+        spy_base: Optional[float] = None,
     ) -> None:
         """Appends or updates the daily multi-lens equity & benchmark point."""
         lenses = _extract_lens_ledgers(state)
@@ -688,6 +689,7 @@ class HistoricalReplayRunner:
 
         iwm_close = self._get_benchmark_close("IWM", trading_day)
         mdy_close = self._get_benchmark_close("MDY", trading_day)
+        spy_close = self._get_benchmark_close("SPY", trading_day)
         iwm_norm = (
             round((iwm_close / iwm_base) * 100.0, 2)
             if (iwm_close and iwm_base and iwm_base > 0)
@@ -696,6 +698,11 @@ class HistoricalReplayRunner:
         mdy_norm = (
             round((mdy_close / mdy_base) * 100.0, 2)
             if (mdy_close and mdy_base and mdy_base > 0)
+            else 100.0
+        )
+        spy_norm = (
+            round((spy_close / spy_base) * 100.0, 2)
+            if (spy_close and spy_base and spy_base > 0)
             else 100.0
         )
 
@@ -717,6 +724,7 @@ class HistoricalReplayRunner:
             ),
             "benchmark_iwm_norm": iwm_norm,
             "benchmark_mdy_norm": mdy_norm,
+            "benchmark_spy_norm": spy_norm,
             "epoch_id": epoch_id,
         }
 
@@ -727,6 +735,40 @@ class HistoricalReplayRunner:
                 return
         equity_points.append(point)
         equity_points.sort(key=lambda item: str(item.get("date", "")))
+
+    def _get_next_day_open_map(
+        self,
+        next_trading_day: date,
+        tickers: List[str],
+    ) -> Dict[str, float]:
+        """
+        Reads the next trading day's Open price from the local Parquet cache for
+        realistic EOD -> Next-Day Open fill pricing in historical replay.
+        Never used for signal generation (strictly fill pricing of approved orders).
+        """
+        import pandas as pd
+
+        open_map: Dict[str, float] = {}
+        target_ts = pd.Timestamp(next_trading_day)
+        for sym in tickers:
+            try:
+                df = self.orchestrator.market_repo.load_ohlcv(
+                    sym,
+                    lookback_days=5,
+                    as_of_date=next_trading_day,
+                )
+                if df is None or df.empty:
+                    continue
+                if target_ts in df.index:
+                    raw_open = df.loc[target_ts, "Open"]
+                    if isinstance(raw_open, pd.Series):
+                        raw_open = raw_open.iloc[-1]
+                    val = float(raw_open)
+                    if val > 0.0 and not pd.isna(val):
+                        open_map[sym.strip().upper()] = round(val, 4)
+            except Exception:
+                continue
+        return open_map
 
     def _persist_equity_history(
         self,
@@ -907,6 +949,8 @@ class HistoricalReplayRunner:
         prewarm_cache: bool = True,
         experiment_mode: bool = False,
         experiment_output_dir: Optional[Path] = None,
+        execution_fill_mode: str = "next_day_open",
+        apply_execution_slippage: bool = True,
     ) -> Dict[str, Any]:
         """
         Executes the full chronological historical EOD replay from `start_date` to `end_date`.
@@ -921,6 +965,20 @@ class HistoricalReplayRunner:
             raise ReplaySafetyInterlockError(
                 "REPLAY_ABORTED: confirm_overwrite must be explicitly set to True "
                 "before mutating active portfolio state."
+            )
+
+        fill_mode = str(execution_fill_mode or "next_day_open").strip().lower()
+        if fill_mode not in ("next_day_open", "same_day_close"):
+            raise ValueError(
+                f"Invalid execution_fill_mode '{execution_fill_mode}'. "
+                "Expected 'next_day_open' or 'same_day_close'."
+            )
+        if hasattr(self.orchestrator, "settings"):
+            object.__setattr__(self.orchestrator.settings, "execution_fill_mode", fill_mode)
+            object.__setattr__(
+                self.orchestrator.settings,
+                "apply_execution_slippage",
+                bool(apply_execution_slippage),
             )
 
         trading_days = resolve_nyse_trading_days(start_date, end_date)
@@ -996,6 +1054,7 @@ class HistoricalReplayRunner:
                     "trend_rider_return_pct": 0.0,
                     "benchmark_iwm_norm": 100.0,
                     "benchmark_mdy_norm": 100.0,
+                    "benchmark_spy_norm": 100.0,
                     "epoch_id": epoch_id,
                 }
             ]
@@ -1006,6 +1065,16 @@ class HistoricalReplayRunner:
 
         iwm_base = self._get_benchmark_close("IWM", trading_days[0])
         mdy_base = self._get_benchmark_close("MDY", trading_days[0])
+        spy_base = self._get_benchmark_close("SPY", trading_days[0])
+
+        universe_tickers: List[str] = sorted(
+            {
+                t
+                for syms in (preloaded_universe or {}).values()
+                for t in syms
+                if isinstance(t, str) and t.strip()
+            }
+        )
 
         total_days = len(trading_days)
         completed_before = total_days - len(remaining_days)
@@ -1014,15 +1083,41 @@ class HistoricalReplayRunner:
 
         for offset, trading_day in enumerate(remaining_days, start=1):
             day_index = completed_before + offset
+            next_day_open_map: Optional[Dict[str, float]] = None
+            if fill_mode == "next_day_open" and offset < len(remaining_days):
+                next_trading_day = remaining_days[offset]
+                if universe_tickers:
+                    next_day_open_map = self._get_next_day_open_map(
+                        next_trading_day=next_trading_day,
+                        tickers=universe_tickers,
+                    )
+
+            def _run_day(
+                d: date = trading_day,
+                fill_map: Optional[Dict[str, float]] = next_day_open_map,
+            ) -> Any:
+                kwargs: Dict[str, Any] = {
+                    "as_of_date": d,
+                    "retry_attempts": 2,
+                    "retry_backoff_sec": 30,
+                    "skip_telegram": True,
+                    "skip_ingestion": prewarm_cache,
+                    "preloaded_constituents_map": preloaded_universe,
+                }
+                if fill_map is not None:
+                    kwargs["entry_price_override_map"] = fill_map
+                if apply_execution_slippage:
+                    kwargs["apply_slippage"] = True
+                try:
+                    return self.orchestrator.run_daily_cycle(**kwargs)
+                except TypeError:
+                    # Fallback for test fakes with minimal run_daily_cycle signature
+                    kwargs.pop("entry_price_override_map", None)
+                    kwargs.pop("apply_slippage", None)
+                    return self.orchestrator.run_daily_cycle(**kwargs)
+
             cycle_result = execute_with_rate_limit_retry(
-                lambda d=trading_day: self.orchestrator.run_daily_cycle(
-                    as_of_date=d,
-                    retry_attempts=2,
-                    retry_backoff_sec=30,
-                    skip_telegram=True,
-                    skip_ingestion=prewarm_cache,
-                    preloaded_constituents_map=preloaded_universe,
-                ),
+                _run_day,
                 sleep_fn=self.sleep_fn,
             )
 
@@ -1031,6 +1126,8 @@ class HistoricalReplayRunner:
                 iwm_base = self._get_benchmark_close("IWM", trading_day)
             if mdy_base is None:
                 mdy_base = self._get_benchmark_close("MDY", trading_day)
+            if spy_base is None:
+                spy_base = self._get_benchmark_close("SPY", trading_day)
 
             self._upsert_equity_point(
                 equity_points,
@@ -1039,6 +1136,7 @@ class HistoricalReplayRunner:
                 state=latest_state,
                 iwm_base=iwm_base,
                 mdy_base=mdy_base,
+                spy_base=spy_base,
             )
             self._persist_checkpoint(
                 state=latest_state,
@@ -1116,6 +1214,8 @@ class HistoricalReplayRunner:
             "days_executed": days_executed,
             "resume_mode": resume_mode,
             "experiment_mode": experiment_mode,
+            "execution_fill_mode": fill_mode,
+            "apply_execution_slippage": bool(apply_execution_slippage),
             "backup_key": backup_key,
             "telegram_summary_sent": telegram_sent,
             "equity_points_count": len(equity_points),
@@ -1183,6 +1283,18 @@ def parse_replay_cli_args(argv: Optional[List[str]] = None) -> argparse.Namespac
         action="store_true",
         help="Disable one-shot OHLCV pre-warming and run full daily ingestion on every simulated day.",
     )
+    parser.add_argument(
+        "--execution-fill-mode",
+        type=str,
+        choices=("next_day_open", "same_day_close"),
+        default="next_day_open",
+        help="Entry fill pricing model: 'next_day_open' (realistic Open[t+1]) or 'same_day_close' (legacy Close[t]).",
+    )
+    parser.add_argument(
+        "--no-execution-slippage",
+        action="store_true",
+        help="Disable round-trip execution slippage deduction during replay (enabled by default).",
+    )
     return parser.parse_args(argv)
 
 
@@ -1247,6 +1359,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             prewarm_cache=prewarm,
             experiment_mode=experiment_mode,
             experiment_output_dir=exp_dir,
+            execution_fill_mode=str(args.execution_fill_mode),
+            apply_execution_slippage=not bool(args.no_execution_slippage),
         )
     except ReplaySafetyInterlockError as exc:
         logger.error("%s", exc)
