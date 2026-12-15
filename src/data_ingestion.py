@@ -1139,8 +1139,12 @@ class DataIngestionPipeline:
                 delta_tickers.append(ticker)
         synced_tickers: Set[str] = set()
         low_volatility_excluded: Set[str] = set()
+        full_cal_days = max(
+            self.FULL_LOOKBACK_CALENDAR_DAYS,
+            int(self.settings.effective_parquet_max_bars * 1.52),
+        )
         if cold_start_tickers:
-            full_start = as_of_date - timedelta(days=self.FULL_LOOKBACK_CALENDAR_DAYS)
+            full_start = as_of_date - timedelta(days=full_cal_days)
             logger.info("telemetry_event")
             full_frames = self.provider.fetch_daily_ohlcv_batch(
                 tickers=cold_start_tickers, start_date=full_start, end_date=as_of_date)
@@ -1183,7 +1187,7 @@ class DataIngestionPipeline:
                 except StorageError as exc:
                     logger.warning(f"Storage error during delta upsert for '{ticker}': {exc}")
             if split_recovery_queue:
-                full_start = as_of_date - timedelta(days=self.FULL_LOOKBACK_CALENDAR_DAYS)
+                full_start = as_of_date - timedelta(days=full_cal_days)
                 recovered_frames = self.provider.fetch_daily_ohlcv_batch(
                     tickers=split_recovery_queue, start_date=full_start, end_date=as_of_date)
                 for ticker, clean_df in recovered_frames.items():
@@ -1227,7 +1231,7 @@ class DataIngestionPipeline:
     def _upsert_to_repository(self, ticker: str, df: pd.DataFrame) -> None:
         if isinstance(self.repository, ParquetMarketDataRepository):
             self.repository.upsert_ohlcv(
-                ticker=ticker, incoming_df=df, max_window_days=self.settings.backtest_lookback_days)
+                ticker=ticker, incoming_df=df, max_window_days=self.settings.effective_parquet_max_bars)
         else:
             self.repository.save_ohlcv(ticker, df)
 class DataSettlementIncompleteError(DataIngestionError):
