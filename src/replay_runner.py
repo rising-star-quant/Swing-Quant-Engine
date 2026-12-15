@@ -983,12 +983,28 @@ class HistoricalReplayRunner:
             "Pre-warming OHLCV Parquet cache once through end_date=%s for point-in-time replay...",
             end_date.isoformat(),
         )
-        universe_result = execute_with_rate_limit_retry(
-            lambda: self.orchestrator.run_ingest_stage(
+        is_historical_past = end_date < (date.today() - timedelta(days=30))
+        min_cov = 0.80 if is_historical_past else None
+
+        def _invoke_ingest() -> Optional[Dict[str, List[str]]]:
+            if min_cov is not None:
+                try:
+                    return self.orchestrator.run_ingest_stage(
+                        as_of_date=end_date,
+                        retry_attempts=2,
+                        retry_backoff_sec=30,
+                        min_settlement_coverage=min_cov,
+                    )
+                except TypeError:
+                    pass
+            return self.orchestrator.run_ingest_stage(
                 as_of_date=end_date,
                 retry_attempts=2,
                 retry_backoff_sec=30,
-            ),
+            )
+
+        universe_result = execute_with_rate_limit_retry(
+            _invoke_ingest,
             sleep_fn=self.sleep_fn,
         )
         self._ensure_spy_benchmark_cached(start_date=start_date, end_date=end_date)
