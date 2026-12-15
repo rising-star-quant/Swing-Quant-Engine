@@ -89,7 +89,7 @@ jobs:
           ENVIRONMENT: test
           DRY_RUN: 'true'
         run: |
-          python -m py_compile api/main.py src/api.py src/api_exporter.py src/storage.py src/schemas.py src/config.py
+          python -m py_compile api/main.py src/api_exporter.py src/storage.py src/schemas.py src/config.py
           pytest tests/test_api_contracts.py -v --tb=short
 
   build-and-deploy:

@@ -7,7 +7,6 @@ from uuid import UUID
 
 import pytest
 
-from src.api import _compute_next_scheduled_run_utc
 from src.api_exporter import SirixCloudExporter, StateStorageAdapter
 from src.config import get_settings
 from src.market_time import (
@@ -149,9 +148,6 @@ def test_next_scheduled_eod_run_utc_is_dst_aware_and_weekend_safe() -> None:
     # Before EOD on EDT Thursday (2026-07-16 15:00 EDT == 19:00Z) -> same day 16:45 EDT (20:45Z)
     ref_edt = datetime(2026, 7, 16, 19, 0, 0, tzinfo=timezone.utc)
     assert compute_next_eod_run_utc(ref_edt) == datetime(2026, 7, 16, 20, 45, 0, tzinfo=timezone.utc)
-    assert _compute_next_scheduled_run_utc(ref_edt) == datetime(
-        2026, 7, 16, 20, 45, 0, tzinfo=timezone.utc
-    )
 
     # After EOD on Friday just before Spring Forward (2026-03-06 18:00 EST == 23:00Z)
     # Next run is Monday 2026-03-09 16:45 EDT == 20:45Z (automatically shifts from EST to EDT!)
