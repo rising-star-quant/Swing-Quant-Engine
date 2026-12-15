@@ -3527,6 +3527,20 @@
       "benchmark_iwm_norm": 104.61,
       "benchmark_mdy_norm": 105.81,
       "epoch_id": "EPOCH_PROD_V2_1Y"
+    },
+    {
+      "date": "2026-12-15",
+      "raw_portfolio_value": 126826.87,
+      "portfolio_nav": 126826.87,
+      "sniper_nav": 107100.73,
+      "balanced_nav": 126826.87,
+      "trend_rider_nav": 117653.47,
+      "sniper_return_pct": 7.1007,
+      "balanced_return_pct": 26.8269,
+      "trend_rider_return_pct": 17.6535,
+      "benchmark_iwm_norm": 103.29,
+      "benchmark_mdy_norm": 104.25,
+      "epoch_id": "EPOCH_PROD_V2_1Y"
     }
   ]
 }
