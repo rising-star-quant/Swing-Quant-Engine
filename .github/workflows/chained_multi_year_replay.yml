@@ -1,0 +1,159 @@
+name: SIRIX — Chained Multi-Year EOD Replay (2021 -> 2026)
+
+on:
+  workflow_dispatch:
+    inputs:
+      epoch_id:
+        description: 'Target epoch identifier across all 6 chained years'
+        required: false
+        type: string
+        default: 'EPOCH_CHAINED_2021_2026'
+      final_end_date:
+        description: 'Final trading date of 2026 (YYYY-MM-DD)'
+        required: false
+        type: string
+        default: '2026-12-14'
+      experiment_mode:
+        description: 'Safe default (true): Non-destructive sandbox with per-year & cumulative scorecards (zero production mutations)'
+        required: false
+        type: boolean
+        default: true
+      confirm_overwrite:
+        description: 'CRITICAL SAFETY INTERLOCK: Required ONLY if experiment_mode=false (production cutover)'
+        required: false
+        type: boolean
+        default: false
+      execution_fill_mode:
+        description: 'Entry fill pricing model: next_day_open (realistic) or same_day_close (legacy)'
+        required: false
+        type: choice
+        default: 'next_day_open'
+        options:
+          - 'next_day_open'
+          - 'same_day_close'
+      apply_execution_slippage:
+        description: 'Deduct round-trip slippage on entry and exit fills (realistic default: true)'
+        required: false
+        type: boolean
+        default: true
+      enable_meta_labeling:
+        description: 'Enable Stage-2 500d rolling Meta-Labeling EV veto (recommended: true)'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  id-token: write
+
+concurrency:
+  group: ${{ inputs.experiment_mode && format('sirix-chained-exp-{0}', github.run_id) || 'sirix-eod-prod' }}
+  cancel-in-progress: false
+
+jobs:
+  replay_2021:
+    uses: ./.github/workflows/_replay_year_worker.yml
+    with:
+      year_label: '2021'
+      start_date: '2021-01-04'
+      end_date: '2021-12-31'
+      epoch_id: ${{ inputs.epoch_id }}
+      experiment_mode: ${{ inputs.experiment_mode }}
+      confirm_overwrite: ${{ inputs.confirm_overwrite }}
+      resume_mode: false
+      previous_artifact_name: ''
+      execution_fill_mode: ${{ inputs.execution_fill_mode }}
+      apply_execution_slippage: ${{ inputs.apply_execution_slippage }}
+      enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
+      is_final_year: false
+    secrets: inherit
+
+  replay_2022:
+    needs: [replay_2021]
+    uses: ./.github/workflows/_replay_year_worker.yml
+    with:
+      year_label: '2022'
+      start_date: '2021-01-04'
+      end_date: '2022-12-30'
+      epoch_id: ${{ inputs.epoch_id }}
+      experiment_mode: ${{ inputs.experiment_mode }}
+      confirm_overwrite: ${{ inputs.confirm_overwrite }}
+      resume_mode: true
+      previous_artifact_name: chained-state-${{ inputs.epoch_id }}-2021-${{ github.run_id }}
+      execution_fill_mode: ${{ inputs.execution_fill_mode }}
+      apply_execution_slippage: ${{ inputs.apply_execution_slippage }}
+      enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
+      is_final_year: false
+    secrets: inherit
+
+  replay_2023:
+    needs: [replay_2022]
+    uses: ./.github/workflows/_replay_year_worker.yml
+    with:
+      year_label: '2023'
+      start_date: '2021-01-04'
+      end_date: '2023-12-29'
+      epoch_id: ${{ inputs.epoch_id }}
+      experiment_mode: ${{ inputs.experiment_mode }}
+      confirm_overwrite: ${{ inputs.confirm_overwrite }}
+      resume_mode: true
+      previous_artifact_name: chained-state-${{ inputs.epoch_id }}-2022-${{ github.run_id }}
+      execution_fill_mode: ${{ inputs.execution_fill_mode }}
+      apply_execution_slippage: ${{ inputs.apply_execution_slippage }}
+      enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
+      is_final_year: false
+    secrets: inherit
+
+  replay_2024:
+    needs: [replay_2023]
+    uses: ./.github/workflows/_replay_year_worker.yml
+    with:
+      year_label: '2024'
+      start_date: '2021-01-04'
+      end_date: '2024-12-31'
+      epoch_id: ${{ inputs.epoch_id }}
+      experiment_mode: ${{ inputs.experiment_mode }}
+      confirm_overwrite: ${{ inputs.confirm_overwrite }}
+      resume_mode: true
+      previous_artifact_name: chained-state-${{ inputs.epoch_id }}-2023-${{ github.run_id }}
+      execution_fill_mode: ${{ inputs.execution_fill_mode }}
+      apply_execution_slippage: ${{ inputs.apply_execution_slippage }}
+      enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
+      is_final_year: false
+    secrets: inherit
+
+  replay_2025:
+    needs: [replay_2024]
+    uses: ./.github/workflows/_replay_year_worker.yml
+    with:
+      year_label: '2025'
+      start_date: '2021-01-04'
+      end_date: '2025-12-31'
+      epoch_id: ${{ inputs.epoch_id }}
+      experiment_mode: ${{ inputs.experiment_mode }}
+      confirm_overwrite: ${{ inputs.confirm_overwrite }}
+      resume_mode: true
+      previous_artifact_name: chained-state-${{ inputs.epoch_id }}-2024-${{ github.run_id }}
+      execution_fill_mode: ${{ inputs.execution_fill_mode }}
+      apply_execution_slippage: ${{ inputs.apply_execution_slippage }}
+      enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
+      is_final_year: false
+    secrets: inherit
+
+  replay_2026:
+    needs: [replay_2025]
+    uses: ./.github/workflows/_replay_year_worker.yml
+    with:
+      year_label: '2026'
+      start_date: '2021-01-04'
+      end_date: ${{ inputs.final_end_date }}
+      epoch_id: ${{ inputs.epoch_id }}
+      experiment_mode: ${{ inputs.experiment_mode }}
+      confirm_overwrite: ${{ inputs.confirm_overwrite }}
+      resume_mode: true
+      previous_artifact_name: chained-state-${{ inputs.epoch_id }}-2025-${{ github.run_id }}
+      execution_fill_mode: ${{ inputs.execution_fill_mode }}
+      apply_execution_slippage: ${{ inputs.apply_execution_slippage }}
+      enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
+      is_final_year: true
+    secrets: inherit

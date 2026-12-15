@@ -1,0 +1,269 @@
+name: SIRIX — Reusable Single-Year Replay Worker
+
+on:
+  workflow_call:
+    inputs:
+      year_label:
+        description: 'Short label for this year segment (e.g. 2021, 2022, ..., 2026)'
+        required: true
+        type: string
+      start_date:
+        description: 'Origin start date of the chained epoch (e.g. 2021-01-04)'
+        required: true
+        type: string
+      end_date:
+        description: 'Final trading date of this year segment (e.g. 2021-12-31)'
+        required: true
+        type: string
+      epoch_id:
+        description: 'Shared epoch identifier across all chained years'
+        required: true
+        type: string
+      experiment_mode:
+        description: 'Non-destructive sandbox mode (no GCS/Git/Telegram production mutations)'
+        required: false
+        type: boolean
+        default: true
+      confirm_overwrite:
+        description: 'Safety interlock required only when experiment_mode is false'
+        required: false
+        type: boolean
+        default: false
+      resume_mode:
+        description: 'Resume from previous year checkpoint (false for first year, true for subsequent years)'
+        required: false
+        type: boolean
+        default: false
+      previous_artifact_name:
+        description: 'Artifact name uploaded by the previous year job (when experiment_mode=true and resume_mode=true)'
+        required: false
+        type: string
+        default: ''
+      execution_fill_mode:
+        description: 'Entry fill pricing model: next_day_open or same_day_close'
+        required: false
+        type: string
+        default: 'next_day_open'
+      apply_execution_slippage:
+        description: 'Deduct round-trip slippage on entry and exit fills'
+        required: false
+        type: boolean
+        default: true
+      enable_meta_labeling:
+        description: 'Enable Stage-2 500d walk-forward Meta-Labeling EV veto'
+        required: false
+        type: boolean
+        default: true
+      is_final_year:
+        description: 'True on the final year job (enables final Telegram summary & cutover commit when experiment_mode=false)'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  id-token: write
+
+env:
+  PYTHON_VERSION: '3.11'
+  TZ: 'UTC'
+
+jobs:
+  run-year-slice:
+    name: Year ${{ inputs.year_label }} (${{ inputs.start_date }} -> ${{ inputs.end_date }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      HAS_GCP_SA_KEY: ${{ secrets.GCP_SA_KEY != '' && 'true' || 'false' }}
+
+    steps:
+      - name: Stage 0 — Safety Interlock Verification
+        if: ${{ !inputs.experiment_mode && !inputs.confirm_overwrite }}
+        run: |
+          echo "::error::REPLAY_ABORTED: confirm_overwrite must be true when experiment_mode is false."
+          exit 1
+
+      - name: Stage 1 — Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Stage 1 — Set Up Python ${{ env.PYTHON_VERSION }} with Pip Cache
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+          cache-dependency-path: 'requirements.txt'
+
+      - name: Stage 1 — Install Pinned Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          if [ -f "requirements-api.txt" ]; then
+            pip install -r requirements-api.txt
+          fi
+
+      - name: Stage 1 — Authenticate to Google Cloud via Workload Identity Federation (OIDC)
+        if: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Stage 2 — Resolve Provider & Feed Cache Scope
+        id: cache_scope
+        env:
+          HAS_ALPACA_KEY: ${{ secrets.ALPACA_API_KEY != '' && 'true' || 'false' }}
+          HAS_ALPACA_SECRET: ${{ secrets.ALPACA_SECRET_KEY != '' && 'true' || 'false' }}
+          ALPACA_FEED_VAR: ${{ vars.ALPACA_DATA_FEED || 'iex' }}
+        run: |
+          if [ "${HAS_ALPACA_KEY}" = "true" ] && [ "${HAS_ALPACA_SECRET}" = "true" ]; then
+            FEED_CLEAN="$(echo "${ALPACA_FEED_VAR}" | tr '[:upper:]' '[:lower:]' | xargs)"
+            [ -z "${FEED_CLEAN}" ] && FEED_CLEAN="iex"
+            echo "provider_tag=alpaca" >> "${GITHUB_OUTPUT}"
+            echo "feed_tag=${FEED_CLEAN}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "provider_tag=yfinance" >> "${GITHUB_OUTPUT}"
+            echo "feed_tag=default" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Stage 3 — Restore Previous Year Experiment State Artifact
+        if: ${{ inputs.experiment_mode && inputs.resume_mode && inputs.previous_artifact_name != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.previous_artifact_name }}
+          path: data/experiments/${{ inputs.epoch_id }}
+
+      - name: Stage 4 — Execute Year ${{ inputs.year_label }} Chronological Replay Slice
+        env:
+          PYTHONPATH: .
+          ENVIRONMENT: ${{ inputs.experiment_mode && 'sandbox' || 'production' }}
+          DRY_RUN: 'false'
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          ALPACA_DATA_FEED: ${{ steps.cache_scope.outputs.feed_tag || vars.ALPACA_DATA_FEED || 'iex' }}
+          TELEGRAM_BOT_TOKEN: ${{ (inputs.experiment_mode || !inputs.is_final_year) && '' || secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ (inputs.experiment_mode || !inputs.is_final_year) && '' || secrets.TELEGRAM_CHAT_ID }}
+          JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY }}
+          SIRIX_GCS_BUCKET: ${{ inputs.experiment_mode && '' || (vars.SIRIX_GCS_BUCKET || vars.GCS_BUCKET_NAME || secrets.SIRIX_GCS_BUCKET || secrets.GCS_BUCKET_NAME || 'sirix-quant-state-prod') }}
+          GCS_BUCKET_NAME: ${{ inputs.experiment_mode && '' || (vars.SIRIX_GCS_BUCKET || vars.GCS_BUCKET_NAME || secrets.SIRIX_GCS_BUCKET || secrets.GCS_BUCKET_NAME || 'sirix-quant-state-prod') }}
+          INTERNAL_SCHEDULER_TOKEN: ${{ secrets.INTERNAL_SCHEDULER_TOKEN }}
+          SIRIX_CLOUD_RUN_URL: ${{ vars.SIRIX_CLOUD_RUN_URL || secrets.SIRIX_CLOUD_RUN_URL }}
+          ENABLE_META_LABELING: ${{ inputs.enable_meta_labeling && 'true' || 'false' }}
+          REPLAY_START_DATE: ${{ inputs.start_date }}
+          REPLAY_END_DATE: ${{ inputs.end_date }}
+          REPLAY_EPOCH_ID: ${{ inputs.epoch_id }}
+          REPLAY_EXPERIMENT_MODE: ${{ inputs.experiment_mode && 'true' || 'false' }}
+          REPLAY_CONFIRM_OVERWRITE: ${{ inputs.confirm_overwrite && 'true' || 'false' }}
+          REPLAY_RESUME_MODE: ${{ inputs.resume_mode && 'true' || 'false' }}
+          REPLAY_EXECUTION_FILL_MODE: ${{ inputs.execution_fill_mode }}
+          REPLAY_APPLY_SLIPPAGE: ${{ inputs.apply_execution_slippage && 'true' || 'false' }}
+          REPLAY_IS_FINAL_YEAR: ${{ inputs.is_final_year && 'true' || 'false' }}
+        run: |
+          ARGS=(
+            "--start-date" "${REPLAY_START_DATE}"
+            "--end-date" "${REPLAY_END_DATE}"
+            "--epoch-id" "${REPLAY_EPOCH_ID}"
+            "--execution-fill-mode" "${REPLAY_EXECUTION_FILL_MODE}"
+          )
+          if [ "${REPLAY_APPLY_SLIPPAGE}" != "true" ]; then
+            ARGS+=("--no-execution-slippage")
+          fi
+          if [ "${REPLAY_EXPERIMENT_MODE}" = "true" ]; then
+            ARGS+=("--experiment-mode" "--experiment-output-dir" "data/experiments/${REPLAY_EPOCH_ID}")
+          elif [ "${REPLAY_CONFIRM_OVERWRITE}" = "true" ]; then
+            ARGS+=("--confirm-overwrite")
+          fi
+          if [ "${REPLAY_RESUME_MODE}" = "true" ]; then
+            ARGS+=("--resume-mode")
+          fi
+          if [ "${REPLAY_EXPERIMENT_MODE}" = "true" ] || [ "${REPLAY_IS_FINAL_YEAR}" != "true" ]; then
+            ARGS+=("--no-final-telegram-summary")
+          fi
+
+          python -m src.replay_runner "${ARGS[@]}"
+
+          if [ "${REPLAY_EXPERIMENT_MODE}" = "true" ] && [ -f "data/experiments/${REPLAY_EPOCH_ID}/scorecard.md" ]; then
+            cat "data/experiments/${REPLAY_EPOCH_ID}/scorecard.md" >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Stage 4B — Upload Year ${{ inputs.year_label }} Chained State & Scorecard Artifact
+        if: ${{ success() && inputs.experiment_mode }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: chained-state-${{ inputs.epoch_id }}-${{ inputs.year_label }}-${{ github.run_id }}
+          path: data/experiments/${{ inputs.epoch_id }}
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Stage 5 — Final Production Cutover Git Commit & Cache Invalidation
+        if: ${{ success() && !inputs.experiment_mode && inputs.is_final_year }}
+        env:
+          REPLAY_START_DATE: ${{ inputs.start_date }}
+          REPLAY_END_DATE: ${{ inputs.end_date }}
+          REPLAY_EPOCH_ID: ${{ inputs.epoch_id }}
+          INTERNAL_SCHEDULER_TOKEN: ${{ secrets.INTERNAL_SCHEDULER_TOKEN }}
+          SIRIX_CLOUD_RUN_URL: ${{ vars.SIRIX_CLOUD_RUN_URL || secrets.SIRIX_CLOUD_RUN_URL }}
+        run: |
+          set -euo pipefail
+          git config --local user.name "sirix-quant-bot[bot]"
+          git config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          STAGE_DIR="$(mktemp -d)"
+          trap 'rm -rf "${STAGE_DIR}"' EXIT
+
+          TRACKED_PATHS=(
+            "data/cache/active_universe.json"
+            "data/virtual_portfolio.json"
+            "data/eod_heartbeat.json"
+            "data/equity_curve.json"
+            "data/state/virtual_portfolio.json"
+            "data/state/eod_heartbeat.json"
+            "data/state/eod_telemetry.json"
+            "data/state/equity_curve.json"
+            "data/state/equity_history.json"
+          )
+
+          for rel_path in "${TRACKED_PATHS[@]}"; do
+            if [ -f "${rel_path}" ]; then
+              mkdir -p "${STAGE_DIR}/$(dirname "${rel_path}")"
+              cp -p "${rel_path}" "${STAGE_DIR}/${rel_path}"
+            fi
+          done
+
+          for attempt in 1 2 3; do
+            git fetch origin "${GITHUB_REF_NAME}" --depth=1
+            git reset --hard FETCH_HEAD
+
+            ADDED_PATHS=()
+            for rel_path in "${TRACKED_PATHS[@]}"; do
+              if [ -f "${STAGE_DIR}/${rel_path}" ]; then
+                mkdir -p "$(dirname "${rel_path}")"
+                cp -p "${STAGE_DIR}/${rel_path}" "${rel_path}"
+                ADDED_PATHS+=("${rel_path}")
+              fi
+            done
+
+            if [ "${#ADDED_PATHS[@]}" -eq 0 ]; then
+              exit 0
+            fi
+
+            git add -- "${ADDED_PATHS[@]}"
+            if git diff --cached --quiet; then
+              break
+            fi
+
+            git commit -m "chore(replay): chained multi-year cutover ${REPLAY_EPOCH_ID} (${REPLAY_START_DATE} -> ${REPLAY_END_DATE}) [skip ci]"
+            if git push origin "HEAD:${GITHUB_REF_NAME}"; then
+              break
+            fi
+            if [ "${attempt}" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 2
+          done
+
+          if [ -n "${SIRIX_CLOUD_RUN_URL:-}" ] && [ -n "${INTERNAL_SCHEDULER_TOKEN:-}" ]; then
+            curl -fsS -X POST "${SIRIX_CLOUD_RUN_URL%/}/api/internal/trigger-eod" \
+              -H "X-Sirix-Scheduler-Token: ${INTERNAL_SCHEDULER_TOKEN}" || true
+          fi
