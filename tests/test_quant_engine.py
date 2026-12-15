@@ -1729,6 +1729,112 @@ def test_earnings_blackout_service_pit_window_cache_and_fail_open(tmp_path: Path
     assert (is_blk_err, next_ed_err, days_err) == (False, None, None)
 
 
+def test_daily_eod_preserves_epoch_id_and_appends_equity_curve_point(tmp_path: Path) -> None:
+    """
+    Regression test for PR #19:
+    Ensures daily EOD `_load_initialized_state` preserves `epoch_id` (never resets to EPOCH_001)
+    and `_persist_production_state_and_heartbeat` appends today's multi-lens NAV point into
+    `data/equity_curve.json`, `data/state/equity_curve.json`, and `data/state/equity_history.json`.
+    """
+    import json
+    from src.config import get_settings
+    from src.main import QuantPipelineOrchestrator
+    from src.schemas import LENS_PORTFOLIO_IDS, MultiTenantStateStoreSchema
+
+    data_dir = tmp_path / "data"
+    state_dir = data_dir / "state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+
+    # Seed existing equity_curve.json with 1 prior point under EPOCH_PROD_V2_1Y
+    prior_point = {
+        "date": "2026-12-11",
+        "raw_portfolio_value": 126001.13,
+        "portfolio_nav": 126001.13,
+        "sniper_nav": 105966.53,
+        "balanced_nav": 126001.13,
+        "trend_rider_nav": 118174.27,
+        "sniper_return_pct": 5.9665,
+        "balanced_return_pct": 26.0011,
+        "trend_rider_return_pct": 18.1743,
+        "benchmark_iwm_norm": 105.53,
+        "benchmark_mdy_norm": 106.66,
+        "epoch_id": "EPOCH_PROD_V2_1Y",
+    }
+    (state_dir / "equity_curve.json").write_text(
+        json.dumps({"points": [prior_point]}), encoding="utf-8"
+    )
+
+    uid = uuid4()
+    portfolios = {
+        LENS_PORTFOLIO_IDS["sniper"]: VirtualPortfolioLedgerSchema(
+            portfolio_id=LENS_PORTFOLIO_IDS["sniper"],
+            user_id=uid,
+            lens_id="sniper",
+            as_of_date=date(2026, 12, 14),
+            cash_balance=106537.73,
+            total_equity=106537.73,
+            subscribed_indices=["RUT_2000", "SP_400"],
+        ),
+        LENS_PORTFOLIO_IDS["balanced"]: VirtualPortfolioLedgerSchema(
+            portfolio_id=LENS_PORTFOLIO_IDS["balanced"],
+            user_id=uid,
+            lens_id="balanced",
+            as_of_date=date(2026, 12, 14),
+            cash_balance=126390.85,
+            total_equity=126390.85,
+            subscribed_indices=["RUT_2000", "SP_400"],
+        ),
+        LENS_PORTFOLIO_IDS["trend_rider"]: VirtualPortfolioLedgerSchema(
+            portfolio_id=LENS_PORTFOLIO_IDS["trend_rider"],
+            user_id=uid,
+            lens_id="trend_rider",
+            as_of_date=date(2026, 12, 14),
+            cash_balance=118126.43,
+            total_equity=118126.43,
+            subscribed_indices=["RUT_2000", "SP_400"],
+        ),
+    }
+
+    settings = get_settings().model_copy(
+        update={
+            "environment": "test",
+            "virtual_portfolio_path": data_dir / "virtual_portfolio.json",
+        }
+    )
+    orch = QuantPipelineOrchestrator(settings=settings)
+    seed_state = MultiTenantStateStoreSchema(
+        epoch_id="EPOCH_PROD_V2_1Y",
+        index_registry=orch.state_repo.load_state().index_registry,
+        tenant_portfolios=portfolios,
+    )
+    orch.state_repo.save_state(seed_state)
+
+    loaded_state, _ = orch._load_initialized_state(date(2026, 12, 14))
+    assert loaded_state.epoch_id == "EPOCH_PROD_V2_1Y"
+
+    orch._persist_production_state_and_heartbeat(
+        state=loaded_state,
+        target_date=date(2026, 12, 14),
+        active_data_provider="alpaca",
+        alpaca_data_feed="iex",
+    )
+
+    for rel in (
+        data_dir / "equity_curve.json",
+        state_dir / "equity_curve.json",
+        state_dir / "equity_history.json",
+    ):
+        assert rel.is_file()
+        pts = json.loads(rel.read_text(encoding="utf-8"))["points"]
+        assert len(pts) == 2
+        assert pts[-1]["date"] == "2026-12-14"
+        assert pts[-1]["epoch_id"] == "EPOCH_PROD_V2_1Y"
+        assert pts[-1]["balanced_nav"] == 126390.85
+        assert pts[-1]["sniper_nav"] == 106537.73
+        assert pts[-1]["trend_rider_nav"] == 118126.43
+
+
+
 
 
 
