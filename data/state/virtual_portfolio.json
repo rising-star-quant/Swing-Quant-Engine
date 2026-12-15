@@ -2,11 +2,11 @@
   "schema_version": "1.0.0",
   "epoch_id": "EPOCH_PROD_V2_1Y",
   "state_revision_id": "433b8f9b-8321-40f7-92bb-61e139ac2702",
-  "last_updated_utc": "2026-12-14T21:22:35.463017Z",
+  "last_updated_utc": "2026-12-15T15:48:18.434408Z",
   "index_registry": {
     "RUT_2000": {
       "index_id": "RUT_2000",
-      "display_name": "Russell 2000 Small-Cap Index",
+      "display_name": "US Secondary-Liquidity Equities (Small-Cap Tier)",
       "benchmark_ticker": "IWM",
       "tier": "SMALL_CAP",
       "is_active": true,
@@ -27,7 +27,7 @@
     },
     "SP_400": {
       "index_id": "SP_400",
-      "display_name": "S&P MidCap 400 Index",
+      "display_name": "US High-Liquidity Equities (Large & Mid-Cap Tier)",
       "benchmark_ticker": "MDY",
       "tier": "MID_CAP",
       "is_active": true,
@@ -72,7 +72,7 @@
     "00000000-0000-4000-8000-000000000201": {
       "portfolio_id": "00000000-0000-4000-8000-000000000201",
       "user_id": "00000000-0000-4000-8000-000000000001",
-      "portfolio_name": "SIRIX \ud83c\udfaf Sniper (EPOCH_PROD_V2_1Y)",
+      "portfolio_name": "SIRIX 🎯 Sniper (EPOCH_PROD_V2_1Y)",
       "lens_id": "sniper",
       "as_of_date": "2026-12-14",
       "cash_balance": 85719.71,
@@ -101,7 +101,7 @@
           "highest_close_since_entry": 120.69,
           "take_profit_price": 135.965,
           "current_price": 119.01,
-          "bars_held": 3,
+          "bars_held": 4,
           "max_holding_bars": 10,
           "initial_risk_dollars": 536.8,
           "meta_conviction_scalar": 1.1716
@@ -120,7 +120,7 @@
           "highest_close_since_entry": 19.2,
           "take_profit_price": 21.0027,
           "current_price": 19.2,
-          "bars_held": 3,
+          "bars_held": 4,
           "max_holding_bars": 10,
           "initial_risk_dollars": 537.58,
           "meta_conviction_scalar": 1.1091
@@ -2308,7 +2308,7 @@
     "00000000-0000-4000-8000-000000000101": {
       "portfolio_id": "00000000-0000-4000-8000-000000000101",
       "user_id": "00000000-0000-4000-8000-000000000001",
-      "portfolio_name": "SIRIX \u2696\ufe0f Balanced (EPOCH_PROD_V2_1Y)",
+      "portfolio_name": "SIRIX ⚖️ Balanced (EPOCH_PROD_V2_1Y)",
       "lens_id": "balanced",
       "as_of_date": "2026-12-14",
       "cash_balance": 81707.93,
@@ -2337,7 +2337,7 @@
           "highest_close_since_entry": 36.72,
           "take_profit_price": 40.3537,
           "current_price": 33.645,
-          "bars_held": 9,
+          "bars_held": 10,
           "max_holding_bars": 14,
           "initial_risk_dollars": 634.5,
           "meta_conviction_scalar": 1.1283
@@ -2356,7 +2356,7 @@
           "highest_close_since_entry": 16.73,
           "take_profit_price": 18.2783,
           "current_price": 16.73,
-          "bars_held": 9,
+          "bars_held": 10,
           "max_holding_bars": 14,
           "initial_risk_dollars": 635.29,
           "meta_conviction_scalar": 1.0574
@@ -2375,7 +2375,7 @@
           "highest_close_since_entry": 64.25,
           "take_profit_price": 72.6928,
           "current_price": 62.825,
-          "bars_held": 9,
+          "bars_held": 10,
           "max_holding_bars": 14,
           "initial_risk_dollars": 632.66,
           "meta_conviction_scalar": 1.0675
@@ -2394,7 +2394,7 @@
           "highest_close_since_entry": 120.69,
           "take_profit_price": 140.3294,
           "current_price": 119.01,
-          "bars_held": 3,
+          "bars_held": 4,
           "max_holding_bars": 14,
           "initial_risk_dollars": 628.46,
           "meta_conviction_scalar": 1.1716
@@ -2413,7 +2413,7 @@
           "highest_close_since_entry": 19.2,
           "take_profit_price": 21.6249,
           "current_price": 19.2,
-          "bars_held": 3,
+          "bars_held": 4,
           "max_holding_bars": 14,
           "initial_risk_dollars": 634.64,
           "meta_conviction_scalar": 1.1091
@@ -4567,11 +4567,11 @@
     "00000000-0000-4000-8000-000000000203": {
       "portfolio_id": "00000000-0000-4000-8000-000000000203",
       "user_id": "00000000-0000-4000-8000-000000000001",
-      "portfolio_name": "SIRIX \ud83c\udf0a Trend Rider (EPOCH_PROD_V2_1Y)",
+      "portfolio_name": "SIRIX 🌊 Trend Rider (EPOCH_PROD_V2_1Y)",
       "lens_id": "trend_rider",
       "as_of_date": "2026-12-14",
       "cash_balance": 70785.46,
-      "total_equity": 118126.43,
+      "total_equity": 118104.7,
       "peak_equity": 133058.33,
       "max_risk_per_trade_pct": 0.01,
       "max_portfolio_heat_pct": 0.06,
@@ -4596,7 +4596,7 @@
           "highest_close_since_entry": 270.49,
           "take_profit_price": null,
           "current_price": 261.61,
-          "bars_held": 31,
+          "bars_held": 32,
           "max_holding_bars": 60,
           "initial_risk_dollars": 553.38,
           "meta_conviction_scalar": 0.9566
@@ -4614,8 +4614,8 @@
           "trailing_stop_price": 179.8947,
           "highest_close_since_entry": 192.69,
           "take_profit_price": null,
-          "current_price": 182.51,
-          "bars_held": 31,
+          "current_price": 182.1,
+          "bars_held": 32,
           "max_holding_bars": 60,
           "initial_risk_dollars": 561.67,
           "meta_conviction_scalar": 0.9442
@@ -4634,7 +4634,7 @@
           "highest_close_since_entry": 94.01,
           "take_profit_price": null,
           "current_price": 93.68,
-          "bars_held": 29,
+          "bars_held": 30,
           "max_holding_bars": 60,
           "initial_risk_dollars": 590.37,
           "meta_conviction_scalar": 1.0126
@@ -4653,7 +4653,7 @@
           "highest_close_since_entry": 50.11,
           "take_profit_price": null,
           "current_price": 45.395,
-          "bars_held": 29,
+          "bars_held": 30,
           "max_holding_bars": 60,
           "initial_risk_dollars": 544.06,
           "meta_conviction_scalar": 0.9176
@@ -4672,7 +4672,7 @@
           "highest_close_since_entry": 81.32,
           "take_profit_price": null,
           "current_price": 74.175,
-          "bars_held": 27,
+          "bars_held": 28,
           "max_holding_bars": 60,
           "initial_risk_dollars": 207.53,
           "meta_conviction_scalar": 1.0218
@@ -4691,7 +4691,7 @@
           "highest_close_since_entry": 25.2,
           "take_profit_price": null,
           "current_price": 23.47,
-          "bars_held": 24,
+          "bars_held": 25,
           "max_holding_bars": 60,
           "initial_risk_dollars": 591.89,
           "meta_conviction_scalar": 1.1084
@@ -4710,7 +4710,7 @@
           "highest_close_since_entry": 45.3,
           "take_profit_price": null,
           "current_price": 44.6,
-          "bars_held": 9,
+          "bars_held": 10,
           "max_holding_bars": 60,
           "initial_risk_dollars": 592.21,
           "meta_conviction_scalar": 1.25
