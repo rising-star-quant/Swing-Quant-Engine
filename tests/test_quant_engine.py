@@ -1834,6 +1834,100 @@ def test_daily_eod_preserves_epoch_id_and_appends_equity_curve_point(tmp_path: P
         assert pts[-1]["trend_rider_nav"] == 118126.43
 
 
+def test_reconciler_next_day_open_override_and_round_trip_slippage() -> None:
+    """
+    Phase 3A: Verifies that `allocate_new_signals` fills at `entry_price_override_map`
+    (Next-Day Open) plus one-way entry slippage, shifts barriers accordingly, and
+    `reconcile_open_positions` deducts one-way exit slippage on position close.
+    """
+    from src.config import get_settings
+
+    settings = get_settings().model_copy(
+        update={
+            "environment": "test",
+            "round_trip_slippage_bps": 20.0,  # 10 bps entry + 10 bps exit
+            "apply_execution_slippage": False,
+            "enable_drawdown_risk_throttle": False,
+        }
+    )
+    reconciler = TenantPortfolioReconciler(settings=settings)
+    uid = uuid4()
+    as_of = date(2026, 12, 10)
+    next_day = date(2026, 12, 11)
+
+    ledger = VirtualPortfolioLedgerSchema(
+        portfolio_id=uuid4(),
+        user_id=uid,
+        as_of_date=as_of,
+        cash_balance=100_000.0,
+        total_equity=100_000.0,
+        subscribed_indices=["SP_400"],
+    )
+    sig = DirectionalSignalSchema(
+        as_of_date=as_of,
+        ticker="GAPX",
+        index_id="SP_400",
+        side=1,
+        close_price=100.0,
+        atr_14=2.0,
+        adv_30d=1_000_000.0,
+        estimated_relative_spread=0.001,
+        vol_adj_momentum=2.0,
+        volume_zscore=2.0,
+        norm_relative_strength=1.5,
+        primary_score=90.0,
+    )
+    meta_sig = MetaLabeledSignalSchema(
+        primary_signal=sig,
+        backtest_lookback_days=500,
+        historical_sample_size=20,
+        historical_win_rate=0.6,
+        historical_ev_r_multiple=0.75,
+        meta_conviction_scalar=1.0,
+        is_approved=True,
+        initial_stop_price=96.0,
+        take_profit_price=108.0,
+        max_holding_bars=14,
+    )
+
+    # Overnight gap up from $100 close to $105 open + 10 bps entry slippage => $105.1050
+    opened = reconciler.allocate_new_signals(
+        ledger=ledger,
+        approved_signals=[meta_sig],
+        as_of_date=as_of,
+        entry_price_override_map={"GAPX": 105.0},
+        apply_slippage=True,
+    )
+    assert len(opened) == 1
+    pos = opened[0]
+    assert pos.entry_price == pytest.approx(105.105, abs=1e-4)
+    assert pos.initial_stop_price == pytest.approx(101.105, abs=1e-4)
+    assert pos.take_profit_price == pytest.approx(113.105, abs=1e-4)
+
+    # Next day hits take-profit at $113.105; exit slippage deducts 10 bps => $112.9919
+    exit_df = pd.DataFrame(
+        {
+            "Open": [106.0],
+            "High": [115.0],
+            "Low": [105.5],
+            "Close": [114.0],
+            "Volume": [1_200_000],
+            "ATR_14": [2.0],
+        },
+        index=pd.DatetimeIndex([pd.Timestamp(next_day)]),
+    )
+    closed = reconciler.reconcile_open_positions(
+        ledger=ledger,
+        ohlcv_map={"GAPX": exit_df},
+        index_registry={},
+        as_of_date=next_day,
+        apply_slippage=True,
+    )
+    assert len(closed) == 1
+    assert closed[0].exit_reason == ExitReason.UPPER_BARRIER_TP
+    assert closed[0].exit_price == pytest.approx(113.105 * (1.0 - 0.001), abs=1e-3)
+
+
 
 
 

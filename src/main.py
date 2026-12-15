@@ -1408,6 +1408,8 @@ class QuantPipelineOrchestrator:
         as_of_date: Optional[date] = None,
         synced_constituents_map: Optional[Dict[str, List[str]]] = None,
         skip_live_quotes: bool = False,
+        entry_price_override_map: Optional[Dict[str, float]] = None,
+        apply_slippage: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """
         Standalone Stage 3 (`--stage evaluate` / `QUANT_EVALUATION_AND_PERSIST`):
@@ -1657,6 +1659,7 @@ class QuantPipelineOrchestrator:
                     ohlcv_map=tenant_open_ohlcv,
                     index_registry=state.index_registry,
                     as_of_date=target_date,
+                    apply_slippage=apply_slippage,
                 )
             )
 
@@ -1683,6 +1686,8 @@ class QuantPipelineOrchestrator:
                     as_of_date=target_date,
                     audit_records=audit_records,
                     data_provider=active_data_provider,
+                    entry_price_override_map=entry_price_override_map,
+                    apply_slippage=apply_slippage,
                 )
             )
 
@@ -2009,6 +2014,8 @@ class QuantPipelineOrchestrator:
         skip_telegram: bool = False,
         skip_ingestion: bool = False,
         preloaded_constituents_map: Optional[Dict[str, List[str]]] = None,
+        entry_price_override_map: Optional[Dict[str, float]] = None,
+        apply_slippage: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """
         Executes the daily EOD quantitative execution cycle:
@@ -2110,6 +2117,8 @@ class QuantPipelineOrchestrator:
                 as_of_date=target_date,
                 synced_constituents_map=synced_constituents_map,
                 skip_live_quotes=skip_ingestion,
+                entry_price_override_map=entry_price_override_map,
+                apply_slippage=apply_slippage,
             )
 
             # -----------------------------------------------------------------

@@ -1078,17 +1078,36 @@ class MetaLabelingBacktestEngine:
                     idx += 1
                     continue
 
-                initial_risk_per_share = k_stop * atr_entry
-                initial_stop = c_entry - initial_risk_per_share
-                take_profit = c_entry + (k_profit * atr_entry)
-                trailing_stop = initial_stop
-                highest_close = c_entry
+                fill_mode = str(
+                    getattr(self.settings, "execution_fill_mode", "next_day_open")
+                ).strip().lower()
+                if fill_mode == "next_day_open":
+                    if (idx + 1) >= n_bars:
+                        idx += 1
+                        continue
+                    next_open = opens[idx + 1]
+                    if math.isnan(next_open) or next_open <= 0.0:
+                        idx += 1
+                        continue
+                    entry_fill = float(next_open)
+                    step_start = 1
+                else:
+                    entry_fill = float(c_entry)
+                    step_start = 1
 
-                exit_price = c_entry
+                initial_risk_per_share = k_stop * atr_entry
+                initial_stop = entry_fill - initial_risk_per_share
+                take_profit = entry_fill + (k_profit * atr_entry)
+                trailing_stop = initial_stop
+                highest_close = entry_fill
+
+                exit_price = entry_fill
                 bars_elapsed = 0
 
-                for step in range(1, max_holding_bars + 1):
+                for step in range(step_start, max_holding_bars + 1):
                     f_idx = idx + step
+                    if f_idx >= n_bars:
+                        break
                     bars_elapsed = step
                     o_t = opens[f_idx]
                     h_t = highs[f_idx]
@@ -1118,7 +1137,7 @@ class MetaLabelingBacktestEngine:
                     if candidate_stop > trailing_stop:
                         trailing_stop = candidate_stop
 
-                r_mult = (exit_price - c_entry) / initial_risk_per_share
+                r_mult = (exit_price - entry_fill) / initial_risk_per_share
                 realized_r_multiples.append(float(r_mult))
                 # Advance past the trade exit bar to prevent overlapping auto-correlated samples
                 idx += max(1, bars_elapsed + 1)
@@ -1433,6 +1452,7 @@ class TenantPortfolioReconciler:
         index_registry: Dict[str, IndexConfigSchema],
         as_of_date: date,
         style_policy: Optional[StylePolicyConfig] = None,
+        apply_slippage: Optional[bool] = None,
     ) -> List[ClosedTradeAuditSchema]:
         """
         Reconciles all currently open positions in `ledger` against `as_of_date` market bars.
@@ -1445,6 +1465,17 @@ class TenantPortfolioReconciler:
         closed_today: List[ClosedTradeAuditSchema] = []
         as_of_ts = pd.Timestamp(as_of_date)
         policy = self._resolve_style_policy(ledger, style_policy)
+        effective_apply_slippage = (
+            bool(apply_slippage)
+            if apply_slippage is not None
+            else bool(getattr(self.settings, "apply_execution_slippage", False))
+        )
+        one_way_slip_frac = (
+            max(0.0, float(getattr(self.settings, "round_trip_slippage_bps", 15.0)))
+            / 20_000.0
+            if effective_apply_slippage
+            else 0.0
+        )
 
         for ticker in list(ledger.open_positions.keys()):
             pos = ledger.open_positions[ticker]
@@ -1511,6 +1542,10 @@ class TenantPortfolioReconciler:
                 exit_price = round(close_t, 4)
 
             if exit_reason is not None:
+                if one_way_slip_frac > 0.0:
+                    exit_price = round(
+                        max(0.01, exit_price * (1.0 - one_way_slip_frac)), 4
+                    )
                 new_bars_held = pos.bars_held + 1
                 proceeds = round(pos.shares * exit_price, 2)
                 cost_basis = round(pos.shares * pos.entry_price, 2)
@@ -1578,6 +1613,8 @@ class TenantPortfolioReconciler:
         audit_records: Optional[Dict[str, TickerAuditRecordSchema]] = None,
         data_provider: str = "alpaca",
         style_policy: Optional[StylePolicyConfig] = None,
+        entry_price_override_map: Optional[Dict[str, float]] = None,
+        apply_slippage: Optional[bool] = None,
     ) -> List[TripleBarrierPositionSchema]:
         """
         Sizes and opens new Triple-Barrier virtual positions from `approved_signals`
@@ -1594,6 +1631,17 @@ class TenantPortfolioReconciler:
         opened_today: List[TripleBarrierPositionSchema] = []
         subscribed = {idx.upper() for idx in ledger.subscribed_indices}
         policy = self._resolve_style_policy(ledger, style_policy)
+        effective_apply_slippage = (
+            bool(apply_slippage)
+            if apply_slippage is not None
+            else bool(getattr(self.settings, "apply_execution_slippage", False))
+        )
+        one_way_slip_frac = (
+            max(0.0, float(getattr(self.settings, "round_trip_slippage_bps", 15.0)))
+            / 20_000.0
+            if effective_apply_slippage
+            else 0.0
+        )
 
         max_open_slots = (
             policy.max_open_positions
@@ -1675,7 +1723,16 @@ class TenantPortfolioReconciler:
                         )
                 continue
 
-            entry_price = sig.primary_signal.close_price
+            base_entry_price = sig.primary_signal.close_price
+            if entry_price_override_map is not None:
+                override_px = entry_price_override_map.get(ticker.strip().upper())
+                if override_px is not None and float(override_px) > 0.0:
+                    base_entry_price = float(override_px)
+            entry_price = (
+                round(base_entry_price * (1.0 + one_way_slip_frac), 4)
+                if one_way_slip_frac > 0.0
+                else round(base_entry_price, 4)
+            )
             entry_atr = sig.primary_signal.atr_14
 
             if policy is not None:
@@ -1689,8 +1746,13 @@ class TenantPortfolioReconciler:
                 )
                 holding_bars = policy.max_holding_bars
             else:
-                stop_price = sig.initial_stop_price
-                tp_price = sig.take_profit_price
+                entry_delta = entry_price - sig.primary_signal.close_price
+                stop_price = round(max(0.01, sig.initial_stop_price + entry_delta), 4)
+                tp_price = (
+                    round(sig.take_profit_price + entry_delta, 4)
+                    if sig.take_profit_price is not None
+                    else None
+                )
                 holding_bars = sig.max_holding_bars
 
             risk_per_share = round(entry_price - stop_price, 6)

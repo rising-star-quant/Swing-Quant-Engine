@@ -610,6 +610,33 @@ def test_experiment_mode_is_non_destructive_and_generates_scorecard(tmp_path: Pa
     sc_md_text = sc_md_path.read_text(encoding="utf-8")
     assert "SIRIX Experiment Scorecard" in sc_md_text
     assert "Delta vs. Champion" in sc_md_text
+    assert result["execution_fill_mode"] == "next_day_open"
+    assert result["apply_execution_slippage"] is True
+
+
+def test_replay_cli_execution_fill_mode_flags() -> None:
+    """Phase 3A: Verifies realistic execution defaults and CLI overrides."""
+    from src.replay_runner import parse_replay_cli_args
+
+    default_args = parse_replay_cli_args(
+        ["--start-date", "2026-01-02", "--end-date", "2026-01-30", "--experiment-mode"]
+    )
+    assert default_args.execution_fill_mode == "next_day_open"
+    assert default_args.no_execution_slippage is False
+
+    legacy_args = parse_replay_cli_args(
+        [
+            "--start-date",
+            "2026-01-02",
+            "--end-date",
+            "2026-01-30",
+            "--execution-fill-mode",
+            "same_day_close",
+            "--no-execution-slippage",
+        ]
+    )
+    assert legacy_args.execution_fill_mode == "same_day_close"
+    assert legacy_args.no_execution_slippage is True
 
 
 

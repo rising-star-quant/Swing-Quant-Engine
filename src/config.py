@@ -336,6 +336,21 @@ class SystemSettings(BaseSettings):
         le=100.0,
         description="Conservative round-trip execution slippage + commission estimate in basis points",
     )
+    execution_fill_mode: Literal["next_day_open", "same_day_close"] = Field(
+        default="next_day_open",
+        description=(
+            "Execution fill model for EOD signals in backtests and historical replay: "
+            "'next_day_open' fills at Open[t+1] (realistic EOD execution); "
+            "'same_day_close' fills at Close[t] (legacy comparison mode)."
+        ),
+    )
+    apply_execution_slippage: bool = Field(
+        default=False,
+        description=(
+            "When True, deducts half of round_trip_slippage_bps on entry and half on exit "
+            "directly inside portfolio reconciliation (enabled by default in HistoricalReplayRunner)."
+        ),
+    )
 
     # --- Macro Regime & Choppiness Gate (Promoted to Production V2) ---
     enable_macro_regime_gate: bool = Field(
@@ -714,7 +729,7 @@ def get_style_parliament_policies() -> Dict[StyleLensId, StylePolicyConfig]:
 DEFAULT_INDEX_CONFIGS: Dict[str, Dict[str, Any]] = {
     "RUT_2000": {
         "index_id": "RUT_2000",
-        "display_name": "Russell 2000 Small-Cap Universe",
+        "display_name": "US Secondary-Liquidity Equities (Small-Cap Tier)",
         "benchmark_ticker": "IWM",
         "tier": IndexTier.SMALL_CAP.value,
         "is_active": True,
@@ -1136,7 +1151,7 @@ DEFAULT_INDEX_CONFIGS: Dict[str, Dict[str, Any]] = {
     },
     "SP_400": {
         "index_id": "SP_400",
-        "display_name": "S&P MidCap 400 Universe",
+        "display_name": "US High-Liquidity Equities (Large & Mid-Cap Tier)",
         "benchmark_ticker": "MDY",
         "tier": IndexTier.MID_CAP.value,
         "is_active": True,
