@@ -1706,47 +1706,6 @@ class MarketCalendarService:
         )
         return not schedule.empty
 
-    def should_execute_eod_pipeline(
-        self,
-        reference_dt: Optional[datetime] = None,
-        force_run: Optional[bool] = None,
-    ) -> tuple[bool, date, str]:
-        """
-        Determines whether the EOD pipeline should execute for the current New York date.
-        Honors `FORCE_RUN=true` or `--force-run` for sandbox/weekend testing.
-        """
-        now_et = (
-            reference_dt.astimezone(self.NYSE_TZ)
-            if reference_dt is not None
-            else datetime.now(self.NYSE_TZ)
-        )
-        ny_date = now_et.date()
-
-        env_force = os.getenv("FORCE_RUN", "false").strip().lower() in (
-            "1",
-            "true",
-            "yes",
-        )
-        effective_force = force_run if force_run is not None else env_force
-
-        is_open_day = self.is_nyse_trading_day(ny_date)
-        if is_open_day:
-            return True, ny_date, f"NYSE open session on {ny_date.isoformat()}"
-
-        if effective_force:
-            resolved_t0 = self.resolve_latest_settled_trading_date(reference_dt=now_et)
-            return (
-                True,
-                resolved_t0,
-                f"NYSE closed on {ny_date.isoformat()} (FORCE_RUN active; resolved T_0={resolved_t0.isoformat()})",
-            )
-
-        return (
-            False,
-            ny_date,
-            f"NYSE market closed on {ny_date.isoformat()} (weekend or US holiday)",
-        )
-
     def resolve_latest_settled_trading_date(
         self,
         reference_dt: Optional[datetime] = None,

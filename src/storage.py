@@ -829,61 +829,6 @@ def save_screening_audit_csv(
 
 
 # =============================================================================
-# 5. PHASE 2 POSTGRESQL / SUPABASE ROW-LEVEL SECURITY (RLS) ADAPTER
-# =============================================================================
-
-
-class PostgresMultiTenantRepository:
-    """
-    Phase 2 Drop-in Relational Storage Adapter for Supabase / PostgreSQL.
-    Binds the authenticated user's JWT `sub` claim directly into the PostgreSQL
-    transaction context (`request.jwt.claim.sub`) so Row-Level Security (RLS)
-    physically prevents cross-tenant data access at the database engine level.
-    """
-
-    def __init__(
-        self,
-        database_url: str,
-        security_service: MultiTenantSecurityService | Any,
-    ) -> None:
-        self.database_url = database_url
-        self.security_service = security_service
-
-    def _verify_token(self, jwt_token: str) -> JWTTokenPayload:
-        if hasattr(self.security_service, "verify_jwt"):
-            return self.security_service.verify_jwt(jwt_token)
-        if hasattr(self.security_service, "decode_and_verify_token"):
-            return self.security_service.decode_and_verify_token(jwt_token)
-        raise StorageError(
-            "Configured security_service must expose verify_jwt() or decode_and_verify_token()."
-        )
-
-    @contextmanager
-    def tenant_scoped_transaction(self, jwt_token: str) -> Iterator[Any]:
-        """
-        Verifies the user's JWT cryptographic signature and opens a PostgreSQL
-        transaction scoped strictly to `token_payload.sub` via RLS session variables.
-        """
-        if psycopg is None:
-            raise StorageError(
-                "psycopg (PostgreSQL driver) is not installed in the current runtime environment."
-            )
-        if not self.database_url or not self.database_url.strip():
-            raise StorageError("database_url must be a non-empty PostgreSQL connection URI.")
-
-        payload: JWTTokenPayload = self._verify_token(jwt_token)
-
-        with psycopg.connect(self.database_url) as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT set_config('request.jwt.claim.sub', %s, true);",
-                    (str(payload.sub),),
-                )
-                yield cur
-            conn.commit()
-
-
-# =============================================================================
 # 6. F01 STATELESS GCS & LOCAL-FALLBACK STATE READER (60s TTL CACHE)
 # =============================================================================
 
@@ -1286,14 +1231,8 @@ class StatelessGCSStateReader:
         )
 
 
-# Backward-compatible aliases used across existing modules
-BasePortfolioRepository = PortfolioStateRepository
-JsonFilePortfolioRepository = JsonPortfolioStateRepository
+# Backward-compatible alias used across existing modules
 AtomicStateRepository = JsonPortfolioStateRepository
-
-
-
-GCSStateStorageManager = AtomicStateRepository
 
 
 class GCSStateStorageManager:

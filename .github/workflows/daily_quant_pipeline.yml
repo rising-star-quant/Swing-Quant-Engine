@@ -313,8 +313,8 @@ jobs:
           git config --local user.name "sirix-quant-bot[bot]"
           git config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          if [ ! -f "data/virtual_portfolio.json" ] && [ ! -f "data/eod_heartbeat.json" ] && [ ! -f "data/cache/active_universe.json" ] && [ ! -f "data/state/latest_screening_audit.csv" ]; then
-            echo "No ledger, universe, audit CSV, or heartbeat state files present to commit."
+          if [ ! -f "data/virtual_portfolio.json" ] && [ ! -f "data/eod_heartbeat.json" ] && [ ! -f "data/cache/active_universe.json" ]; then
+            echo "No ledger, universe, or heartbeat state files present to commit."
             exit 0
           fi
 
@@ -331,7 +331,6 @@ jobs:
             "data/state/equity_history.json"
             "data/state/eod_telemetry.json"
             "data/state/eod_heartbeat.json"
-            "data/state/latest_screening_audit.csv"
           )
 
           for rel_path in "${TRACKED_PATHS[@]}"; do

@@ -72,13 +72,6 @@ DEFAULT_JWT_SECRET: str = "SIRIX_DEFAULT_SANDBOX_JWT_SECRET_MIN_32_BYTES_KEY!"
 # =============================================================================
 
 
-class ErrorResponseContract(BaseModel):
-    """Unified SIRIX HTTP error payload contract."""
-
-    error_code: str
-    detail: str
-
-
 class SirixAPIException(Exception):
     """Domain API exception mapped directly to the unified HTTP error contract."""
 
