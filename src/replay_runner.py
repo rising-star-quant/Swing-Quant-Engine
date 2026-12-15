@@ -1012,8 +1012,17 @@ class HistoricalReplayRunner:
                     needs_spy = True
             if not needs_spy:
                 return
-            provider = getattr(self.orchestrator, "data_provider", None)
-            if provider is None or not hasattr(provider, "fetch_daily_ohlcv_batch"):
+            candidates = [
+                getattr(getattr(self.orchestrator, "ingestion_pipeline", None), "provider", None),
+                getattr(self.orchestrator, "provider", None),
+                getattr(self.orchestrator, "data_provider", None),
+            ]
+            provider = next(
+                (p for p in candidates if p is not None and hasattr(p, "fetch_daily_ohlcv_batch")),
+                None,
+            )
+            if provider is None:
+                logger.warning("SPY benchmark hydration skipped: no provider with fetch_daily_ohlcv_batch found.")
                 return
             fetch_start = (
                 (start_date - timedelta(days=30))
@@ -1026,8 +1035,13 @@ class HistoricalReplayRunner:
             spy_df = frames.get("SPY") if isinstance(frames, dict) else None
             if spy_df is not None and not spy_df.empty:
                 self.orchestrator.market_repo.save_ohlcv("SPY", spy_df)
+                logger.info(
+                    "Hydrated SPY benchmark OHLCV (%d bars through %s).",
+                    len(spy_df),
+                    end_date.isoformat(),
+                )
         except Exception as exc:
-            logger.debug("Optional SPY benchmark hydration skipped: %s", exc)
+            logger.warning("Optional SPY benchmark hydration warning: %s", exc)
 
     def run_replay(
         self,

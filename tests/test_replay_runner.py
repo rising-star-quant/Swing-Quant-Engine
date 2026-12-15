@@ -700,4 +700,60 @@ def test_build_next_day_open_index_reads_each_ticker_once(tmp_path: Path) -> Non
     assert idx[date(2026, 12, 10)] == {"AAA": 102.0, "BBB": 202.0}
 
 
+def test_ensure_spy_benchmark_cached_uses_ingestion_pipeline_provider(tmp_path: Path) -> None:
+    """Verifies _ensure_spy_benchmark_cached resolves ingestion_pipeline.provider and saves SPY."""
+    from src.config import get_settings
+
+    saved: Dict[str, pd.DataFrame] = {}
+
+    class _SpyMarketRepo:
+        def get_latest_cached_date(self, ticker: str) -> Optional[date]:
+            return None
+
+        def load_ohlcv(self, ticker: str, lookback_days: int = 500, as_of_date: Optional[date] = None) -> Optional[pd.DataFrame]:
+            return saved.get(ticker)
+
+        def save_ohlcv(self, ticker: str, df: pd.DataFrame) -> None:
+            saved[ticker] = df
+
+    class _PipelineProvider:
+        def fetch_daily_ohlcv_batch(
+            self, tickers: List[str], start_date: date, end_date: date
+        ) -> Dict[str, pd.DataFrame]:
+            idx = pd.bdate_range(start=pd.Timestamp(start_date), end=pd.Timestamp(end_date))
+            return {
+                "SPY": pd.DataFrame(
+                    {"Open": 400.0, "High": 405.0, "Low": 395.0, "Close": 402.0, "Volume": 10_000_000},
+                    index=idx,
+                )
+            }
+
+    class _FakeIngestion:
+        provider = _PipelineProvider()
+
+    settings = get_settings().model_copy(
+        update={"environment": "test", "virtual_portfolio_path": tmp_path / "vp.json"}
+    )
+    orch = _FakeOrchestrator(
+        state_repo=None,  # type: ignore[arg-type]
+        market_repo=_SpyMarketRepo(),  # type: ignore[arg-type]
+    )
+    orch.data_provider = object()  # CompositeMarketDataProvider without fetch_daily_ohlcv_batch
+    orch.ingestion_pipeline = _FakeIngestion()  # type: ignore[assignment]
+
+    runner = HistoricalReplayRunner(
+        settings=settings,
+        orchestrator=orch,  # type: ignore[arg-type]
+        gcs_reader=None,  # type: ignore[arg-type]
+        notifier=_FakeNotifier(),  # type: ignore[arg-type]
+        sleep_fn=lambda _: None,
+    )
+    runner._ensure_spy_benchmark_cached(
+        start_date=date(2022, 1, 3),
+        end_date=date(2022, 12, 30),
+    )
+    assert "SPY" in saved
+    assert len(saved["SPY"]) > 200
+
+
 
