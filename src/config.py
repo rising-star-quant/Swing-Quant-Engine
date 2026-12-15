@@ -351,6 +351,13 @@ class SystemSettings(BaseSettings):
             "directly inside portfolio reconciliation (enabled by default in HistoricalReplayRunner)."
         ),
     )
+    enable_meta_labeling: bool = Field(
+        default=True,
+        description=(
+            "When True, runs the Stage-2 500-day per-asset walk-forward EV veto. "
+            "Set to False in Ablation experiments to measure pure Stage-1 screening edge."
+        ),
+    )
 
     # --- Macro Regime & Choppiness Gate (Promoted to Production V2) ---
     enable_macro_regime_gate: bool = Field(

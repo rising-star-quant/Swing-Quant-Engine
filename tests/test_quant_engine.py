@@ -1928,6 +1928,53 @@ def test_reconciler_next_day_open_override_and_round_trip_slippage() -> None:
     assert closed[0].exit_price == pytest.approx(113.105 * (1.0 - 0.001), abs=1e-3)
 
 
+def test_meta_labeler_ablation_bypass_when_disabled() -> None:
+    """
+    Phase 4 Ablation: When `enable_meta_labeling=False`, `MetaLabelingBacktestEngine`
+    must pass Stage-1 candidates through with neutral conviction (`1.0`) and `is_approved=True`.
+    """
+    from src.config import get_settings
+
+    settings = get_settings().model_copy(
+        update={"environment": "test", "enable_meta_labeling": False}
+    )
+    engine = MetaLabelingBacktestEngine(settings=settings)
+    idx_cfg = IndexConfigSchema(
+        index_id="SP_400",
+        display_name="US High-Liquidity Equities (Large & Mid-Cap Tier)",
+        benchmark_ticker="MDY",
+        tier=IndexTier.MID_CAP,
+        k_stop_atr=1.75,
+        k_profit_atr=3.5,
+        max_holding_bars=14,
+    )
+    sig = DirectionalSignalSchema(
+        as_of_date=date(2026, 12, 10),
+        ticker="ABLT",
+        index_id="SP_400",
+        side=1,
+        close_price=100.0,
+        atr_14=2.0,
+        adv_30d=1_000_000.0,
+        estimated_relative_spread=0.001,
+        vol_adj_momentum=2.0,
+        volume_zscore=2.0,
+        norm_relative_strength=1.5,
+        primary_score=88.0,
+    )
+    res = engine.evaluate_candidate(
+        signal=sig,
+        asset_df=pd.DataFrame(),
+        benchmark_df=pd.DataFrame(),
+        index_cfg=idx_cfg,
+    )
+    assert res.is_approved is True
+    assert res.meta_conviction_scalar == 1.0
+    assert res.historical_ev_r_multiple == 1.0
+    assert res.initial_stop_price == pytest.approx(96.5, abs=1e-4)
+    assert res.take_profit_price == pytest.approx(107.0, abs=1e-4)
+
+
 
 
 
