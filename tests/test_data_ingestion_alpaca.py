@@ -1464,3 +1464,97 @@ def test_modular_cli_stages_execute_independently_from_persisted_artifacts(
     assert dispatched_reports[0].active_data_provider == "alpaca"
     assert dispatched_reports[0].alpaca_data_feed == "sip"
 
+
+def test_historical_replay_past_as_of_date_triggers_cold_start_not_delta(tmp_path: Path) -> None:
+    """
+    Regression test: when cached Parquet holds newer data (e.g. 2026-12-14) and
+    `sync_universe_window` runs for an earlier historical replay date (e.g. 2022-12-30),
+    `latest_cached > as_of_date` MUST trigger full cold-start hydration rather than a 5-day delta.
+    """
+    import numpy as np
+    from src.config import get_settings
+    from src.data_ingestion import DataIngestionPipeline
+    from src.schemas import IndexConfigSchema, IndexTier
+    from src.storage import ParquetMarketDataRepository
+
+    settings = get_settings().model_copy(
+        update={
+            "environment": "test",
+            "base_dir": tmp_path,
+            "parquet_storage_dir": tmp_path / "parquet",
+            "parquet_data_dir": tmp_path / "parquet",
+            "parquet_max_bars": 800,
+        }
+    )
+    repo = ParquetMarketDataRepository(settings=settings)
+
+    # Seed cache with 2026 data (newer than the 2022 replay target)
+    dates_2026 = pd.bdate_range("2026-11-02", periods=30)
+    df_2026 = pd.DataFrame(
+        {
+            "Open": np.linspace(100.0, 110.0, len(dates_2026)),
+            "High": np.linspace(102.0, 112.0, len(dates_2026)),
+            "Low": np.linspace(98.0, 108.0, len(dates_2026)),
+            "Close": np.linspace(101.0, 111.0, len(dates_2026)),
+            "Volume": [1_000_000] * len(dates_2026),
+        },
+        index=dates_2026,
+    )
+    repo.save_ohlcv("IWM", df_2026)
+    repo.save_ohlcv("AAPL", df_2026)
+
+    fetch_calls: List[tuple[List[str], date, date]] = []
+
+    class _RecordingProvider:
+        def fetch_daily_ohlcv_batch(
+            self,
+            tickers: List[str],
+            start_date: date,
+            end_date: date,
+        ) -> Dict[str, pd.DataFrame]:
+            fetch_calls.append((list(tickers), start_date, end_date))
+            dates_2022 = pd.bdate_range("2022-11-01", end=pd.Timestamp(end_date))
+            out: Dict[str, pd.DataFrame] = {}
+            for sym in tickers:
+                out[sym] = pd.DataFrame(
+                    {
+                        "Open": np.linspace(50.0, 60.0, len(dates_2022)),
+                        "High": np.linspace(52.0, 62.0, len(dates_2022)),
+                        "Low": np.linspace(48.0, 58.0, len(dates_2022)),
+                        "Close": np.linspace(51.0, 61.0, len(dates_2022)),
+                        "Volume": [1_000_000] * len(dates_2022),
+                    },
+                    index=dates_2022,
+                )
+            return out
+
+    pipeline = DataIngestionPipeline(
+        settings=settings,
+        provider=_RecordingProvider(),  # type: ignore[arg-type]
+        repository=repo,
+    )
+    active_indices = {
+        "RUT_2000": IndexConfigSchema(
+            index_id="RUT_2000",
+            display_name="US Secondary-Liquidity Equities",
+            benchmark_ticker="IWM",
+            tier=IndexTier.SMALL_CAP,
+            is_active=True,
+        )
+    }
+
+    target_2022 = date(2022, 12, 30)
+    pipeline.sync_universe_ohlcv(
+        active_indices=active_indices,
+        excluded_tickers=set(),
+        as_of_date=target_2022,
+        precomputed_universe={"RUT_2000": ["AAPL"]},
+    )
+
+    assert len(fetch_calls) == 1
+    fetched_tickers, fetched_start, fetched_end = fetch_calls[0]
+    assert set(fetched_tickers) == {"IWM", "AAPL"}
+    assert fetched_end == target_2022
+    # Must be full multi-year cold-start (> 1000 calendar days), NOT 5-day delta!
+    assert (fetched_end - fetched_start).days > 1000
+
