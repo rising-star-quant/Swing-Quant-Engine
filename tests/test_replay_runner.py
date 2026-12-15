@@ -639,4 +639,65 @@ def test_replay_cli_execution_fill_mode_flags() -> None:
     assert legacy_args.no_execution_slippage is True
 
 
+def test_parquet_max_bars_decoupled_from_backtest_lookback() -> None:
+    """Verifies Parquet retention can hold multi-year history while rolling backtest stays 500d."""
+    from src.config import get_settings
+
+    base = get_settings().model_copy(update={"environment": "test", "parquet_max_bars": None})
+    assert base.backtest_lookback_days == 500
+    assert base.effective_parquet_max_bars == 500
+
+    multi_yr = base.model_copy(update={"parquet_max_bars": 2100})
+    assert multi_yr.backtest_lookback_days == 500
+    assert multi_yr.effective_parquet_max_bars == 2100
+
+
+def test_build_next_day_open_index_reads_each_ticker_once(tmp_path: Path) -> None:
+    """Verifies one-shot Next-Day Open fill index performs 1 Parquet read per ticker across all days."""
+    from src.config import get_settings
+
+    call_counts: Dict[str, int] = {}
+
+    class _CountingMarketRepo:
+        def load_ohlcv(
+            self,
+            ticker: str,
+            lookback_days: int = 500,
+            as_of_date: Optional[date] = None,
+        ) -> pd.DataFrame:
+            call_counts[ticker] = call_counts.get(ticker, 0) + 1
+            dates = pd.DatetimeIndex(
+                [pd.Timestamp("2026-12-08"), pd.Timestamp("2026-12-09"), pd.Timestamp("2026-12-10")]
+            )
+            base_open = 100.0 if ticker == "AAA" else 200.0
+            return pd.DataFrame(
+                {"Open": [base_open, base_open + 1.0, base_open + 2.0]},
+                index=dates,
+            )
+
+    settings = get_settings().model_copy(
+        update={"environment": "test", "virtual_portfolio_path": tmp_path / "vp.json"}
+    )
+    orch = _FakeOrchestrator(
+        state_repo=None,  # type: ignore[arg-type]
+        market_repo=_CountingMarketRepo(),  # type: ignore[arg-type]
+    )
+    runner = HistoricalReplayRunner(
+        settings=settings,
+        orchestrator=orch,  # type: ignore[arg-type]
+        gcs_reader=None,  # type: ignore[arg-type]
+        notifier=_FakeNotifier(),  # type: ignore[arg-type]
+        sleep_fn=lambda _: None,
+    )
+
+    days = [date(2026, 12, 8), date(2026, 12, 9), date(2026, 12, 10)]
+    idx = runner._build_next_day_open_index(trading_days=days, tickers=["AAA", "BBB"])
+
+    # Exactly 1 load_ohlcv call per ticker across 3 trading days (not 3 * 2 = 6)
+    assert call_counts == {"AAA": 1, "BBB": 1}
+    assert idx[date(2026, 12, 8)] == {"AAA": 100.0, "BBB": 200.0}
+    assert idx[date(2026, 12, 9)] == {"AAA": 101.0, "BBB": 201.0}
+    assert idx[date(2026, 12, 10)] == {"AAA": 102.0, "BBB": 202.0}
+
+
 

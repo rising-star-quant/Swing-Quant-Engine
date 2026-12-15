@@ -739,6 +739,59 @@ class HistoricalReplayRunner:
         equity_points.append(point)
         equity_points.sort(key=lambda item: str(item.get("date", "")))
 
+    def _build_next_day_open_index(
+        self,
+        trading_days: Sequence[date],
+        tickers: Sequence[str],
+    ) -> Dict[date, Dict[str, float]]:
+        """
+        Builds a compact in-memory `{trading_day -> {ticker -> Open}}` lookup table
+        in a single pass over the Parquet cache (1 file open per ticker instead of
+        `N_days * N_tickers` reads). Used strictly for fill pricing of already-approved
+        EOD orders under `execution_fill_mode="next_day_open"` (zero look-ahead into
+        signal generation).
+        """
+        import pandas as pd
+
+        if not trading_days or not tickers:
+            return {}
+
+        start_d = min(trading_days)
+        end_d = max(trading_days)
+        wanted_dates = set(trading_days)
+        lookback_bars = max(len(trading_days) + 30, 60)
+        open_by_date: Dict[date, Dict[str, float]] = {}
+
+        for sym in tickers:
+            clean_sym = str(sym).strip().upper()
+            if not clean_sym:
+                continue
+            try:
+                df = self.orchestrator.market_repo.load_ohlcv(
+                    clean_sym,
+                    lookback_days=lookback_bars,
+                    as_of_date=end_d,
+                )
+                if df is None or df.empty or "Open" not in df.columns:
+                    continue
+                open_series = df["Open"]
+                for ts, raw_val in open_series.items():
+                    bar_d = pd.Timestamp(ts).date()
+                    if bar_d < start_d or bar_d > end_d or bar_d not in wanted_dates:
+                        continue
+                    val = float(raw_val)
+                    if val > 0.0 and not pd.isna(val):
+                        open_by_date.setdefault(bar_d, {})[clean_sym] = round(val, 4)
+            except Exception:
+                continue
+
+        logger.info(
+            "Built one-shot Next-Day Open fill index across %d trading day(s) and %d ticker(s).",
+            len(open_by_date),
+            len(tickers),
+        )
+        return open_by_date
+
     def _get_next_day_open_map(
         self,
         next_trading_day: date,
@@ -749,29 +802,9 @@ class HistoricalReplayRunner:
         realistic EOD -> Next-Day Open fill pricing in historical replay.
         Never used for signal generation (strictly fill pricing of approved orders).
         """
-        import pandas as pd
-
-        open_map: Dict[str, float] = {}
-        target_ts = pd.Timestamp(next_trading_day)
-        for sym in tickers:
-            try:
-                df = self.orchestrator.market_repo.load_ohlcv(
-                    sym,
-                    lookback_days=5,
-                    as_of_date=next_trading_day,
-                )
-                if df is None or df.empty:
-                    continue
-                if target_ts in df.index:
-                    raw_open = df.loc[target_ts, "Open"]
-                    if isinstance(raw_open, pd.Series):
-                        raw_open = raw_open.iloc[-1]
-                    val = float(raw_open)
-                    if val > 0.0 and not pd.isna(val):
-                        open_map[sym.strip().upper()] = round(val, 4)
-            except Exception:
-                continue
-        return open_map
+        return self._build_next_day_open_index([next_trading_day], tickers).get(
+            next_trading_day, {}
+        )
 
     def _persist_equity_history(
         self,
@@ -880,6 +913,7 @@ class HistoricalReplayRunner:
     def _prewarm_ohlcv_window(
         self,
         end_date: date,
+        start_date: Optional[date] = None,
     ) -> Optional[Dict[str, List[str]]]:
         """
         Pre-warms the local Parquet OHLCV cache once through `end_date` so subsequent
@@ -887,8 +921,8 @@ class HistoricalReplayRunner:
         with zero redundant upstream HTTP calls and zero look-ahead bias.
 
         Fast-path: if the restored Parquet cache already has >= 90% of `active_universe.json`
-        constituents and core benchmarks (`IWM`, `MDY`) settled through `>= end_date`,
-        skip upstream network ingestion completely (resilient to weekend API maintenance).
+        constituents and core benchmarks (`IWM`, `MDY`) settled through `>= end_date`
+        (and covering `<= start_date` when specified), skip upstream network ingestion.
         """
         try:
             cached_universe = self.orchestrator.ingestion_pipeline._load_active_universe_cache()
@@ -909,13 +943,31 @@ class HistoricalReplayRunner:
                     (self.orchestrator.market_repo.get_latest_cached_date(b) or date.min) >= end_date
                     for b in ("IWM", "MDY")
                 )
+                depth_ready = True
+                if bench_ready and start_date is not None:
+                    for b in ("IWM", "MDY"):
+                        try:
+                            bdf = self.orchestrator.market_repo.load_ohlcv(
+                                b,
+                                lookback_days=3500,
+                                as_of_date=end_date,
+                            )
+                            if bdf is None or bdf.empty:
+                                depth_ready = False
+                                break
+                            earliest = bdf.index.min().date()
+                            if earliest > start_date:
+                                depth_ready = False
+                                break
+                        except Exception:
+                            depth_ready = True
                 settled = sum(
                     1
                     for t in all_tickers
                     if (self.orchestrator.market_repo.get_latest_cached_date(t) or date.min) >= end_date
                 )
                 coverage = settled / float(len(all_tickers))
-                if bench_ready and coverage >= 0.90:
+                if bench_ready and depth_ready and coverage >= 0.90:
                     logger.info(
                         "Parquet cache already warm through %s (coverage=%.1f%%, %d/%d tickers + IWM/MDY); "
                         "skipping upstream network ingestion.",
@@ -991,6 +1043,33 @@ class HistoricalReplayRunner:
                 f"and {end_date.isoformat()}."
             )
 
+        if hasattr(self.orchestrator, "settings"):
+            backtest_lb = int(
+                getattr(self.orchestrator.settings, "backtest_lookback_days", 500) or 500
+            )
+            required_parquet_bars = min(3500, len(trading_days) + backtest_lb + 40)
+            current_max = int(
+                getattr(
+                    self.orchestrator.settings,
+                    "effective_parquet_max_bars",
+                    backtest_lb,
+                )
+            )
+            if required_parquet_bars > current_max:
+                object.__setattr__(
+                    self.orchestrator.settings,
+                    "parquet_max_bars",
+                    required_parquet_bars,
+                )
+                logger.info(
+                    "Auto-expanded parquet_max_bars=%d (replay_days=%d + lookback=%d + buffer) "
+                    "while keeping rolling backtest_lookback_days=%d.",
+                    required_parquet_bars,
+                    len(trading_days),
+                    backtest_lb,
+                    backtest_lb,
+                )
+
         # Snapshot Champion baseline read-only BEFORE redirecting data_dir in experiment_mode
         champion_payload: Optional[Dict[str, Any]] = None
         champion_equity_points: List[Dict[str, Any]] = []
@@ -1064,7 +1143,10 @@ class HistoricalReplayRunner:
 
         preloaded_universe: Optional[Dict[str, List[str]]] = None
         if prewarm_cache and remaining_days:
-            preloaded_universe = self._prewarm_ohlcv_window(end_date=trading_days[-1])
+            preloaded_universe = self._prewarm_ohlcv_window(
+                end_date=trading_days[-1],
+                start_date=trading_days[0],
+            )
 
         iwm_base = self._get_benchmark_close("IWM", trading_days[0])
         mdy_base = self._get_benchmark_close("MDY", trading_days[0])
@@ -1079,6 +1161,14 @@ class HistoricalReplayRunner:
             }
         )
 
+        # Build O(1) Next-Day Open fill index ONCE across all tickers (~250x fewer Parquet reads)
+        next_day_open_index: Dict[date, Dict[str, float]] = {}
+        if fill_mode == "next_day_open" and len(remaining_days) > 1 and universe_tickers:
+            next_day_open_index = self._build_next_day_open_index(
+                trading_days=remaining_days[1:],
+                tickers=universe_tickers,
+            )
+
         total_days = len(trading_days)
         completed_before = total_days - len(remaining_days)
         days_executed = 0
@@ -1089,11 +1179,7 @@ class HistoricalReplayRunner:
             next_day_open_map: Optional[Dict[str, float]] = None
             if fill_mode == "next_day_open" and offset < len(remaining_days):
                 next_trading_day = remaining_days[offset]
-                if universe_tickers:
-                    next_day_open_map = self._get_next_day_open_map(
-                        next_trading_day=next_trading_day,
-                        tickers=universe_tickers,
-                    )
+                next_day_open_map = next_day_open_index.get(next_trading_day)
 
             def _run_day(
                 d: date = trading_day,

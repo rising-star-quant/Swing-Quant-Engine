@@ -561,7 +561,7 @@ class QuantPipelineOrchestrator:
             provider=self.data_provider,
             cache_path=self.settings.base_dir / "data" / "cache" / "market_data_window.parquet",
             universe_path=self.settings.base_dir / "data" / "cache" / "active_universe.json",
-            max_window_bars=self.settings.backtest_lookback_days,
+            max_window_bars=self.settings.effective_parquet_max_bars,
             min_required_bars=self.settings.screening_lookback_days,
             excluded_tickers_path=self.settings.base_dir / "config" / "excluded_tickers.txt",
         )

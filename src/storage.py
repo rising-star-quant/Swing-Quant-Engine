@@ -283,7 +283,7 @@ class ParquetMarketDataRepository(MarketDataRepository):
         """
         clean_ticker = self._sanitize_ticker(ticker)
         normalized_df = self._validate_and_normalize_ohlcv(clean_ticker, df)
-        max_window = self.settings.backtest_lookback_days
+        max_window = self.settings.effective_parquet_max_bars
         if len(normalized_df) > max_window:
             normalized_df = normalized_df.tail(max_window)
 
@@ -370,7 +370,7 @@ class ParquetMarketDataRepository(MarketDataRepository):
         window_limit = (
             max_window_days
             if max_window_days is not None
-            else self.settings.backtest_lookback_days
+            else self.settings.effective_parquet_max_bars
         )
         if window_limit <= 0:
             raise StorageError(f"max_window_days must be positive, got {window_limit}.")

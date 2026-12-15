@@ -300,6 +300,17 @@ class SystemSettings(BaseSettings):
         le=2000,
         description="Rolling trading-day window for walk-forward Meta-Labeling backtests (500 days default)",
     )
+    parquet_max_bars: Optional[int] = Field(
+        default=None,
+        ge=250,
+        le=3500,
+        description=(
+            "Maximum trading-day bars retained per ticker in local Parquet cache. "
+            "Defaults to backtest_lookback_days (500) for daily EOD runs; set higher "
+            "(e.g. 2100) for multi-year historical replays so 500d rolling lookbacks "
+            "remain intact from day 1."
+        ),
+    )
     screening_lookback_days: int = Field(
         default=65,
         ge=30,
@@ -628,6 +639,16 @@ class SystemSettings(BaseSettings):
             else ""
         )
         return bool(api_k and sec_k)
+
+    @property
+    def effective_parquet_max_bars(self) -> int:
+        """
+        Returns the effective Parquet OHLCV bar retention ceiling:
+        `max(backtest_lookback_days, parquet_max_bars or backtest_lookback_days)`.
+        """
+        if self.parquet_max_bars is None:
+            return int(self.backtest_lookback_days)
+        return max(int(self.backtest_lookback_days), int(self.parquet_max_bars))
 
     @property
     def style_policies(self) -> Dict[StyleLensId, StylePolicyConfig]:
