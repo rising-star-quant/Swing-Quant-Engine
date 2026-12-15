@@ -679,6 +679,8 @@ class JsonPortfolioStateRepository(PortfolioStateRepository):
 
         updated_state = MultiTenantStateStoreSchema(
             schema_version=state.schema_version,
+            epoch_id=state.epoch_id,
+            state_revision_id=state.state_revision_id,
             last_updated_utc=datetime.now(timezone.utc),
             index_registry=state.index_registry,
             tenant_portfolios=updated_portfolios,

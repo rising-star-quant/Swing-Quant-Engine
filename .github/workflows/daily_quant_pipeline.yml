@@ -324,8 +324,12 @@ jobs:
           TRACKED_PATHS=(
             "data/cache/active_universe.json"
             "data/virtual_portfolio.json"
+            "data/equity_curve.json"
             "data/eod_heartbeat.json"
             "data/state/virtual_portfolio.json"
+            "data/state/equity_curve.json"
+            "data/state/equity_history.json"
+            "data/state/eod_telemetry.json"
             "data/state/eod_heartbeat.json"
             "data/state/latest_screening_audit.csv"
           )

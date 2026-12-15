@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0.0",
-  "epoch_id": "EPOCH_001",
+  "epoch_id": "EPOCH_PROD_V2_1Y",
   "state_revision_id": "433b8f9b-8321-40f7-92bb-61e139ac2702",
   "last_updated_utc": "2026-12-14T21:22:35.463017Z",
   "index_registry": {
@@ -72,7 +72,7 @@
     "00000000-0000-4000-8000-000000000201": {
       "portfolio_id": "00000000-0000-4000-8000-000000000201",
       "user_id": "00000000-0000-4000-8000-000000000001",
-      "portfolio_name": "SIRIX 🎯 Sniper (EPOCH_PROD_V2_1Y)",
+      "portfolio_name": "SIRIX \ud83c\udfaf Sniper (EPOCH_PROD_V2_1Y)",
       "lens_id": "sniper",
       "as_of_date": "2026-12-14",
       "cash_balance": 85719.71,
@@ -2308,7 +2308,7 @@
     "00000000-0000-4000-8000-000000000101": {
       "portfolio_id": "00000000-0000-4000-8000-000000000101",
       "user_id": "00000000-0000-4000-8000-000000000001",
-      "portfolio_name": "SIRIX ⚖️ Balanced (EPOCH_PROD_V2_1Y)",
+      "portfolio_name": "SIRIX \u2696\ufe0f Balanced (EPOCH_PROD_V2_1Y)",
       "lens_id": "balanced",
       "as_of_date": "2026-12-14",
       "cash_balance": 81707.93,
@@ -4567,7 +4567,7 @@
     "00000000-0000-4000-8000-000000000203": {
       "portfolio_id": "00000000-0000-4000-8000-000000000203",
       "user_id": "00000000-0000-4000-8000-000000000001",
-      "portfolio_name": "SIRIX 🌊 Trend Rider (EPOCH_PROD_V2_1Y)",
+      "portfolio_name": "SIRIX \ud83c\udf0a Trend Rider (EPOCH_PROD_V2_1Y)",
       "lens_id": "trend_rider",
       "as_of_date": "2026-12-14",
       "cash_balance": 70785.46,

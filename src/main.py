@@ -955,6 +955,7 @@ class QuantPipelineOrchestrator:
 
         atomic_write_json(data_dir / "equity_curve.json", {"points": equity_curve_payload})
         atomic_write_json(state_dir / "equity_curve.json", {"points": equity_curve_payload})
+        atomic_write_json(state_dir / "equity_history.json", {"points": equity_curve_payload})
         atomic_write_json(data_dir / "eod_telemetry.json", telemetry_payload)
         atomic_write_json(state_dir / "eod_telemetry.json", telemetry_payload)
         atomic_write_json(data_dir / "eod_heartbeat.json", telemetry_payload)
@@ -978,8 +979,13 @@ class QuantPipelineOrchestrator:
             )
             b2 = reader.write_json_atomically(
                 "state/equity_curve.json",
-                equity_curve_payload,
+                {"points": equity_curve_payload},
                 local_path=state_dir / "equity_curve.json",
+            )
+            reader.write_json_atomically(
+                "state/equity_history.json",
+                {"points": equity_curve_payload},
+                local_path=state_dir / "equity_history.json",
             )
             b3 = reader.write_json_atomically(
                 "state/eod_telemetry.json",
@@ -1161,18 +1167,139 @@ class QuantPipelineOrchestrator:
         state_dir.mkdir(parents=True, exist_ok=True)
         atomic_write_json(data_dir / "eod_heartbeat.json", heartbeat_payload)
         atomic_write_json(state_dir / "eod_heartbeat.json", heartbeat_payload)
+        atomic_write_json(data_dir / "eod_telemetry.json", heartbeat_payload)
+        atomic_write_json(state_dir / "eod_telemetry.json", heartbeat_payload)
+        serialized_state: Dict[str, Any] = {}
         try:
             serialized_state = json.loads(state.model_dump_json())
             atomic_write_json(state_dir / "virtual_portfolio.json", serialized_state)
         except Exception as state_copy_exc:
             self.logger.debug(f"Mirroring virtual_portfolio.json to data/state skipped: {state_copy_exc}")
 
+        # Upsert today's multi-lens daily equity point into equity_curve.json & equity_history.json
+        try:
+            equity_points = self._upsert_daily_equity_curve_point(
+                data_dir=data_dir,
+                state_dir=state_dir,
+                state=state,
+                target_date=target_date,
+            )
+            if serialized_state:
+                self._sync_canonical_state_to_gcs(
+                    virtual_portfolio_payload=serialized_state,
+                    equity_curve_payload=equity_points,
+                    telemetry_payload=heartbeat_payload,
+                    strict_gcs=False,
+                )
+        except Exception as curve_exc:
+            self.logger.warning(
+                f"[Stage 5: ATOMIC_STATE_PERSISTENCE] Daily equity_curve upsert/sync warning: {curve_exc}"
+            )
+
         self.logger.info(
-            f"[Stage 5: ATOMIC_STATE_PERSISTENCE] Persisted ledger and eod_heartbeat.json "
-            f"(trading_date={target_date.isoformat()}, provider={resolved_provider}, "
+            f"[Stage 5: ATOMIC_STATE_PERSISTENCE] Persisted ledger, equity_curve.json, and eod_heartbeat.json "
+            f"(trading_date={target_date.isoformat()}, epoch_id={state.epoch_id}, provider={resolved_provider}, "
             f"status=HEALTHY, equity=${total_equity:,.2f}, "
             f"heat={heat_pct:.2f}%, open_positions={open_positions_count})."
         )
+
+    def _upsert_daily_equity_curve_point(
+        self,
+        *,
+        data_dir: Path,
+        state_dir: Path,
+        state: MultiTenantStateStoreSchema,
+        target_date: date,
+    ) -> List[Dict[str, Any]]:
+        """
+        Loads existing `equity_curve.json` (from `data/state/` or `data/`), computes and
+        upserts today's multi-lens NAV + normalized benchmark point, and persists
+        `data/equity_curve.json`, `data/state/equity_curve.json`, and `data/state/equity_history.json`.
+        """
+        existing_points: List[Dict[str, Any]] = []
+        for candidate in (
+            state_dir / "equity_curve.json",
+            data_dir / "equity_curve.json",
+            state_dir / "equity_history.json",
+        ):
+            if candidate.is_file():
+                try:
+                    raw = json.loads(candidate.read_text(encoding="utf-8"))
+                    pts = raw.get("points") if isinstance(raw, dict) else raw
+                    if isinstance(pts, list) and pts:
+                        existing_points = [p for p in pts if isinstance(p, dict)]
+                        break
+                except Exception:
+                    continue
+
+        sniper_l = state.get_lens_portfolio("sniper")
+        balanced_l = state.get_lens_portfolio("balanced")
+        trend_l = state.get_lens_portfolio("trend_rider")
+
+        fallback_nav = round(
+            float(next(iter(state.tenant_portfolios.values())).total_equity)
+            if state.tenant_portfolios
+            else 100_000.0,
+            2,
+        )
+        sniper_nav = round(float(sniper_l.total_equity), 2) if sniper_l else fallback_nav
+        balanced_nav = round(float(balanced_l.total_equity), 2) if balanced_l else fallback_nav
+        trend_nav = round(float(trend_l.total_equity), 2) if trend_l else fallback_nav
+
+        # Resolve baseline equity (from first point in current epoch or $100,000)
+        first_pt = existing_points[0] if existing_points else {}
+        base_sniper = float(first_pt.get("sniper_nav") or 100_000.0)
+        base_balanced = float(first_pt.get("balanced_nav") or 100_000.0)
+        base_trend = float(first_pt.get("trend_rider_nav") or 100_000.0)
+
+        # Compute benchmark normalized levels relative to the most recent prior trading day
+        prior_points = [p for p in existing_points if str(p.get("date", "")) < target_date.isoformat()]
+        prev_pt = prior_points[-1] if prior_points else (existing_points[-1] if existing_points else {})
+        iwm_norm = float(prev_pt.get("benchmark_iwm_norm") or 100.0)
+        mdy_norm = float(prev_pt.get("benchmark_mdy_norm") or 100.0)
+
+        def _advance_benchmark(ticker: str, prev_norm_val: float) -> float:
+            try:
+                bdf = self.market_repo.load_ohlcv(ticker, lookback_days=10, as_of_date=target_date)
+                if bdf is None or len(bdf) < 2:
+                    return round(prev_norm_val, 2)
+                close_col = "Close" if "Close" in bdf.columns else ("close" if "close" in bdf.columns else None)
+                if close_col is None:
+                    return round(prev_norm_val, 2)
+                c_today = float(bdf[close_col].iloc[-1])
+                c_prev = float(bdf[close_col].iloc[-2])
+                if c_prev > 0.0 and c_today > 0.0:
+                    return round(prev_norm_val * (c_today / c_prev), 2)
+            except Exception:
+                pass
+            return round(prev_norm_val, 2)
+
+        iwm_norm = _advance_benchmark("IWM", iwm_norm)
+        mdy_norm = _advance_benchmark("MDY", mdy_norm)
+
+        new_point: Dict[str, Any] = {
+            "date": target_date.isoformat(),
+            "raw_portfolio_value": balanced_nav,
+            "portfolio_nav": balanced_nav,
+            "sniper_nav": sniper_nav,
+            "balanced_nav": balanced_nav,
+            "trend_rider_nav": trend_nav,
+            "sniper_return_pct": round(((sniper_nav / base_sniper) - 1.0) * 100.0, 4) if base_sniper > 0 else 0.0,
+            "balanced_return_pct": round(((balanced_nav / base_balanced) - 1.0) * 100.0, 4) if base_balanced > 0 else 0.0,
+            "trend_rider_return_pct": round(((trend_nav / base_trend) - 1.0) * 100.0, 4) if base_trend > 0 else 0.0,
+            "benchmark_iwm_norm": iwm_norm,
+            "benchmark_mdy_norm": mdy_norm,
+            "epoch_id": state.epoch_id,
+        }
+
+        merged = [p for p in existing_points if str(p.get("date", "")) != target_date.isoformat()]
+        merged.append(new_point)
+        merged.sort(key=lambda p: str(p.get("date", "")))
+
+        atomic_write_json(data_dir / "equity_curve.json", {"points": merged})
+        atomic_write_json(state_dir / "equity_curve.json", {"points": merged})
+        atomic_write_json(state_dir / "equity_history.json", {"points": merged})
+        return merged
 
     def _load_initialized_state(
         self,
@@ -1193,6 +1320,8 @@ class QuantPipelineOrchestrator:
             latest_registry = load_index_registry(self.settings.index_registry_path)
             state = MultiTenantStateStoreSchema(
                 schema_version=state.schema_version,
+                epoch_id=state.epoch_id,
+                state_revision_id=state.state_revision_id,
                 last_updated_utc=state.last_updated_utc,
                 index_registry=latest_registry,
                 tenant_portfolios=state.tenant_portfolios,
@@ -1201,6 +1330,8 @@ class QuantPipelineOrchestrator:
             registry = load_index_registry(self.settings.index_registry_path)
             state = MultiTenantStateStoreSchema(
                 schema_version=state.schema_version,
+                epoch_id=state.epoch_id,
+                state_revision_id=state.state_revision_id,
                 last_updated_utc=state.last_updated_utc,
                 index_registry=registry,
                 tenant_portfolios=state.tenant_portfolios,
