@@ -845,15 +845,22 @@ class QuantPipelineOrchestrator:
         retry_attempts: int,
         retry_backoff_sec: int,
         precomputed_universe: Optional[Dict[str, List[str]]] = None,
+        min_settlement_coverage: Optional[float] = None,
     ) -> Dict[str, List[str]]:
         """
         Stage 3 (DATA_INGESTION_AND_AUDIT):
-        Syncs universe OHLCV data and audits >= 98% $T_0$ bar completeness.
-        If coverage is below 98%, sleeps `retry_backoff_sec` and retries up to
+        Syncs universe OHLCV data and audits >= 98% $T_0$ bar completeness (or custom
+        `min_settlement_coverage` for historical past-year replays where newer IPOs did not exist).
+        If coverage is below threshold, sleeps `retry_backoff_sec` and retries up to
         `retry_attempts` times before raising `SettlementDataDelayError` (`FAILED_DATA_DELAY`).
         """
         max_attempts = max(1, int(retry_attempts))
         backoff_sec = max(0, int(retry_backoff_sec))
+        effective_min_coverage = (
+            float(min_settlement_coverage)
+            if min_settlement_coverage is not None
+            else self.MIN_T0_COVERAGE_RATIO
+        )
 
         if not active_indices and not all_open_position_tickers:
             self.logger.info(
@@ -906,7 +913,7 @@ class QuantPipelineOrchestrator:
                 f"{valid_t0_count}/{total_count} tickers settled for {target_date} ({coverage_ratio:.2%})."
             )
 
-            if coverage_ratio >= self.MIN_T0_COVERAGE_RATIO:
+            if coverage_ratio >= effective_min_coverage:
                 benchmark_symbols = {
                     cfg.benchmark_ticker.strip().upper()
                     for cfg in active_indices.values()
@@ -921,7 +928,7 @@ class QuantPipelineOrchestrator:
             if attempt < max_attempts:
                 self.logger.warning(
                     f"[Stage 3: DATA_INGESTION_AND_AUDIT] T_0 coverage {coverage_ratio:.2%} < "
-                    f"{self.MIN_T0_COVERAGE_RATIO:.0%}. Sleeping {backoff_sec}s before retry."
+                    f"{effective_min_coverage:.0%}. Sleeping {backoff_sec}s before retry."
                 )
                 if backoff_sec > 0:
                     time.sleep(backoff_sec)
@@ -929,7 +936,7 @@ class QuantPipelineOrchestrator:
                 raise SettlementDataDelayError(
                     f"FAILED_DATA_DELAY: T_0 settlement coverage for {target_date} remained at "
                     f"{coverage_ratio:.2%} ({valid_t0_count}/{total_count}) after {max_attempts} attempts "
-                    f"(required >= {self.MIN_T0_COVERAGE_RATIO:.0%})."
+                    f"(required >= {effective_min_coverage:.0%})."
                 )
 
         raise SettlementDataDelayError("FAILED_DATA_DELAY: Exhausted settlement retry loop.")
@@ -1368,6 +1375,7 @@ class QuantPipelineOrchestrator:
         as_of_date: Optional[date] = None,
         retry_attempts: int = 3,
         retry_backoff_sec: int = 600,
+        min_settlement_coverage: Optional[float] = None,
     ) -> Dict[str, List[str]]:
         """
         Standalone Stage 2 (`--stage ingest` / `DATA_INGESTION_AND_AUDIT`):
@@ -1401,6 +1409,7 @@ class QuantPipelineOrchestrator:
             retry_attempts=retry_attempts,
             retry_backoff_sec=retry_backoff_sec,
             precomputed_universe=universe_tiers,
+            min_settlement_coverage=min_settlement_coverage,
         )
 
     def run_evaluate_stage(
