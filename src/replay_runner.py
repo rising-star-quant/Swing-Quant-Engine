@@ -976,13 +976,14 @@ class HistoricalReplayRunner:
                         settled,
                         len(all_tickers),
                     )
+                    self._ensure_spy_benchmark_cached(start_date=start_date, end_date=end_date)
                     return cached_universe
 
         logger.info(
             "Pre-warming OHLCV Parquet cache once through end_date=%s for point-in-time replay...",
             end_date.isoformat(),
         )
-        return execute_with_rate_limit_retry(
+        universe_result = execute_with_rate_limit_retry(
             lambda: self.orchestrator.run_ingest_stage(
                 as_of_date=end_date,
                 retry_attempts=2,
@@ -990,6 +991,43 @@ class HistoricalReplayRunner:
             ),
             sleep_fn=self.sleep_fn,
         )
+        self._ensure_spy_benchmark_cached(start_date=start_date, end_date=end_date)
+        return universe_result
+
+    def _ensure_spy_benchmark_cached(
+        self,
+        *,
+        start_date: Optional[date],
+        end_date: date,
+    ) -> None:
+        """Best-effort hydration of SPY OHLCV so replay scorecards always report real SPY return."""
+        try:
+            latest_spy = self.orchestrator.market_repo.get_latest_cached_date("SPY")
+            needs_spy = latest_spy is None or latest_spy < end_date or latest_spy > end_date
+            if not needs_spy and start_date is not None:
+                sdf = self.orchestrator.market_repo.load_ohlcv(
+                    "SPY", lookback_days=3500, as_of_date=end_date
+                )
+                if sdf is None or sdf.empty or sdf.index.min().date() > start_date:
+                    needs_spy = True
+            if not needs_spy:
+                return
+            provider = getattr(self.orchestrator, "data_provider", None)
+            if provider is None or not hasattr(provider, "fetch_daily_ohlcv_batch"):
+                return
+            fetch_start = (
+                (start_date - timedelta(days=30))
+                if start_date is not None
+                else (end_date - timedelta(days=750))
+            )
+            frames = provider.fetch_daily_ohlcv_batch(
+                tickers=["SPY"], start_date=fetch_start, end_date=end_date
+            )
+            spy_df = frames.get("SPY") if isinstance(frames, dict) else None
+            if spy_df is not None and not spy_df.empty:
+                self.orchestrator.market_repo.save_ohlcv("SPY", spy_df)
+        except Exception as exc:
+            logger.debug("Optional SPY benchmark hydration skipped: %s", exc)
 
     def run_replay(
         self,

@@ -1133,6 +1133,7 @@ class DataIngestionPipeline:
         for ticker in sorted(all_required_tickers):
             latest_cached = self.repository.get_latest_cached_date(ticker)
             if (latest_cached is None
+                or latest_cached > as_of_date
                 or (as_of_date - latest_cached).days > self.STALE_CACHE_THRESHOLD_DAYS):
                 cold_start_tickers.append(ticker)
             else:
