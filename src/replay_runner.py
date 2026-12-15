@@ -278,8 +278,10 @@ def compute_portfolio_scorecard_metrics(
     """
     iwm_end = float(equity_points[-1].get("benchmark_iwm_norm", 100.0)) if equity_points else 100.0
     mdy_end = float(equity_points[-1].get("benchmark_mdy_norm", 100.0)) if equity_points else 100.0
+    spy_end = float(equity_points[-1].get("benchmark_spy_norm", 100.0)) if equity_points else 100.0
     iwm_return_pct = round(iwm_end - 100.0, 2)
     mdy_return_pct = round(mdy_end - 100.0, 2)
+    spy_return_pct = round(spy_end - 100.0, 2)
 
     portfolios_raw = portfolio_payload.get("tenant_portfolios", {})
     lenses_out: Dict[str, Dict[str, Any]] = {}
@@ -342,6 +344,7 @@ def compute_portfolio_scorecard_metrics(
         "sessions": max(0, len(equity_points) - 1),
         "iwm_return_pct": iwm_return_pct,
         "mdy_return_pct": mdy_return_pct,
+        "spy_return_pct": spy_return_pct,
         "lenses": lenses_out,
     }
 
@@ -395,7 +398,7 @@ def build_experiment_scorecard(
         f"# SIRIX Experiment Scorecard — `{challenger_metrics['epoch_id']}`",
         "",
         f"- **Window:** `{start_date.isoformat()}` → `{end_date.isoformat()}` ({challenger_metrics['sessions']} NYSE sessions)",
-        f"- **Benchmarks:** `IWM {challenger_metrics['iwm_return_pct']:+.2f}%` | `MDY {challenger_metrics['mdy_return_pct']:+.2f}%`",
+        f"- **Benchmarks:** `IWM {challenger_metrics['iwm_return_pct']:+.2f}%` | `MDY {challenger_metrics['mdy_return_pct']:+.2f}%` | `SPY {challenger_metrics['spy_return_pct']:+.2f}%`",
         f"- **Champion Baseline:** `{champion_metrics['epoch_id']}`" if champion_metrics else "- **Champion Baseline:** _Not available (standalone experiment)_",
         "",
         "## Challenger Performance",

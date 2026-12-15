@@ -56,6 +56,24 @@ on:
         required: false
         type: boolean
         default: true
+      enable_meta_labeling:
+        description: 'Production Default (ON): Stage-2 500d per-asset EV veto (set false for Ablation study)'
+        required: false
+        type: boolean
+        default: true
+      execution_fill_mode:
+        description: 'Entry fill model: next_day_open (realistic EOD -> Open[t+1]) or same_day_close (legacy Close[t])'
+        required: false
+        type: choice
+        default: 'next_day_open'
+        options:
+          - 'next_day_open'
+          - 'same_day_close'
+      apply_execution_slippage:
+        description: 'Deduct round-trip slippage bps on entry and exit fills (realistic default: true)'
+        required: false
+        type: boolean
+        default: true
       resume_mode:
         description: 'When true, bypasses Genesis reset and resumes after virtual_portfolio.as_of_date'
         required: false
@@ -192,6 +210,9 @@ jobs:
           ENABLE_DRAWDOWN_RISK_THROTTLE: ${{ github.event.inputs.enable_drawdown_risk_throttle == 'true' && 'true' || 'false' }}
           ENABLE_PROFIT_LOCK_RATCHET: ${{ github.event.inputs.enable_profit_lock_ratchet == 'true' && 'true' || 'false' }}
           ENABLE_EARNINGS_BLACKOUT_GUARD: ${{ github.event.inputs.enable_earnings_blackout_guard == 'true' && 'true' || 'false' }}
+          ENABLE_META_LABELING: ${{ github.event.inputs.enable_meta_labeling != 'false' && 'true' || 'false' }}
+          REPLAY_EXECUTION_FILL_MODE: ${{ github.event.inputs.execution_fill_mode || 'next_day_open' }}
+          REPLAY_APPLY_SLIPPAGE: ${{ github.event.inputs.apply_execution_slippage != 'false' && 'true' || 'false' }}
           REPLAY_RESUME_MODE: ${{ github.event.inputs.resume_mode == 'true' && 'true' || 'false' }}
           REPLAY_SEND_SUMMARY: ${{ github.event.inputs.send_final_telegram_summary == 'true' && 'true' || 'false' }}
         run: |
@@ -199,7 +220,11 @@ jobs:
             "--start-date" "${REPLAY_START_DATE}"
             "--end-date" "${REPLAY_END_DATE}"
             "--epoch-id" "${REPLAY_EPOCH_ID}"
+            "--execution-fill-mode" "${REPLAY_EXECUTION_FILL_MODE}"
           )
+          if [ "${REPLAY_APPLY_SLIPPAGE}" != "true" ]; then
+            ARGS+=("--no-execution-slippage")
+          fi
           if [ "${REPLAY_EXPERIMENT_MODE}" = "true" ]; then
             ARGS+=("--experiment-mode" "--experiment-output-dir" "data/experiments/${REPLAY_EPOCH_ID}")
           elif [ "${REPLAY_CONFIRM_OVERWRITE}" = "true" ]; then

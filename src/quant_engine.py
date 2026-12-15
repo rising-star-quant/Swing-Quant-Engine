@@ -1161,6 +1161,36 @@ class MetaLabelingBacktestEngine:
         and returns a validated `MetaLabeledSignalSchema`.
         Updates `audit_records[signal.ticker]` if an audit dictionary is supplied.
         """
+        if not bool(getattr(self.settings, "enable_meta_labeling", True)):
+            init_stop = round(
+                max(0.01, signal.close_price - (index_cfg.k_stop_atr * signal.atr_14)), 4
+            )
+            take_profit = round(
+                signal.close_price + (index_cfg.k_profit_atr * signal.atr_14), 4
+            )
+            if audit_records is not None and signal.ticker in audit_records:
+                existing = audit_records[signal.ticker]
+                audit_records[signal.ticker] = existing.model_copy(
+                    update={
+                        "decision_status": "APPROVED_PENDING_ALLOCATION",
+                        "rejection_reason": "META_LABELING_BYPASSED_ABLATION",
+                        "meta_ev_r_multiple": 1.0,
+                        "meta_conviction_scalar": 1.0,
+                    }
+                )
+            return MetaLabeledSignalSchema(
+                primary_signal=signal,
+                backtest_lookback_days=self.settings.backtest_lookback_days,
+                historical_sample_size=0,
+                historical_win_rate=0.5,
+                historical_ev_r_multiple=1.0,
+                meta_conviction_scalar=1.0,
+                is_approved=True,
+                initial_stop_price=init_stop,
+                take_profit_price=take_profit,
+                max_holding_bars=index_cfg.max_holding_bars,
+            )
+
         as_of_ts = pd.Timestamp(signal.as_of_date)
         lookback_bars = self.settings.backtest_lookback_days
 
