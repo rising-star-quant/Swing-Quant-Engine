@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "epoch_id": "EPOCH_PROD_V2_1Y",
   "state_revision_id": "433b8f9b-8321-40f7-92bb-61e139ac2702",
-  "last_updated_utc": "2026-12-15T21:22:01.488470Z",
+  "last_updated_utc": "2026-12-16T09:39:34.170929Z",
   "index_registry": {
     "RUT_2000": {
       "index_id": "RUT_2000",
@@ -101,7 +101,7 @@
           "highest_close_since_entry": 120.69,
           "take_profit_price": 135.965,
           "current_price": 118.43,
-          "bars_held": 5,
+          "bars_held": 6,
           "max_holding_bars": 10,
           "initial_risk_dollars": 536.8,
           "meta_conviction_scalar": 1.1716
@@ -120,7 +120,7 @@
           "highest_close_since_entry": 20.26,
           "take_profit_price": 21.0027,
           "current_price": 20.26,
-          "bars_held": 5,
+          "bars_held": 6,
           "max_holding_bars": 10,
           "initial_risk_dollars": 537.58,
           "meta_conviction_scalar": 1.1091
@@ -2337,7 +2337,7 @@
           "highest_close_since_entry": 36.72,
           "take_profit_price": 40.3537,
           "current_price": 33.33,
-          "bars_held": 11,
+          "bars_held": 12,
           "max_holding_bars": 14,
           "initial_risk_dollars": 634.5,
           "meta_conviction_scalar": 1.1283
@@ -2356,7 +2356,7 @@
           "highest_close_since_entry": 16.73,
           "take_profit_price": 18.2783,
           "current_price": 16.47,
-          "bars_held": 11,
+          "bars_held": 12,
           "max_holding_bars": 14,
           "initial_risk_dollars": 635.29,
           "meta_conviction_scalar": 1.0574
@@ -2375,7 +2375,7 @@
           "highest_close_since_entry": 64.25,
           "take_profit_price": 72.6928,
           "current_price": 63.97,
-          "bars_held": 11,
+          "bars_held": 12,
           "max_holding_bars": 14,
           "initial_risk_dollars": 632.66,
           "meta_conviction_scalar": 1.0675
@@ -2394,7 +2394,7 @@
           "highest_close_since_entry": 120.69,
           "take_profit_price": 140.3294,
           "current_price": 118.43,
-          "bars_held": 5,
+          "bars_held": 6,
           "max_holding_bars": 14,
           "initial_risk_dollars": 628.46,
           "meta_conviction_scalar": 1.1716
@@ -2413,7 +2413,7 @@
           "highest_close_since_entry": 20.26,
           "take_profit_price": 21.6249,
           "current_price": 20.26,
-          "bars_held": 5,
+          "bars_held": 6,
           "max_holding_bars": 14,
           "initial_risk_dollars": 634.64,
           "meta_conviction_scalar": 1.1091
@@ -4570,8 +4570,8 @@
       "portfolio_name": "SIRIX 🌊 Trend Rider (EPOCH_PROD_V2_1Y)",
       "lens_id": "trend_rider",
       "as_of_date": "2026-12-15",
-      "cash_balance": 80319.88,
-      "total_equity": 117653.47,
+      "cash_balance": 89837.44,
+      "total_equity": 117533.65,
       "peak_equity": 133058.33,
       "max_risk_per_trade_pct": 0.01,
       "max_portfolio_heat_pct": 0.06,
@@ -4596,7 +4596,7 @@
           "highest_close_since_entry": 270.49,
           "take_profit_price": null,
           "current_price": 261.58,
-          "bars_held": 33,
+          "bars_held": 34,
           "max_holding_bars": 60,
           "initial_risk_dollars": 553.38,
           "meta_conviction_scalar": 0.9566
@@ -4615,29 +4615,10 @@
           "highest_close_since_entry": 94.01,
           "take_profit_price": null,
           "current_price": 92.265,
-          "bars_held": 31,
+          "bars_held": 32,
           "max_holding_bars": 60,
           "initial_risk_dollars": 590.37,
           "meta_conviction_scalar": 1.0126
-        },
-        "BOX": {
-          "position_id": "ed6e062e-53da-407a-813f-26b60bbecf49",
-          "ticker": "BOX",
-          "index_id": "SP_400",
-          "lens_id": "trend_rider",
-          "entry_date": "2026-11-02",
-          "entry_price": 43.25,
-          "shares": 215,
-          "entry_atr": 1.0122,
-          "initial_stop_price": 40.7195,
-          "trailing_stop_price": 44.2677,
-          "highest_close_since_entry": 50.11,
-          "take_profit_price": null,
-          "current_price": 44.825,
-          "bars_held": 31,
-          "max_holding_bars": 60,
-          "initial_risk_dollars": 544.06,
-          "meta_conviction_scalar": 0.9176
         },
         "PCOR": {
           "position_id": "369691b4-8554-4cc2-b79b-9ea47a1e74c5",
@@ -4653,7 +4634,7 @@
           "highest_close_since_entry": 81.32,
           "take_profit_price": null,
           "current_price": 73.54,
-          "bars_held": 29,
+          "bars_held": 30,
           "max_holding_bars": 60,
           "initial_risk_dollars": 207.53,
           "meta_conviction_scalar": 1.0218
@@ -4672,7 +4653,7 @@
           "highest_close_since_entry": 25.2,
           "take_profit_price": null,
           "current_price": 23.58,
-          "bars_held": 26,
+          "bars_held": 27,
           "max_holding_bars": 60,
           "initial_risk_dollars": 591.89,
           "meta_conviction_scalar": 1.1084
@@ -4691,7 +4672,7 @@
           "highest_close_since_entry": 45.3,
           "take_profit_price": null,
           "current_price": 43.91,
-          "bars_held": 11,
+          "bars_held": 12,
           "max_holding_bars": 60,
           "initial_risk_dollars": 592.21,
           "meta_conviction_scalar": 1.25
@@ -5700,6 +5681,23 @@
           "realized_pnl_dollars": -393.01,
           "realized_pnl_pct": -0.039588,
           "realized_r_multiple": -0.7
+        },
+        {
+          "trade_id": "bc6505ba-6b01-4041-9b70-ebf397f43490",
+          "position_id": "ed6e062e-53da-407a-813f-26b60bbecf49",
+          "ticker": "BOX",
+          "index_id": "SP_400",
+          "lens_id": "trend_rider",
+          "entry_date": "2026-11-02",
+          "exit_date": "2026-12-15",
+          "entry_price": 43.25,
+          "exit_price": 44.2677,
+          "shares": 215,
+          "bars_held": 32,
+          "exit_reason": "LOWER_BARRIER_SL",
+          "realized_pnl_dollars": 218.81,
+          "realized_pnl_pct": 0.023531,
+          "realized_r_multiple": 0.402
         }
       ]
     }
