@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "epoch_id": "EPOCH_PROD_V2_1Y",
   "state_revision_id": "433b8f9b-8321-40f7-92bb-61e139ac2702",
-  "last_updated_utc": "2026-12-16T21:22:45.873501Z",
+  "last_updated_utc": "2026-12-17T01:58:12.947586Z",
   "index_registry": {
     "RUT_2000": {
       "index_id": "RUT_2000",
@@ -101,7 +101,7 @@
           "highest_close_since_entry": 120.69,
           "take_profit_price": 135.965,
           "current_price": 120.14,
-          "bars_held": 7,
+          "bars_held": 8,
           "max_holding_bars": 10,
           "initial_risk_dollars": 536.8,
           "meta_conviction_scalar": 1.1716
@@ -120,7 +120,7 @@
           "highest_close_since_entry": 20.26,
           "take_profit_price": 21.0027,
           "current_price": 20.06,
-          "bars_held": 7,
+          "bars_held": 8,
           "max_holding_bars": 10,
           "initial_risk_dollars": 537.58,
           "meta_conviction_scalar": 1.1091
@@ -2311,7 +2311,7 @@
       "portfolio_name": "SIRIX ⚖️ Balanced (EPOCH_PROD_V2_1Y)",
       "lens_id": "balanced",
       "as_of_date": "2026-12-16",
-      "cash_balance": 89530.26,
+      "cash_balance": 107827.37,
       "total_equity": 126708.05,
       "peak_equity": 141439.54,
       "max_risk_per_trade_pct": 0.01,
@@ -2323,44 +2323,6 @@
         "SP_400"
       ],
       "open_positions": {
-        "VSTS": {
-          "position_id": "b2d4c19b-9900-41ff-965a-0d14bfa2b693",
-          "ticker": "VSTS",
-          "index_id": "SP_400",
-          "lens_id": "balanced",
-          "entry_date": "2026-12-01",
-          "entry_price": 15.775,
-          "shares": 571,
-          "entry_atr": 0.5563,
-          "initial_stop_price": 14.6624,
-          "trailing_stop_price": 14.9851,
-          "highest_close_since_entry": 16.73,
-          "take_profit_price": 18.2783,
-          "current_price": 15.955,
-          "bars_held": 13,
-          "max_holding_bars": 14,
-          "initial_risk_dollars": 635.29,
-          "meta_conviction_scalar": 1.0574
-        },
-        "AXGN": {
-          "position_id": "1902e18d-f5cf-4340-9c22-35247cd45378",
-          "ticker": "AXGN",
-          "index_id": "SP_400",
-          "lens_id": "balanced",
-          "entry_date": "2026-12-01",
-          "entry_price": 62.525,
-          "shares": 140,
-          "entry_atr": 2.2595,
-          "initial_stop_price": 58.006,
-          "trailing_stop_price": 59.1502,
-          "highest_close_since_entry": 65.62,
-          "take_profit_price": 72.6928,
-          "current_price": 65.62,
-          "bars_held": 13,
-          "max_holding_bars": 14,
-          "initial_risk_dollars": 632.66,
-          "meta_conviction_scalar": 1.0675
-        },
         "CSCO": {
           "position_id": "d64b586c-0047-4ee3-88ac-f8cb16bd9a6e",
           "ticker": "CSCO",
@@ -2375,7 +2337,7 @@
           "highest_close_since_entry": 120.69,
           "take_profit_price": 140.3294,
           "current_price": 120.14,
-          "bars_held": 7,
+          "bars_held": 8,
           "max_holding_bars": 14,
           "initial_risk_dollars": 628.46,
           "meta_conviction_scalar": 1.1716
@@ -2394,7 +2356,7 @@
           "highest_close_since_entry": 20.26,
           "take_profit_price": 21.6249,
           "current_price": 20.06,
-          "bars_held": 7,
+          "bars_held": 8,
           "max_holding_bars": 14,
           "initial_risk_dollars": 634.64,
           "meta_conviction_scalar": 1.1091
@@ -4559,6 +4521,40 @@
           "realized_pnl_dollars": -313.88,
           "realized_pnl_pct": -0.038579,
           "realized_r_multiple": -0.495
+        },
+        {
+          "trade_id": "3af7efd5-9559-467b-aa25-039fece40b74",
+          "position_id": "b2d4c19b-9900-41ff-965a-0d14bfa2b693",
+          "ticker": "VSTS",
+          "index_id": "SP_400",
+          "lens_id": "balanced",
+          "entry_date": "2026-12-01",
+          "exit_date": "2026-12-16",
+          "entry_price": 15.775,
+          "exit_price": 15.955,
+          "shares": 571,
+          "bars_held": 14,
+          "exit_reason": "VERTICAL_BARRIER_TIME",
+          "realized_pnl_dollars": 102.79,
+          "realized_pnl_pct": 0.01141,
+          "realized_r_multiple": 0.162
+        },
+        {
+          "trade_id": "a52630e5-d758-479d-8835-a2f46e711f8c",
+          "position_id": "1902e18d-f5cf-4340-9c22-35247cd45378",
+          "ticker": "AXGN",
+          "index_id": "SP_400",
+          "lens_id": "balanced",
+          "entry_date": "2026-12-01",
+          "exit_date": "2026-12-16",
+          "entry_price": 62.525,
+          "exit_price": 65.62,
+          "shares": 140,
+          "bars_held": 14,
+          "exit_reason": "VERTICAL_BARRIER_TIME",
+          "realized_pnl_dollars": 433.3,
+          "realized_pnl_pct": 0.0495,
+          "realized_r_multiple": 0.685
         }
       ]
     },
@@ -4594,7 +4590,7 @@
           "highest_close_since_entry": 270.49,
           "take_profit_price": null,
           "current_price": 267.9,
-          "bars_held": 35,
+          "bars_held": 36,
           "max_holding_bars": 60,
           "initial_risk_dollars": 553.38,
           "meta_conviction_scalar": 0.9566
@@ -4613,7 +4609,7 @@
           "highest_close_since_entry": 94.01,
           "take_profit_price": null,
           "current_price": 92.29,
-          "bars_held": 33,
+          "bars_held": 34,
           "max_holding_bars": 60,
           "initial_risk_dollars": 590.37,
           "meta_conviction_scalar": 1.0126
@@ -4632,7 +4628,7 @@
           "highest_close_since_entry": 25.2,
           "take_profit_price": null,
           "current_price": 23.465,
-          "bars_held": 28,
+          "bars_held": 29,
           "max_holding_bars": 60,
           "initial_risk_dollars": 591.89,
           "meta_conviction_scalar": 1.1084
@@ -4651,7 +4647,7 @@
           "highest_close_since_entry": 45.3,
           "take_profit_price": null,
           "current_price": 42.295,
-          "bars_held": 13,
+          "bars_held": 14,
           "max_holding_bars": 60,
           "initial_risk_dollars": 592.21,
           "meta_conviction_scalar": 1.25

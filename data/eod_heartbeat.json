@@ -1,6 +1,6 @@
 {
-  "last_successful_eod_timestamp": "2026-12-16T21:22:45.877634Z",
-  "last_updated_utc": "2026-12-16T21:22:45.877634Z",
+  "last_successful_eod_timestamp": "2026-12-17T01:58:12.951171Z",
+  "last_updated_utc": "2026-12-17T01:58:12.951171Z",
   "eod_status": "HEALTHY",
   "trading_date": "2026-12-16",
   "last_trading_date_processed": "2026-12-16",
@@ -8,7 +8,7 @@
   "alpaca_data_feed": "iex",
   "current_portfolio_heat_pct": 0.5,
   "portfolio_heat_pct": 0.5,
-  "open_positions_count": 10,
+  "open_positions_count": 8,
   "total_equity": 107125.75,
   "evaluated_count": 0,
   "passed_tests_count": 0,
