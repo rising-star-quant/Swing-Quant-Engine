@@ -23,6 +23,7 @@ try:
         is_nyse_trading_day,
     )
     from src.notifier import TelegramNotifier
+    from src.cash_yield import RiskFreeRateProvider
     from src.schemas import (
         DEFAULT_STYLE_POLICIES,
         LENS_PORTFOLIO_IDS,
@@ -46,6 +47,7 @@ except ImportError:
         is_nyse_trading_day,
     )
     from notifier import TelegramNotifier  # type: ignore[no-redef]
+    from cash_yield import RiskFreeRateProvider  # type: ignore[no-redef]
     from schemas import (  # type: ignore[no-redef]
         DEFAULT_STYLE_POLICIES,
         LENS_PORTFOLIO_IDS,
@@ -225,6 +227,21 @@ def _compute_lens_sortino(equity_points: Sequence[Dict[str, Any]], lens_id: Styl
     return round((mean_ret / downside_dev) * math.sqrt(252.0), 2)
 
 
+def _compute_lens_avg_cash_utilization_pct(
+    equity_points: Sequence[Dict[str, Any]], lens_id: StyleLensId
+) -> Optional[float]:
+    """Average % of lens equity parked in idle cash across sessions (None if cash telemetry absent)."""
+    nav_key, cash_key = f"{lens_id}_nav", f"{lens_id}_cash"
+    ratios = [
+        float(pt[cash_key]) / float(pt[nav_key])
+        for pt in equity_points
+        if pt.get(cash_key) is not None and float(pt.get(nav_key) or 0.0) > 0.0
+    ]
+    if not ratios:
+        return None
+    return round((sum(ratios) / len(ratios)) * 100.0, 2)
+
+
 def build_final_replay_summary_html(
     *,
     epoch_id: str,
@@ -324,10 +341,17 @@ def compute_portfolio_scorecard_metrics(
         n_sessions = max(1, len(equity_points) - 1)
         ann_ret = (((eq / INITIAL_GENESIS_EQUITY) ** (252.0 / n_sessions)) - 1.0) * 100.0 if eq > 0 else -100.0
         calmar = round(ann_ret / abs(max_dd), 2) if abs(max_dd) > 1e-6 else 0.0
+        cash_yield_dollars = round(float(ledger.get("cumulative_cash_yield_dollars", 0.0) or 0.0), 2)
+        cash_yield_contrib = round((cash_yield_dollars / INITIAL_GENESIS_EQUITY) * 100.0, 2)
 
         lenses_out[lid] = {
             "final_equity": eq,
             "return_pct": ret_pct,
+            "total_return_pct": ret_pct,
+            "cash_yield_dollars": cash_yield_dollars,
+            "cash_yield_contribution_pct": cash_yield_contrib,
+            "trading_only_return_pct": round(ret_pct - cash_yield_contrib, 2),
+            "avg_cash_utilization_pct": _compute_lens_avg_cash_utilization_pct(equity_points, lid),
             "alpha_vs_iwm_pct": alpha_iwm,
             "max_drawdown_pct": max_dd,
             "sortino": sortino,
@@ -384,6 +408,14 @@ def build_experiment_scorecard(
                     "calmar": round(ch["calmar"] - cp["calmar"], 2),
                     "expectancy_r": round(ch["expectancy_r"] - cp["expectancy_r"], 2),
                     "closed_trades": int(ch["closed_trades"] - cp["closed_trades"]),
+                    "cash_yield_dollars": round(
+                        ch.get("cash_yield_dollars", 0.0) - cp.get("cash_yield_dollars", 0.0), 2
+                    ),
+                    "trading_only_return_pct": round(
+                        ch.get("trading_only_return_pct", ch["return_pct"])
+                        - cp.get("trading_only_return_pct", cp["return_pct"]),
+                        2,
+                    ),
                 }
 
     scorecard_json = {
@@ -417,14 +449,35 @@ def build_experiment_scorecard(
             f"{m['expectancy_r']:+.2f}R | {m['profit_factor']:.2f} |"
         )
 
+    lines.extend(
+        [
+            "",
+            "## Return Attribution (Strategy Alpha vs. Cash Yield)",
+            "",
+            "| Lens | Total Return % | Cash Yield $ | Cash Yield Contribution % | Trading-Only Return % | Avg Idle Cash % |",
+            "| :--- | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    for lid in STYLE_LENS_ORDER:
+        m = challenger_metrics["lenses"].get(lid)
+        if not m:
+            continue
+        util = m.get("avg_cash_utilization_pct")
+        lines.append(
+            f"| **{_LENS_DISPLAY_LABELS[lid]}** | {m['total_return_pct']:+.2f}% | "
+            f"${m['cash_yield_dollars']:,.2f} | {m['cash_yield_contribution_pct']:+.2f}% | "
+            f"{m['trading_only_return_pct']:+.2f}% | "
+            f"{(f'{util:.1f}%' if util is not None else 'N/A')} |"
+        )
+
     if champion_metrics and deltas:
         lines.extend(
             [
                 "",
                 f"## Delta vs. Champion (`{champion_metrics['epoch_id']}`)",
                 "",
-                "| Lens | Δ Return % | Δ Max DD % (+ = better) | Δ Sortino | Δ Calmar | Δ Exp R | Δ Trades |",
-                "| :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
+                "| Lens | Δ Return % | Δ Trading-Only % | Δ Cash Yield $ | Δ Max DD % (+ = better) | Δ Sortino | Δ Calmar | Δ Exp R | Δ Trades |",
+                "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
             ]
         )
         for lid in STYLE_LENS_ORDER:
@@ -433,12 +486,39 @@ def build_experiment_scorecard(
                 continue
             lines.append(
                 f"| **{_LENS_DISPLAY_LABELS[lid]}** | {d['return_pct']:+.2f}% | "
+                f"{d['trading_only_return_pct']:+.2f}% | ${d['cash_yield_dollars']:+,.2f} | "
                 f"{d['max_drawdown_pct']:+.2f}% | {d['sortino']:+.2f} | "
                 f"{d['calmar']:+.2f} | {d['expectancy_r']:+.2f}R | {d['closed_trades']:+d} |"
             )
 
     return scorecard_json, "\n".join(lines) + "\n"
 
+
+
+def load_champion_baseline_from_dir(
+    baseline_dir: Path,
+) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Loads a read-only Champion baseline (`virtual_portfolio.json`, `equity_history.json`) from a directory."""
+    payload: Optional[Dict[str, Any]] = None
+    points: List[Dict[str, Any]] = []
+    for rel in ("virtual_portfolio.json", "state/virtual_portfolio.json"):
+        fp = baseline_dir / rel
+        if fp.exists():
+            payload = json.loads(fp.read_text(encoding="utf-8"))
+            break
+    for rel in ("state/equity_history.json", "equity_history.json", "state/equity_curve.json", "equity_curve.json"):
+        fp = baseline_dir / rel
+        if fp.exists():
+            raw = json.loads(fp.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                raw = raw.get("points") or raw.get("equity_history") or raw.get("history") or []
+            points = [p for p in raw if isinstance(p, dict)]
+            break
+    if payload is None:
+        logger.warning("Champion baseline dir %s has no virtual_portfolio.json; scorecard will be standalone.", baseline_dir)
+    elif "epoch_id" not in payload:
+        payload["epoch_id"] = (points[-1].get("epoch_id") if points else None) or baseline_dir.name
+    return payload, points
 
 
 class HistoricalReplayRunner:
@@ -730,6 +810,12 @@ class HistoricalReplayRunner:
             "benchmark_spy_norm": spy_norm,
             "epoch_id": epoch_id,
         }
+        # Cash Yield Stacking telemetry (idle cash & cumulative interest per lens)
+        for lid, ledger in lenses.items():
+            point[f"{lid}_cash"] = round(float(ledger.cash_balance), 2)
+            point[f"{lid}_cash_yield_cum"] = round(
+                float(getattr(ledger, "cumulative_cash_yield_dollars", 0.0) or 0.0), 2
+            )
 
         day_str = trading_day.isoformat()
         for idx, existing in enumerate(equity_points):
@@ -1074,9 +1160,14 @@ class HistoricalReplayRunner:
         experiment_output_dir: Optional[Path] = None,
         execution_fill_mode: str = "next_day_open",
         apply_execution_slippage: bool = True,
+        champion_baseline_dir: Optional[Path] = None,
     ) -> Dict[str, Any]:
         """
         Executes the full chronological historical EOD replay from `start_date` to `end_date`.
+
+        `champion_baseline_dir` (optional, experiment_mode only): directory holding a prior
+        experiment's `virtual_portfolio.json` + `equity_history.json` (e.g. the
+        `EPOCH_CHAINED_2021_2026` artifact) used as the A/B Champion instead of production state.
 
         When `experiment_mode=True` (Champion vs. Challenger sandbox):
         - `confirm_overwrite` is NOT required because active production state is never mutated.
@@ -1142,8 +1233,13 @@ class HistoricalReplayRunner:
         champion_payload: Optional[Dict[str, Any]] = None
         champion_equity_points: List[Dict[str, Any]] = []
         if experiment_mode:
-            champion_payload = self._read_existing_portfolio_payload()
-            champion_equity_points = self._read_existing_equity_history()
+            if champion_baseline_dir is not None:
+                champion_payload, champion_equity_points = load_champion_baseline_from_dir(
+                    Path(champion_baseline_dir)
+                )
+            else:
+                champion_payload = self._read_existing_portfolio_payload()
+                champion_equity_points = self._read_existing_equity_history()
             exp_root = (
                 Path(experiment_output_dir)
                 if experiment_output_dir is not None
@@ -1214,6 +1310,28 @@ class HistoricalReplayRunner:
             preloaded_universe = self._prewarm_ohlcv_window(
                 end_date=trading_days[-1],
                 start_date=trading_days[0],
+            )
+
+        cash_yield_source: Optional[str] = None
+        if bool(getattr(getattr(self.orchestrator, "settings", None), "enable_cash_yield", False)):
+            o_settings = self.orchestrator.settings
+            rate_provider = RiskFreeRateProvider.load(
+                start_date=trading_days[0],
+                end_date=trading_days[-1],
+                default_annual_yield_decimal=float(
+                    getattr(o_settings, "default_cash_yield_annual_pct", 0.0)
+                ) / 100.0,
+                cache_path=Path(
+                    getattr(o_settings, "cash_yield_rate_cache_path", "data/reference/irx_daily.csv")
+                ),
+            )
+            self.orchestrator.cash_yield_rate_provider = rate_provider
+            cash_yield_source = rate_provider.source
+            logger.info(
+                "Cash Yield Stacking ENABLED (source=%s, expense_ratio=%.4f, first-session PIT yield=%.4f).",
+                rate_provider.source,
+                float(getattr(o_settings, "sgov_expense_ratio_annual", 0.0009)),
+                rate_provider.get_point_in_time_yield(trading_days[0]),
             )
 
         iwm_base = self._get_benchmark_close("IWM", trading_days[0])
@@ -1373,6 +1491,8 @@ class HistoricalReplayRunner:
             "experiment_mode": experiment_mode,
             "execution_fill_mode": fill_mode,
             "apply_execution_slippage": bool(apply_execution_slippage),
+            "enable_cash_yield": cash_yield_source is not None,
+            "cash_yield_rate_source": cash_yield_source,
             "backup_key": backup_key,
             "telegram_summary_sent": telegram_sent,
             "equity_points_count": len(equity_points),
@@ -1452,6 +1572,12 @@ def parse_replay_cli_args(argv: Optional[List[str]] = None) -> argparse.Namespac
         action="store_true",
         help="Disable round-trip execution slippage deduction during replay (enabled by default).",
     )
+    parser.add_argument(
+        "--champion-baseline-dir",
+        type=str,
+        default=None,
+        help="Optional directory with a prior experiment's virtual_portfolio.json + equity_history.json used as A/B Champion.",
+    )
     return parser.parse_args(argv)
 
 
@@ -1518,6 +1644,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             experiment_output_dir=exp_dir,
             execution_fill_mode=str(args.execution_fill_mode),
             apply_execution_slippage=not bool(args.no_execution_slippage),
+            champion_baseline_dir=(
+                Path(args.champion_baseline_dir).resolve() if args.champion_baseline_dir else None
+            ),
         )
     except ReplaySafetyInterlockError as exc:
         logger.error("%s", exc)
