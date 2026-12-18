@@ -46,6 +46,31 @@ on:
         required: false
         type: boolean
         default: false
+      throttle_mode:
+        description: 'Dynamic Drawdown Throttle mode: LEGACY_HWM (baseline), ROLLING_PEAK (60d), SOFT_TIERED, or DISABLED'
+        required: false
+        type: choice
+        default: 'LEGACY_HWM'
+        options:
+          - 'LEGACY_HWM'
+          - 'ROLLING_PEAK'
+          - 'SOFT_TIERED'
+          - 'DISABLED'
+      rolling_peak_lookback_bars:
+        description: 'Trailing NYSE sessions window for ROLLING_PEAK throttle mode (default: 60)'
+        required: false
+        type: string
+        default: '60'
+      enable_recovery_release:
+        description: 'Asymmetric Recovery Release: step throttled lens back to 1.0x when last N settled trades achieve sum(R) > +1.5R & PF >= 1.15'
+        required: false
+        type: boolean
+        default: false
+      recovery_trade_window:
+        description: 'Trailing settled closed trade window for Asymmetric Recovery Release (default: 15)'
+        required: false
+        type: string
+        default: '15'
       champion_baseline_epoch_id:
         description: 'Optional A/B Champion epoch for per-year scorecard deltas (e.g. EPOCH_CHAINED_2021_2026)'
         required: false
@@ -82,6 +107,10 @@ jobs:
       apply_execution_slippage: ${{ inputs.apply_execution_slippage }}
       enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
       enable_cash_yield: ${{ inputs.enable_cash_yield }}
+      throttle_mode: ${{ inputs.throttle_mode }}
+      rolling_peak_lookback_bars: ${{ inputs.rolling_peak_lookback_bars }}
+      enable_recovery_release: ${{ inputs.enable_recovery_release }}
+      recovery_trade_window: ${{ inputs.recovery_trade_window }}
       champion_baseline_epoch_id: ${{ inputs.champion_baseline_epoch_id }}
       champion_baseline_run_id: ${{ inputs.champion_baseline_run_id }}
       is_final_year: false
@@ -103,6 +132,10 @@ jobs:
       apply_execution_slippage: ${{ inputs.apply_execution_slippage }}
       enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
       enable_cash_yield: ${{ inputs.enable_cash_yield }}
+      throttle_mode: ${{ inputs.throttle_mode }}
+      rolling_peak_lookback_bars: ${{ inputs.rolling_peak_lookback_bars }}
+      enable_recovery_release: ${{ inputs.enable_recovery_release }}
+      recovery_trade_window: ${{ inputs.recovery_trade_window }}
       champion_baseline_epoch_id: ${{ inputs.champion_baseline_epoch_id }}
       champion_baseline_run_id: ${{ inputs.champion_baseline_run_id }}
       is_final_year: false
@@ -124,6 +157,10 @@ jobs:
       apply_execution_slippage: ${{ inputs.apply_execution_slippage }}
       enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
       enable_cash_yield: ${{ inputs.enable_cash_yield }}
+      throttle_mode: ${{ inputs.throttle_mode }}
+      rolling_peak_lookback_bars: ${{ inputs.rolling_peak_lookback_bars }}
+      enable_recovery_release: ${{ inputs.enable_recovery_release }}
+      recovery_trade_window: ${{ inputs.recovery_trade_window }}
       champion_baseline_epoch_id: ${{ inputs.champion_baseline_epoch_id }}
       champion_baseline_run_id: ${{ inputs.champion_baseline_run_id }}
       is_final_year: false
@@ -145,6 +182,10 @@ jobs:
       apply_execution_slippage: ${{ inputs.apply_execution_slippage }}
       enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
       enable_cash_yield: ${{ inputs.enable_cash_yield }}
+      throttle_mode: ${{ inputs.throttle_mode }}
+      rolling_peak_lookback_bars: ${{ inputs.rolling_peak_lookback_bars }}
+      enable_recovery_release: ${{ inputs.enable_recovery_release }}
+      recovery_trade_window: ${{ inputs.recovery_trade_window }}
       champion_baseline_epoch_id: ${{ inputs.champion_baseline_epoch_id }}
       champion_baseline_run_id: ${{ inputs.champion_baseline_run_id }}
       is_final_year: false
@@ -166,6 +207,10 @@ jobs:
       apply_execution_slippage: ${{ inputs.apply_execution_slippage }}
       enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
       enable_cash_yield: ${{ inputs.enable_cash_yield }}
+      throttle_mode: ${{ inputs.throttle_mode }}
+      rolling_peak_lookback_bars: ${{ inputs.rolling_peak_lookback_bars }}
+      enable_recovery_release: ${{ inputs.enable_recovery_release }}
+      recovery_trade_window: ${{ inputs.recovery_trade_window }}
       champion_baseline_epoch_id: ${{ inputs.champion_baseline_epoch_id }}
       champion_baseline_run_id: ${{ inputs.champion_baseline_run_id }}
       is_final_year: false
@@ -187,6 +232,10 @@ jobs:
       apply_execution_slippage: ${{ inputs.apply_execution_slippage }}
       enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
       enable_cash_yield: ${{ inputs.enable_cash_yield }}
+      throttle_mode: ${{ inputs.throttle_mode }}
+      rolling_peak_lookback_bars: ${{ inputs.rolling_peak_lookback_bars }}
+      enable_recovery_release: ${{ inputs.enable_recovery_release }}
+      recovery_trade_window: ${{ inputs.recovery_trade_window }}
       champion_baseline_epoch_id: ${{ inputs.champion_baseline_epoch_id }}
       champion_baseline_run_id: ${{ inputs.champion_baseline_run_id }}
       is_final_year: true

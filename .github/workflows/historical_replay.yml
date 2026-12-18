@@ -66,6 +66,26 @@ on:
         required: false
         type: boolean
         default: false
+      throttle_mode:
+        description: 'Dynamic Drawdown Throttle mode: LEGACY_HWM (baseline), ROLLING_PEAK (60d), SOFT_TIERED, or DISABLED'
+        required: false
+        type: choice
+        default: 'LEGACY_HWM'
+        options:
+          - 'LEGACY_HWM'
+          - 'ROLLING_PEAK'
+          - 'SOFT_TIERED'
+          - 'DISABLED'
+      rolling_peak_lookback_bars:
+        description: 'Trailing NYSE sessions window for ROLLING_PEAK throttle mode (default: 60)'
+        required: false
+        type: string
+        default: '60'
+      enable_recovery_release:
+        description: 'Asymmetric Recovery Release: promote throttled lens back to 1.0x when last 15 settled trades achieve sum(R) > +1.5R & PF >= 1.15'
+        required: false
+        type: boolean
+        default: false
       execution_fill_mode:
         description: 'Entry fill model: next_day_open (realistic EOD -> Open[t+1]) or same_day_close (legacy Close[t])'
         required: false
@@ -157,7 +177,7 @@ jobs:
           ENVIRONMENT: test
           DRY_RUN: 'true'
         run: |
-          pytest tests/test_replay_runner.py tests/test_cash_yield.py tests/test_api_contracts.py -v --tb=short
+          pytest tests/test_replay_runner.py tests/test_cash_yield.py tests/test_drawdown_throttle.py tests/test_api_contracts.py -v --tb=short
 
       - name: Stage 2 — Resolve Provider & Feed Cache Scope
         id: cache_scope
@@ -217,6 +237,9 @@ jobs:
           ENABLE_EARNINGS_BLACKOUT_GUARD: ${{ github.event.inputs.enable_earnings_blackout_guard == 'true' && 'true' || 'false' }}
           ENABLE_META_LABELING: ${{ github.event.inputs.enable_meta_labeling != 'false' && 'true' || 'false' }}
           ENABLE_CASH_YIELD: ${{ github.event.inputs.enable_cash_yield == 'true' && 'true' || 'false' }}
+          THROTTLE_MODE: ${{ github.event.inputs.throttle_mode || 'LEGACY_HWM' }}
+          ROLLING_PEAK_LOOKBACK_BARS: ${{ github.event.inputs.rolling_peak_lookback_bars || '60' }}
+          ENABLE_RECOVERY_RELEASE: ${{ github.event.inputs.enable_recovery_release == 'true' && 'true' || 'false' }}
           REPLAY_EXECUTION_FILL_MODE: ${{ github.event.inputs.execution_fill_mode || 'next_day_open' }}
           REPLAY_APPLY_SLIPPAGE: ${{ github.event.inputs.apply_execution_slippage != 'false' && 'true' || 'false' }}
           REPLAY_RESUME_MODE: ${{ github.event.inputs.resume_mode == 'true' && 'true' || 'false' }}

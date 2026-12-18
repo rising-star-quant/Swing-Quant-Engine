@@ -11,6 +11,7 @@ import pandas as pd
 
 try:
     from src.config import SystemSettings, get_settings
+    from src.drawdown_throttle import evaluate_drawdown_throttle
     from src.schemas import (
         DEFAULT_STYLE_POLICIES,
         LENS_PORTFOLIO_IDS,
@@ -32,6 +33,7 @@ try:
     from src.storage import ParquetMarketDataRepository
 except ImportError:
     from config import SystemSettings, get_settings  # type: ignore[no-redef]
+    from drawdown_throttle import evaluate_drawdown_throttle  # type: ignore[no-redef]
     from schemas import (  # type: ignore[no-redef]
         DEFAULT_STYLE_POLICIES,
         LENS_PORTFOLIO_IDS,
@@ -1604,6 +1606,8 @@ class TenantPortfolioReconciler:
                     realized_pnl_dollars=realized_pnl_dollars,
                     realized_pnl_pct=realized_pnl_pct,
                     realized_r_multiple=realized_r,
+                    initial_risk_dollars=pos.initial_risk_dollars,
+                    throttle_risk_scalar=getattr(pos, "throttle_risk_scalar", 1.0),
                 )
 
                 ledger.record_position_exit(
@@ -1645,6 +1649,8 @@ class TenantPortfolioReconciler:
         style_policy: Optional[StylePolicyConfig] = None,
         entry_price_override_map: Optional[Dict[str, float]] = None,
         apply_slippage: Optional[bool] = None,
+        pre_session_equity: Optional[float] = None,
+        pre_session_peak_equity: Optional[float] = None,
     ) -> List[TripleBarrierPositionSchema]:
         """
         Sizes and opens new Triple-Barrier virtual positions from `approved_signals`
@@ -1689,23 +1695,44 @@ class TenantPortfolioReconciler:
             else ledger.max_position_notional_pct
         )
 
-        # Challenger V3: Dynamic Drawdown Risk Throttle
-        drawdown_risk_scalar = 1.0
-        if getattr(self.settings, "enable_drawdown_risk_throttle", False):
-            peak_eq = max(
-                float(ledger.peak_equity) if ledger.peak_equity is not None else ledger.total_equity,
-                ledger.total_equity,
-            )
-            if peak_eq > 0.0:
-                current_dd = (ledger.total_equity / peak_eq) - 1.0
-                dd_threshold = float(
-                    getattr(self.settings, "drawdown_throttle_threshold_pct", 0.06)
-                )
-                if current_dd <= -dd_threshold:
-                    drawdown_risk_scalar = float(
-                        getattr(self.settings, "drawdown_throttle_risk_scalar", 0.50)
-                    )
-                    max_heat_fraction = round(max_heat_fraction * drawdown_risk_scalar, 6)
+        # Dynamic Drawdown Risk Throttle (LEGACY_HWM / ROLLING_PEAK / SOFT_TIERED / DISABLED + Recovery Release)
+        throttle_eval = evaluate_drawdown_throttle(
+            ledger,
+            as_of_date=as_of_date,
+            enable_drawdown_risk_throttle=bool(
+                getattr(self.settings, "enable_drawdown_risk_throttle", False)
+            ),
+            throttle_mode=getattr(self.settings, "throttle_mode", "LEGACY_HWM"),
+            drawdown_threshold_pct=float(
+                getattr(self.settings, "drawdown_throttle_threshold_pct", 0.06)
+            ),
+            legacy_risk_scalar=float(
+                getattr(self.settings, "drawdown_throttle_risk_scalar", 0.50)
+            ),
+            rolling_peak_lookback_bars=int(
+                getattr(self.settings, "rolling_peak_lookback_bars", 60)
+            ),
+            enable_recovery_release=bool(
+                getattr(self.settings, "enable_recovery_release", False)
+            ),
+            recovery_trade_window=int(
+                getattr(self.settings, "recovery_trade_window", 15)
+            ),
+            recovery_min_cumulative_r=float(
+                getattr(self.settings, "recovery_min_cumulative_r", 1.5)
+            ),
+            recovery_min_profit_factor=float(
+                getattr(self.settings, "recovery_min_profit_factor", 1.15)
+            ),
+            pre_session_equity=pre_session_equity,
+            pre_session_peak_equity=pre_session_peak_equity,
+        )
+        drawdown_risk_scalar = throttle_eval.effective_scalar
+        ledger.active_throttle_scalar = drawdown_risk_scalar
+        if throttle_eval.rolling_peak_equity is not None:
+            ledger.rolling_peak_equity = throttle_eval.rolling_peak_equity
+        if drawdown_risk_scalar < 1.0:
+            max_heat_fraction = round(max_heat_fraction * drawdown_risk_scalar, 6)
 
         # Sort approved signals deterministically by (historical_ev_r_multiple, primary_score)
         eligible_signals = [
@@ -1891,6 +1918,7 @@ class TenantPortfolioReconciler:
                 max_holding_bars=holding_bars,
                 initial_risk_dollars=initial_risk_dollars,
                 meta_conviction_scalar=sig.meta_conviction_scalar,
+                throttle_risk_scalar=drawdown_risk_scalar,
             )
 
             ledger.record_position_entry(position=position, total_cost=total_cost)

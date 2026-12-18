@@ -344,6 +344,80 @@ def compute_portfolio_scorecard_metrics(
         cash_yield_dollars = round(float(ledger.get("cumulative_cash_yield_dollars", 0.0) or 0.0), 2)
         cash_yield_contrib = round((cash_yield_dollars / INITIAL_GENESIS_EQUITY) * 100.0, 2)
 
+        # Dynamic Drawdown Throttle diagnostics
+        scalar_key = f"{lid}_throttle_scalar"
+        if ledger.get("days_spent_throttled") is not None:
+            days_throttled = int(ledger.get("days_spent_throttled") or 0)
+        else:
+            days_throttled = sum(
+                1
+                for pt in equity_points
+                if pt.get(scalar_key) is not None and float(pt[scalar_key]) < 1.0
+            )
+        pct_sessions_throttled = (
+            round((days_throttled / float(n_sessions)) * 100.0, 2)
+            if len(equity_points) > 1
+            else 0.0
+        )
+
+        trade_scalars: List[float] = [
+            float(t["throttle_risk_scalar"])
+            for t in closed
+            if isinstance(t, dict) and t.get("throttle_risk_scalar") is not None
+        ]
+        trade_scalars.extend(
+            float(p["throttle_risk_scalar"])
+            for p in opens.values()
+            if isinstance(p, dict) and p.get("throttle_risk_scalar") is not None
+        )
+        if trade_scalars:
+            avg_risk_scalar: Optional[float] = round(
+                sum(trade_scalars) / len(trade_scalars), 4
+            )
+        else:
+            session_scalars = [
+                float(pt[scalar_key])
+                for pt in equity_points
+                if pt.get(scalar_key) is not None
+            ]
+            avg_risk_scalar = (
+                round(sum(session_scalars) / len(session_scalars), 4)
+                if session_scalars
+                else None
+            )
+
+        trade_initial_risks: List[float] = []
+        for t in closed:
+            if not isinstance(t, dict):
+                continue
+            explicit_risk = t.get("initial_risk_dollars")
+            if explicit_risk is not None and float(explicit_risk) > 0.0:
+                trade_initial_risks.append(float(explicit_risk))
+            else:
+                r_mult = t.get("realized_r_multiple")
+                pnl_d = t.get("realized_pnl_dollars")
+                if (
+                    r_mult is not None
+                    and pnl_d is not None
+                    and abs(float(r_mult)) >= 0.05
+                ):
+                    inferred_risk = abs(float(pnl_d) / float(r_mult))
+                    if inferred_risk > 0.0:
+                        trade_initial_risks.append(inferred_risk)
+        for p in opens.values():
+            if isinstance(p, dict) and p.get("initial_risk_dollars") is not None:
+                val_r = float(p["initial_risk_dollars"])
+                if val_r > 0.0:
+                    trade_initial_risks.append(val_r)
+        avg_initial_risk_dollars = (
+            round(sum(trade_initial_risks) / len(trade_initial_risks), 2)
+            if trade_initial_risks
+            else 0.0
+        )
+        active_throttle_scalar = round(
+            float(ledger.get("active_throttle_scalar", 1.0) or 1.0), 4
+        )
+
         lenses_out[lid] = {
             "final_equity": eq,
             "return_pct": ret_pct,
@@ -361,6 +435,11 @@ def compute_portfolio_scorecard_metrics(
             "win_rate_pct": win_rate,
             "expectancy_r": exp_r,
             "profit_factor": profit_factor,
+            "days_spent_throttled": days_throttled,
+            "pct_sessions_throttled": pct_sessions_throttled,
+            "avg_risk_scalar": avg_risk_scalar,
+            "avg_initial_risk_dollars": avg_initial_risk_dollars,
+            "active_throttle_scalar": active_throttle_scalar,
         }
 
     return {
@@ -416,6 +495,16 @@ def build_experiment_scorecard(
                         - cp.get("trading_only_return_pct", cp["return_pct"]),
                         2,
                     ),
+                    "pct_sessions_throttled": round(
+                        ch.get("pct_sessions_throttled", 0.0)
+                        - cp.get("pct_sessions_throttled", 0.0),
+                        2,
+                    ),
+                    "avg_initial_risk_dollars": round(
+                        ch.get("avg_initial_risk_dollars", 0.0)
+                        - cp.get("avg_initial_risk_dollars", 0.0),
+                        2,
+                    ),
                 }
 
     scorecard_json = {
@@ -452,6 +541,27 @@ def build_experiment_scorecard(
     lines.extend(
         [
             "",
+            "## Dynamic Drawdown Throttle Diagnostics",
+            "",
+            "| Lens | % Sessions Throttled | Days Throttled | Avg Risk Scalar | Avg Initial Risk $ | Active Scalar |",
+            "| :--- | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    for lid in STYLE_LENS_ORDER:
+        m = challenger_metrics["lenses"].get(lid)
+        if not m:
+            continue
+        avg_sc = m.get("avg_risk_scalar")
+        avg_sc_str = f"{avg_sc:.2f}x" if avg_sc is not None else "N/A"
+        lines.append(
+            f"| **{_LENS_DISPLAY_LABELS[lid]}** | {m['pct_sessions_throttled']:.1f}% | "
+            f"{m['days_spent_throttled']} | {avg_sc_str} | "
+            f"${m['avg_initial_risk_dollars']:,.2f} | {m['active_throttle_scalar']:.2f}x |"
+        )
+
+    lines.extend(
+        [
+            "",
             "## Return Attribution (Strategy Alpha vs. Cash Yield)",
             "",
             "| Lens | Total Return % | Cash Yield $ | Cash Yield Contribution % | Trading-Only Return % | Avg Idle Cash % |",
@@ -476,19 +586,21 @@ def build_experiment_scorecard(
                 "",
                 f"## Delta vs. Champion (`{champion_metrics['epoch_id']}`)",
                 "",
-                "| Lens | Δ Return % | Δ Trading-Only % | Δ Cash Yield $ | Δ Max DD % (+ = better) | Δ Sortino | Δ Calmar | Δ Exp R | Δ Trades |",
-                "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+                "| Lens | Δ Return % | Δ Trading-Only % | Δ Cash Yield $ | Δ Max DD % (+ = better) | Δ Sortino | Δ Calmar | % Sessions Throttled | Δ Exp R | Δ Trades |",
+                "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
             ]
         )
         for lid in STYLE_LENS_ORDER:
             d = deltas.get(lid)
-            if not d:
+            m = challenger_metrics["lenses"].get(lid)
+            if not d or not m:
                 continue
             lines.append(
                 f"| **{_LENS_DISPLAY_LABELS[lid]}** | {d['return_pct']:+.2f}% | "
                 f"{d['trading_only_return_pct']:+.2f}% | ${d['cash_yield_dollars']:+,.2f} | "
                 f"{d['max_drawdown_pct']:+.2f}% | {d['sortino']:+.2f} | "
-                f"{d['calmar']:+.2f} | {d['expectancy_r']:+.2f}R | {d['closed_trades']:+d} |"
+                f"{d['calmar']:+.2f} | {m['pct_sessions_throttled']:.1f}% | "
+                f"{d['expectancy_r']:+.2f}R | {d['closed_trades']:+d} |"
             )
 
     return scorecard_json, "\n".join(lines) + "\n"
@@ -810,11 +922,14 @@ class HistoricalReplayRunner:
             "benchmark_spy_norm": spy_norm,
             "epoch_id": epoch_id,
         }
-        # Cash Yield Stacking telemetry (idle cash & cumulative interest per lens)
+        # Cash Yield Stacking & Drawdown Throttle telemetry per lens
         for lid, ledger in lenses.items():
             point[f"{lid}_cash"] = round(float(ledger.cash_balance), 2)
             point[f"{lid}_cash_yield_cum"] = round(
                 float(getattr(ledger, "cumulative_cash_yield_dollars", 0.0) or 0.0), 2
+            )
+            point[f"{lid}_throttle_scalar"] = round(
+                float(getattr(ledger, "active_throttle_scalar", 1.0) or 1.0), 4
             )
 
         day_str = trading_day.isoformat()
@@ -1493,6 +1608,18 @@ class HistoricalReplayRunner:
             "apply_execution_slippage": bool(apply_execution_slippage),
             "enable_cash_yield": cash_yield_source is not None,
             "cash_yield_rate_source": cash_yield_source,
+            "throttle_mode": str(
+                getattr(getattr(self.orchestrator, "settings", None), "throttle_mode", "LEGACY_HWM")
+            ),
+            "rolling_peak_lookback_bars": int(
+                getattr(getattr(self.orchestrator, "settings", None), "rolling_peak_lookback_bars", 60)
+            ),
+            "enable_recovery_release": bool(
+                getattr(getattr(self.orchestrator, "settings", None), "enable_recovery_release", False)
+            ),
+            "recovery_trade_window": int(
+                getattr(getattr(self.orchestrator, "settings", None), "recovery_trade_window", 15)
+            ),
             "backup_key": backup_key,
             "telegram_summary_sent": telegram_sent,
             "equity_points_count": len(equity_points),
