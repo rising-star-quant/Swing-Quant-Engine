@@ -1,0 +1,462 @@
+name: SIRIX — Autonomous 2x2 Ablation Autopilot (Self-Disabling)
+
+on:
+  schedule:
+    # Polls every 30 minutes until all Phase-2 arms, Run 3 (COMBINED), OOS 1Y, and Final Report complete,
+    # then disables itself automatically.
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: sirix-ablation-autopilot
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: '3.11'
+  TZ: 'UTC'
+  PR_NUMBER: '31'
+  RUN0_ID: '50305076688'
+  RUN1_ID: '50305081123'
+  RUN2A_ID: '50301176445'
+  RUN2B_ID: '50305084596'
+  RUN2C_ID: '50305091052'
+  RUN2D_ID: '50301180248'
+  RUN3_EPOCH: 'EPOCH_CHAINED_2021_2026_ABLATION_RUN3_COMBINED'
+  OOS_EPOCH: 'EPOCH_OOS_1Y_ABLATION_COMBINED'
+
+jobs:
+  autopilot-tick:
+    name: Autonomous Ablation Orchestrator Tick
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Gate 0 — Check Completion Marker & Monitor Phase-2 Arms
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          # 1. If final report already posted on PR #31, disable autopilot and exit cleanly
+          if gh pr view "${PR_NUMBER}" --json comments --jq '.comments[].body' | grep -q "SIRIX_ABLATION_FINAL_REPORT_V1"; then
+            echo "Final validation report already posted on PR #${PR_NUMBER}. Disabling autopilot."
+            gh workflow disable ablation_autopilot.yml || true
+            echo "action=done" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          # 2. Check all 6 Phase-2 runs (auto-retry failed jobs up to attempt 3)
+          PHASE2_IDS=(
+            "RUN0_BASELINE:${RUN0_ID}"
+            "RUN1_CASH_YIELD:${RUN1_ID}"
+            "RUN2A_ROLLING_PEAK:${RUN2A_ID}"
+            "RUN2B_ROLLING_PEAK_RECOVERY:${RUN2B_ID}"
+            "RUN2C_SOFT_TIERED:${RUN2C_ID}"
+            "RUN2D_SOFT_TIERED_RECOVERY:${RUN2D_ID}"
+          )
+          ALL_READY="true"
+          for entry in "${PHASE2_IDS[@]}"; do
+            ARM="${entry%%:*}"
+            RID="${entry##*:}"
+            INFO="$(gh run view "${RID}" --json status,conclusion,attempt)"
+            ST="$(echo "${INFO}" | jq -r '.status')"
+            CONC="$(echo "${INFO}" | jq -r '.conclusion // ""')"
+            ATT="$(echo "${INFO}" | jq -r '.attempt // 1')"
+            echo "Phase-2 ${ARM} (#${RID}): status=${ST}, conclusion=${CONC}, attempt=${ATT}"
+            if [ "${ST}" != "completed" ]; then
+              ALL_READY="false"
+            elif [ "${CONC}" != "success" ]; then
+              if [ "${ATT}" -lt 3 ] && { [ "${CONC}" = "failure" ] || [ "${CONC}" = "timed_out" ]; }; then
+                echo "Auto-retrying failed jobs for ${ARM} (#${RID}, attempt ${ATT})..."
+                gh run rerun "${RID}" --failed || true
+                ALL_READY="false"
+              elif [ "${ARM}" = "RUN0_BASELINE" ]; then
+                echo "::error::RUN0_BASELINE (#${RID}) failed after ${ATT} attempts. Halting."
+                exit 1
+              fi
+            fi
+          done
+
+          if [ "${ALL_READY}" != "true" ]; then
+            echo "Phase-2 arms still running. Exiting until next scheduled tick."
+            echo "action=wait" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          # 3. Determine which Run-3 / Final-Report slice is next based on existing artifacts
+          find_art_run() {
+            local name="$1"
+            gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${name}&per_page=10" \
+              --jq '.artifacts | map(select(.expired == false)) | .[0].workflow_run.id // empty'
+          }
+
+          ART_2022="$(find_art_run sirix-ablation-run3-2022)"
+          ART_2024="$(find_art_run sirix-ablation-run3-2024)"
+          ART_2026="$(find_art_run sirix-ablation-run3-2026)"
+
+          echo "art_2022_run=${ART_2022}" >> "${GITHUB_OUTPUT}"
+          echo "art_2024_run=${ART_2024}" >> "${GITHUB_OUTPUT}"
+          echo "art_2026_run=${ART_2026}" >> "${GITHUB_OUTPUT}"
+
+          if [ -z "${ART_2022}" ]; then
+            echo "action=slice1_2021_2022" >> "${GITHUB_OUTPUT}"
+          elif [ -z "${ART_2024}" ]; then
+            echo "action=slice2_2023_2024" >> "${GITHUB_OUTPUT}"
+          elif [ -z "${ART_2026}" ]; then
+            echo "action=slice3_2025_2026" >> "${GITHUB_OUTPUT}"
+          else
+            echo "action=slice4_oos_and_final_report" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Set Up Python ${{ env.PYTHON_VERSION }}
+        if: ${{ steps.gate.outputs.action != 'wait' && steps.gate.outputs.action != 'done' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+          cache-dependency-path: 'requirements.txt'
+
+      - name: Install Dependencies
+        if: ${{ steps.gate.outputs.action != 'wait' && steps.gate.outputs.action != 'done' }}
+        run: |
+          pip install -r requirements.txt
+          if [ -f "requirements-api.txt" ]; then pip install -r requirements-api.txt; fi
+
+      - name: Resolve Provider & Feed Cache Scope
+        if: ${{ steps.gate.outputs.action != 'wait' && steps.gate.outputs.action != 'done' }}
+        id: cache_scope
+        env:
+          HAS_ALPACA_KEY: ${{ secrets.ALPACA_API_KEY != '' && 'true' || 'false' }}
+          HAS_ALPACA_SECRET: ${{ secrets.ALPACA_SECRET_KEY != '' && 'true' || 'false' }}
+          ALPACA_FEED_VAR: ${{ vars.ALPACA_DATA_FEED || 'iex' }}
+        run: |
+          if [ "${HAS_ALPACA_KEY}" = "true" ] && [ "${HAS_ALPACA_SECRET}" = "true" ]; then
+            FEED_CLEAN="$(echo "${ALPACA_FEED_VAR}" | tr '[:upper:]' '[:lower:]' | xargs)"
+            [ -z "${FEED_CLEAN}" ] && FEED_CLEAN="iex"
+            echo "feed_tag=${FEED_CLEAN}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "feed_tag=default" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Download Phase-2 Artifacts & Select Top Throttle Variant
+        if: ${{ steps.gate.outputs.action != 'wait' && steps.gate.outputs.action != 'done' }}
+        id: select
+        env:
+          PYTHONPATH: .
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/ablation
+          dl_p2() {
+            local arm="$1"
+            local rid="$2"
+            local out="/tmp/ablation/${arm}"
+            mkdir -p "${out}"
+            if gh run download "${rid}" --pattern "chained-state-*-2026-${rid}" -D "${out}"; then
+              shopt -s nullglob
+              for sub in "${out}"/chained-state-*; do
+                if [ -d "${sub}" ]; then cp -r "${sub}"/. "${out}/"; fi
+              done
+            fi
+          }
+          dl_p2 RUN0_BASELINE "${RUN0_ID}"
+          dl_p2 RUN1_CASH_YIELD "${RUN1_ID}"
+          dl_p2 RUN2A_ROLLING_PEAK "${RUN2A_ID}"
+          dl_p2 RUN2B_ROLLING_PEAK_RECOVERY "${RUN2B_ID}"
+          dl_p2 RUN2C_SOFT_TIERED "${RUN2C_ID}"
+          dl_p2 RUN2D_SOFT_TIERED_RECOVERY "${RUN2D_ID}"
+
+          VARIANTS=()
+          [ -f /tmp/ablation/RUN2A_ROLLING_PEAK/virtual_portfolio.json ] && VARIANTS+=(--variant "RUN2A_ROLLING_PEAK:Run 2A — ROLLING_PEAK (60d)=/tmp/ablation/RUN2A_ROLLING_PEAK")
+          [ -f /tmp/ablation/RUN2B_ROLLING_PEAK_RECOVERY/virtual_portfolio.json ] && VARIANTS+=(--variant "RUN2B_ROLLING_PEAK_RECOVERY:Run 2B — ROLLING_PEAK (60d) + Recovery=/tmp/ablation/RUN2B_ROLLING_PEAK_RECOVERY")
+          [ -f /tmp/ablation/RUN2C_SOFT_TIERED/virtual_portfolio.json ] && VARIANTS+=(--variant "RUN2C_SOFT_TIERED:Run 2C — SOFT_TIERED=/tmp/ablation/RUN2C_SOFT_TIERED")
+          [ -f /tmp/ablation/RUN2D_SOFT_TIERED_RECOVERY/virtual_portfolio.json ] && VARIANTS+=(--variant "RUN2D_SOFT_TIERED_RECOVERY:Run 2D — SOFT_TIERED + Recovery=/tmp/ablation/RUN2D_SOFT_TIERED_RECOVERY")
+
+          python scripts/validation_protocol.py select-best-throttle \
+            --run0-dir /tmp/ablation/RUN0_BASELINE \
+            "${VARIANTS[@]}" \
+            --out-json /tmp/ablation/selected_throttle.json
+
+          echo "throttle_mode=$(jq -r '.throttle_mode' /tmp/ablation/selected_throttle.json)" >> "${GITHUB_OUTPUT}"
+          echo "lookback_bars=$(jq -r '.rolling_peak_lookback_bars' /tmp/ablation/selected_throttle.json)" >> "${GITHUB_OUTPUT}"
+          echo "recovery_release=$(jq -r '.enable_recovery_release' /tmp/ablation/selected_throttle.json)" >> "${GITHUB_OUTPUT}"
+          echo "recovery_window=$(jq -r '.recovery_trade_window' /tmp/ablation/selected_throttle.json)" >> "${GITHUB_OUTPUT}"
+          echo "selected_arm=$(jq -r '.selected_arm_id' /tmp/ablation/selected_throttle.json)" >> "${GITHUB_OUTPUT}"
+
+          # On Slice 1, post Interim Phase-2 Report once and clean up the 2 merged feature branches
+          if [ "${{ steps.gate.outputs.action }}" = "slice1_2021_2022" ]; then
+            if ! gh pr view "${PR_NUMBER}" --json comments --jq '.comments[].body' | grep -q "SIRIX_ABLATION_INTERIM_PHASE2_V1"; then
+              REP_ARGS=(
+                --run0 "RUN0_BASELINE:Run 0 — BASELINE (Yield=OFF, LEGACY_HWM)=/tmp/ablation/RUN0_BASELINE"
+                --out-md /tmp/ablation/interim_phase2.md
+                --out-json /tmp/ablation/interim_phase2.json
+              )
+              [ -f /tmp/ablation/RUN1_CASH_YIELD/virtual_portfolio.json ] && REP_ARGS+=(--run "RUN1_CASH_YIELD:Run 1 — CASH_YIELD_ONLY=/tmp/ablation/RUN1_CASH_YIELD")
+              [ -f /tmp/ablation/RUN2A_ROLLING_PEAK/virtual_portfolio.json ] && REP_ARGS+=(--run "RUN2A_ROLLING_PEAK:Run 2A — ROLLING_PEAK (60d)=/tmp/ablation/RUN2A_ROLLING_PEAK")
+              [ -f /tmp/ablation/RUN2B_ROLLING_PEAK_RECOVERY/virtual_portfolio.json ] && REP_ARGS+=(--run "RUN2B_ROLLING_PEAK_RECOVERY:Run 2B — ROLLING_PEAK + Recovery=/tmp/ablation/RUN2B_ROLLING_PEAK_RECOVERY")
+              [ -f /tmp/ablation/RUN2C_SOFT_TIERED/virtual_portfolio.json ] && REP_ARGS+=(--run "RUN2C_SOFT_TIERED:Run 2C — SOFT_TIERED=/tmp/ablation/RUN2C_SOFT_TIERED")
+              [ -f /tmp/ablation/RUN2D_SOFT_TIERED_RECOVERY/virtual_portfolio.json ] && REP_ARGS+=(--run "RUN2D_SOFT_TIERED_RECOVERY:Run 2D — SOFT_TIERED + Recovery=/tmp/ablation/RUN2D_SOFT_TIERED_RECOVERY")
+
+              python scripts/validation_protocol.py report "${REP_ARGS[@]}"
+              {
+                echo "<!-- SIRIX_ABLATION_INTERIM_PHASE2_V1 -->"
+                echo "## Phase 2 Complete — Interim Universe-Locked Report & Run 3 Selection"
+                echo ""
+                echo "**Selected Top Throttle Variant for Run 3 (\`COMBINED_CANDIDATE\`) & OOS 1Y:**"
+                echo '```json'
+                cat /tmp/ablation/selected_throttle.json
+                echo '```'
+                echo ""
+                cat /tmp/ablation/interim_phase2.md
+              } | gh pr comment "${PR_NUMBER}" --body-file -
+            fi
+
+            # Clean up merged temporary branches now that all 6 Phase-2 runs are done
+            git push origin --delete feat/rolling-peak-drawdown-throttle || true
+            git push origin --delete feat/validation-ablation-protocol || true
+          fi
+
+      # -----------------------------------------------------------------------
+      # SLICE 1: Run 3 COMBINED_CANDIDATE — Years 2021 + 2022
+      # -----------------------------------------------------------------------
+      - name: Slice 1 — Run 3 COMBINED_CANDIDATE (2021 -> 2022)
+        if: ${{ steps.gate.outputs.action == 'slice1_2021_2022' }}
+        env:
+          PYTHONPATH: .
+          ENVIRONMENT: sandbox
+          DRY_RUN: 'false'
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          ALPACA_DATA_FEED: ${{ steps.cache_scope.outputs.feed_tag || vars.ALPACA_DATA_FEED || 'iex' }}
+          JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY }}
+          ENABLE_META_LABELING: 'true'
+          ENABLE_CASH_YIELD: 'true'
+          THROTTLE_MODE: ${{ steps.select.outputs.throttle_mode }}
+          ROLLING_PEAK_LOOKBACK_BARS: ${{ steps.select.outputs.lookback_bars }}
+          ENABLE_RECOVERY_RELEASE: ${{ steps.select.outputs.recovery_release }}
+          RECOVERY_TRADE_WINDOW: ${{ steps.select.outputs.recovery_window }}
+        run: |
+          set -euo pipefail
+          OUT="data/experiments/${RUN3_EPOCH}"
+          python -m src.replay_runner \
+            --start-date 2021-01-04 --end-date 2021-12-31 \
+            --epoch-id "${RUN3_EPOCH}" \
+            --execution-fill-mode next_day_open \
+            --experiment-mode --experiment-output-dir "${OUT}" \
+            --no-final-telegram-summary
+          python -m src.replay_runner \
+            --start-date 2021-01-04 --end-date 2022-12-30 \
+            --epoch-id "${RUN3_EPOCH}" \
+            --execution-fill-mode next_day_open \
+            --experiment-mode --experiment-output-dir "${OUT}" \
+            --resume-mode --no-final-telegram-summary
+
+      - name: Upload Slice 1 Artifact (Run 3 through 2022)
+        if: ${{ success() && steps.gate.outputs.action == 'slice1_2021_2022' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sirix-ablation-run3-2022
+          path: data/experiments/${{ env.RUN3_EPOCH }}
+          retention-days: 90
+          if-no-files-found: error
+
+      # -----------------------------------------------------------------------
+      # SLICE 2: Run 3 COMBINED_CANDIDATE — Years 2023 + 2024
+      # -----------------------------------------------------------------------
+      - name: Restore Slice 1 Checkpoint (through 2022)
+        if: ${{ steps.gate.outputs.action == 'slice2_2023_2024' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: sirix-ablation-run3-2022
+          path: data/experiments/${{ env.RUN3_EPOCH }}
+          run-id: ${{ steps.gate.outputs.art_2022_run }}
+          github-token: ${{ github.token }}
+
+      - name: Slice 2 — Run 3 COMBINED_CANDIDATE (2023 -> 2024)
+        if: ${{ steps.gate.outputs.action == 'slice2_2023_2024' }}
+        env:
+          PYTHONPATH: .
+          ENVIRONMENT: sandbox
+          DRY_RUN: 'false'
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          ALPACA_DATA_FEED: ${{ steps.cache_scope.outputs.feed_tag || vars.ALPACA_DATA_FEED || 'iex' }}
+          JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY }}
+          ENABLE_META_LABELING: 'true'
+          ENABLE_CASH_YIELD: 'true'
+          THROTTLE_MODE: ${{ steps.select.outputs.throttle_mode }}
+          ROLLING_PEAK_LOOKBACK_BARS: ${{ steps.select.outputs.lookback_bars }}
+          ENABLE_RECOVERY_RELEASE: ${{ steps.select.outputs.recovery_release }}
+          RECOVERY_TRADE_WINDOW: ${{ steps.select.outputs.recovery_window }}
+        run: |
+          set -euo pipefail
+          OUT="data/experiments/${RUN3_EPOCH}"
+          python -m src.replay_runner \
+            --start-date 2021-01-04 --end-date 2023-12-29 \
+            --epoch-id "${RUN3_EPOCH}" \
+            --execution-fill-mode next_day_open \
+            --experiment-mode --experiment-output-dir "${OUT}" \
+            --resume-mode --no-final-telegram-summary
+          python -m src.replay_runner \
+            --start-date 2021-01-04 --end-date 2024-12-31 \
+            --epoch-id "${RUN3_EPOCH}" \
+            --execution-fill-mode next_day_open \
+            --experiment-mode --experiment-output-dir "${OUT}" \
+            --resume-mode --no-final-telegram-summary
+
+      - name: Upload Slice 2 Artifact (Run 3 through 2024)
+        if: ${{ success() && steps.gate.outputs.action == 'slice2_2023_2024' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sirix-ablation-run3-2024
+          path: data/experiments/${{ env.RUN3_EPOCH }}
+          retention-days: 90
+          if-no-files-found: error
+
+      # -----------------------------------------------------------------------
+      # SLICE 3: Run 3 COMBINED_CANDIDATE — Years 2025 + 2026
+      # -----------------------------------------------------------------------
+      - name: Restore Slice 2 Checkpoint (through 2024)
+        if: ${{ steps.gate.outputs.action == 'slice3_2025_2026' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: sirix-ablation-run3-2024
+          path: data/experiments/${{ env.RUN3_EPOCH }}
+          run-id: ${{ steps.gate.outputs.art_2024_run }}
+          github-token: ${{ github.token }}
+
+      - name: Slice 3 — Run 3 COMBINED_CANDIDATE (2025 -> 2026)
+        if: ${{ steps.gate.outputs.action == 'slice3_2025_2026' }}
+        env:
+          PYTHONPATH: .
+          ENVIRONMENT: sandbox
+          DRY_RUN: 'false'
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          ALPACA_DATA_FEED: ${{ steps.cache_scope.outputs.feed_tag || vars.ALPACA_DATA_FEED || 'iex' }}
+          JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY }}
+          ENABLE_META_LABELING: 'true'
+          ENABLE_CASH_YIELD: 'true'
+          THROTTLE_MODE: ${{ steps.select.outputs.throttle_mode }}
+          ROLLING_PEAK_LOOKBACK_BARS: ${{ steps.select.outputs.lookback_bars }}
+          ENABLE_RECOVERY_RELEASE: ${{ steps.select.outputs.recovery_release }}
+          RECOVERY_TRADE_WINDOW: ${{ steps.select.outputs.recovery_window }}
+        run: |
+          set -euo pipefail
+          OUT="data/experiments/${RUN3_EPOCH}"
+          python -m src.replay_runner \
+            --start-date 2021-01-04 --end-date 2025-12-31 \
+            --epoch-id "${RUN3_EPOCH}" \
+            --execution-fill-mode next_day_open \
+            --experiment-mode --experiment-output-dir "${OUT}" \
+            --resume-mode --no-final-telegram-summary
+          python -m src.replay_runner \
+            --start-date 2021-01-04 --end-date 2026-12-14 \
+            --epoch-id "${RUN3_EPOCH}" \
+            --execution-fill-mode next_day_open \
+            --experiment-mode --experiment-output-dir "${OUT}" \
+            --champion-baseline-dir /tmp/ablation/RUN0_BASELINE \
+            --resume-mode --no-final-telegram-summary
+
+      - name: Upload Slice 3 Artifact (Run 3 Final 2026)
+        if: ${{ success() && steps.gate.outputs.action == 'slice3_2025_2026' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sirix-ablation-run3-2026
+          path: data/experiments/${{ env.RUN3_EPOCH }}
+          retention-days: 90
+          if-no-files-found: error
+
+      # -----------------------------------------------------------------------
+      # SLICE 4: Trailing-1Y OOS Sanity Check + Pytest Coverage + Final Go/No-Go Report
+      # -----------------------------------------------------------------------
+      - name: Restore Run 3 Final Artifact (2026)
+        if: ${{ steps.gate.outputs.action == 'slice4_oos_and_final_report' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: sirix-ablation-run3-2026
+          path: /tmp/ablation/RUN3_COMBINED
+          run-id: ${{ steps.gate.outputs.art_2026_run }}
+          github-token: ${{ github.token }}
+
+      - name: Slice 4 — Trailing-1Y OOS Sanity Check, Pytest Coverage & Final Report
+        if: ${{ steps.gate.outputs.action == 'slice4_oos_and_final_report' }}
+        env:
+          PYTHONPATH: .
+          ENVIRONMENT: sandbox
+          DRY_RUN: 'false'
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          ALPACA_DATA_FEED: ${{ steps.cache_scope.outputs.feed_tag || vars.ALPACA_DATA_FEED || 'iex' }}
+          JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY }}
+          ENABLE_META_LABELING: 'true'
+          ENABLE_CASH_YIELD: 'true'
+          THROTTLE_MODE: ${{ steps.select.outputs.throttle_mode }}
+          ROLLING_PEAK_LOOKBACK_BARS: ${{ steps.select.outputs.lookback_bars }}
+          ENABLE_RECOVERY_RELEASE: ${{ steps.select.outputs.recovery_release }}
+          RECOVERY_TRADE_WINDOW: ${{ steps.select.outputs.recovery_window }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          OOS_OUT="data/experiments/${OOS_EPOCH}"
+          python -m src.replay_runner \
+            --start-date 2025-12-15 --end-date 2026-12-14 \
+            --epoch-id "${OOS_EPOCH}" \
+            --execution-fill-mode next_day_open \
+            --experiment-mode --experiment-output-dir "${OOS_OUT}" \
+            --no-final-telegram-summary
+
+          # Fresh Phase-1 pytest coverage summary
+          ENVIRONMENT=test DRY_RUN=true pytest \
+            --cov=src.cash_yield \
+            --cov=src.drawdown_throttle \
+            --cov=scripts.validation_protocol \
+            --cov-report=term-missing -q > /tmp/ablation/pytest_summary.txt
+
+          mkdir -p /tmp/final_report
+          REP_ARGS=(
+            --run0 "RUN0_BASELINE:Run 0 — BASELINE (Yield=OFF, LEGACY_HWM)=/tmp/ablation/RUN0_BASELINE"
+            --pytest-summary-file /tmp/ablation/pytest_summary.txt
+            --oos-dir "${OOS_OUT}"
+            --out-md /tmp/final_report/validation_report.md
+            --out-json /tmp/final_report/validation_report.json
+          )
+          [ -f /tmp/ablation/RUN1_CASH_YIELD/virtual_portfolio.json ] && REP_ARGS+=(--run "RUN1_CASH_YIELD:Run 1 — CASH_YIELD_ONLY=/tmp/ablation/RUN1_CASH_YIELD")
+          [ -f /tmp/ablation/RUN2A_ROLLING_PEAK/virtual_portfolio.json ] && REP_ARGS+=(--run "RUN2A_ROLLING_PEAK:Run 2A — ROLLING_PEAK (60d)=/tmp/ablation/RUN2A_ROLLING_PEAK")
+          [ -f /tmp/ablation/RUN2B_ROLLING_PEAK_RECOVERY/virtual_portfolio.json ] && REP_ARGS+=(--run "RUN2B_ROLLING_PEAK_RECOVERY:Run 2B — ROLLING_PEAK + Recovery=/tmp/ablation/RUN2B_ROLLING_PEAK_RECOVERY")
+          [ -f /tmp/ablation/RUN2C_SOFT_TIERED/virtual_portfolio.json ] && REP_ARGS+=(--run "RUN2C_SOFT_TIERED:Run 2C — SOFT_TIERED=/tmp/ablation/RUN2C_SOFT_TIERED")
+          [ -f /tmp/ablation/RUN2D_SOFT_TIERED_RECOVERY/virtual_portfolio.json ] && REP_ARGS+=(--run "RUN2D_SOFT_TIERED_RECOVERY:Run 2D — SOFT_TIERED + Recovery=/tmp/ablation/RUN2D_SOFT_TIERED_RECOVERY")
+          [ -f /tmp/ablation/RUN3_COMBINED/virtual_portfolio.json ] && REP_ARGS+=(--run "RUN3_COMBINED:Run 3 — COMBINED (${{ steps.select.outputs.throttle_mode }}, Rec=${{ steps.select.outputs.recovery_release }})=/tmp/ablation/RUN3_COMBINED")
+
+          python scripts/validation_protocol.py report "${REP_ARGS[@]}"
+          cp -r "${OOS_OUT}" /tmp/final_report/oos_1y
+          cp /tmp/ablation/selected_throttle.json /tmp/final_report/selected_throttle.json
+
+          cat /tmp/final_report/validation_report.md >> "${GITHUB_STEP_SUMMARY}"
+          {
+            echo "<!-- SIRIX_ABLATION_FINAL_REPORT_V1 -->"
+            cat /tmp/final_report/validation_report.md
+          } | gh pr comment "${PR_NUMBER}" --body-file -
+
+          # Disable autopilot cleanly once the final report is published
+          gh workflow disable ablation_autopilot.yml || true
+
+      - name: Upload Final Validation Report & OOS Artifact
+        if: ${{ success() && steps.gate.outputs.action == 'slice4_oos_and_final_report' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sirix-ablation-final-report
+          path: /tmp/final_report
+          retention-days: 90
+          if-no-files-found: error
