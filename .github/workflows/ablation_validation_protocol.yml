@@ -1,0 +1,361 @@
+name: SIRIX — Post-Implementation Validation & 2x2 Ablation Protocol
+
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: 'Protocol phase: phase1_and_dispatch_arms | select_and_dispatch_combined | aggregate_report'
+        required: true
+        type: choice
+        default: 'phase1_and_dispatch_arms'
+        options:
+          - 'phase1_and_dispatch_arms'
+          - 'select_and_dispatch_combined'
+          - 'aggregate_report'
+      epoch_prefix:
+        description: 'Shared epoch prefix for this validation suite'
+        required: false
+        type: string
+        default: 'EPOCH_CHAINED_2021_2026_ABLATION'
+      final_end_date:
+        description: 'Final trading date of 2026 window (YYYY-MM-DD)'
+        required: false
+        type: string
+        default: '2026-12-14'
+      oos_start_date:
+        description: 'Start date for trailing single-year OOS sanity check (YYYY-MM-DD)'
+        required: false
+        type: string
+        default: '2025-12-15'
+      run0_id:
+        description: 'GitHub Actions run ID for Run 0 (BASELINE)'
+        required: false
+        type: string
+        default: ''
+      run1_id:
+        description: 'GitHub Actions run ID for Run 1 (CASH_YIELD_ONLY)'
+        required: false
+        type: string
+        default: ''
+      run2a_id:
+        description: 'GitHub Actions run ID for Run 2A (ROLLING_PEAK 60d)'
+        required: false
+        type: string
+        default: ''
+      run2b_id:
+        description: 'GitHub Actions run ID for Run 2B (ROLLING_PEAK 60d + Recovery)'
+        required: false
+        type: string
+        default: ''
+      run2c_id:
+        description: 'GitHub Actions run ID for Run 2C (SOFT_TIERED)'
+        required: false
+        type: string
+        default: ''
+      run2d_id:
+        description: 'GitHub Actions run ID for Run 2D (SOFT_TIERED + Recovery)'
+        required: false
+        type: string
+        default: ''
+      run3_id:
+        description: 'GitHub Actions run ID for Run 3 (COMBINED_CANDIDATE)'
+        required: false
+        type: string
+        default: ''
+      oos_run_id:
+        description: 'GitHub Actions run ID for Trailing-1Y OOS Sanity Check'
+        required: false
+        type: string
+        default: ''
+      reference_baseline_run_id:
+        description: 'Optional prior baseline run ID for strict zero-drift regression check against Run 0'
+        required: false
+        type: string
+        default: ''
+      reference_baseline_epoch_id:
+        description: 'Optional prior baseline epoch ID matching reference_baseline_run_id'
+        required: false
+        type: string
+        default: 'EPOCH_CHAINED_2021_2026'
+
+permissions:
+  contents: read
+  actions: write
+
+env:
+  PYTHON_VERSION: '3.11'
+  TZ: 'UTC'
+
+jobs:
+  phase1-verify-and-dispatch:
+    name: Phase 1 — Regression Tests, Coverage & Dispatch 2x2 Ablation Arms
+    if: ${{ inputs.phase == 'phase1_and_dispatch_arms' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+          cache-dependency-path: 'requirements.txt'
+      - name: Install Dependencies
+        run: |
+          pip install -r requirements.txt
+          if [ -f "requirements-api.txt" ]; then pip install -r requirements-api.txt; fi
+
+      - name: Phase 1.1 — Unit, Integration & Coverage Verification
+        env:
+          PYTHONPATH: .
+          ENVIRONMENT: test
+          DRY_RUN: 'true'
+        run: |
+          pytest --cov=src.cash_yield --cov=src.drawdown_throttle --cov-report=term-missing -q | tee pytest_summary.txt
+          python scripts/verify_system.py
+          {
+            echo "## Phase 1 — Pytest & Module Coverage"
+            echo '```text'
+            cat pytest_summary.txt
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Phase 2 — Dispatch Universe-Locked 2x2 Ablation Arms (Run 0, Run 1, Run 2A–2D)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_NAME: ${{ github.ref_name }}
+          PREFIX: ${{ inputs.epoch_prefix }}
+          END_DATE: ${{ inputs.final_end_date }}
+          BASE_EPOCH: ${{ inputs.reference_baseline_epoch_id }}
+          BASE_RUN: ${{ inputs.reference_baseline_run_id }}
+        run: |
+          set -euo pipefail
+          dispatch_arm() {
+            local epoch="$1"
+            local cy="$2"
+            local tmode="$3"
+            local rec="$4"
+            gh workflow run chained_multi_year_replay.yml \
+              --ref "${REF_NAME}" \
+              -f epoch_id="${epoch}" \
+              -f final_end_date="${END_DATE}" \
+              -f experiment_mode=true \
+              -f confirm_overwrite=false \
+              -f execution_fill_mode=next_day_open \
+              -f apply_execution_slippage=true \
+              -f enable_meta_labeling=true \
+              -f enable_cash_yield="${cy}" \
+              -f throttle_mode="${tmode}" \
+              -f rolling_peak_lookback_bars=60 \
+              -f enable_recovery_release="${rec}" \
+              -f recovery_trade_window=15 \
+              -f champion_baseline_epoch_id="${BASE_EPOCH}" \
+              -f champion_baseline_run_id="${BASE_RUN}"
+          }
+
+          dispatch_arm "${PREFIX}_RUN0_BASELINE" false LEGACY_HWM false
+          dispatch_arm "${PREFIX}_RUN1_CASH_YIELD" true LEGACY_HWM false
+          dispatch_arm "${PREFIX}_RUN2A_ROLLING_PEAK" false ROLLING_PEAK false
+          dispatch_arm "${PREFIX}_RUN2B_ROLLING_PEAK_RECOVERY" false ROLLING_PEAK true
+          dispatch_arm "${PREFIX}_RUN2C_SOFT_TIERED" false SOFT_TIERED false
+          dispatch_arm "${PREFIX}_RUN2D_SOFT_TIERED_RECOVERY" false SOFT_TIERED true
+
+          echo "Dispatched 6 parallel 6-year chained ablation arms on ref=${REF_NAME}." >> "${GITHUB_STEP_SUMMARY}"
+
+  phase2-select-and-dispatch-combined:
+    name: Phase 2B — Zero-Drift Gate, Select Top Throttle & Dispatch Run 3 + Trailing 1Y OOS
+    if: ${{ inputs.phase == 'select_and_dispatch_combined' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+          cache-dependency-path: 'requirements.txt'
+      - name: Install Dependencies
+        run: pip install -r requirements.txt
+
+      - name: Download Run 0 & Run 2 Artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREFIX: ${{ inputs.epoch_prefix }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/ablation
+          dl_year2026() {
+            local run_id="$1"
+            local out_dir="$2"
+            if [ -n "${run_id}" ]; then
+              mkdir -p "${out_dir}"
+              gh run download "${run_id}" --pattern "chained-state-*-2026-${run_id}" -D "${out_dir}"
+              # Flatten nested artifact directory if present
+              shopt -s nullglob
+              for sub in "${out_dir}"/chained-state-*; do
+                if [ -d "${sub}" ]; then cp -r "${sub}"/. "${out_dir}/"; fi
+              done
+            fi
+          }
+          dl_year2026 "${{ inputs.run0_id }}" /tmp/ablation/run0
+          dl_year2026 "${{ inputs.run2a_id }}" /tmp/ablation/run2a
+          dl_year2026 "${{ inputs.run2b_id }}" /tmp/ablation/run2b
+          dl_year2026 "${{ inputs.run2c_id }}" /tmp/ablation/run2c
+          dl_year2026 "${{ inputs.run2d_id }}" /tmp/ablation/run2d
+          if [ -n "${{ inputs.reference_baseline_run_id }}" ]; then
+            dl_year2026 "${{ inputs.reference_baseline_run_id }}" /tmp/ablation/ref_base
+          fi
+
+      - name: Optional Zero-Drift Gate vs. Reference Baseline
+        if: ${{ inputs.reference_baseline_run_id != '' }}
+        env:
+          PYTHONPATH: .
+        run: |
+          python scripts/validation_protocol.py verify-zero-drift \
+            --candidate-dir /tmp/ablation/run0 \
+            --baseline-dir /tmp/ablation/ref_base \
+            --out-json /tmp/ablation/zero_drift.json
+
+      - name: Select Top Throttle Variant & Dispatch Run 3 + Trailing 1Y OOS
+        env:
+          PYTHONPATH: .
+          GH_TOKEN: ${{ github.token }}
+          REF_NAME: ${{ github.ref_name }}
+          PREFIX: ${{ inputs.epoch_prefix }}
+          END_DATE: ${{ inputs.final_end_date }}
+          OOS_START: ${{ inputs.oos_start_date }}
+          RUN0_ID: ${{ inputs.run0_id }}
+        run: |
+          set -euo pipefail
+          VARIANTS=()
+          [ -f /tmp/ablation/run2a/virtual_portfolio.json ] && VARIANTS+=(--variant "RUN2A_ROLLING_PEAK=/tmp/ablation/run2a")
+          [ -f /tmp/ablation/run2b/virtual_portfolio.json ] && VARIANTS+=(--variant "RUN2B_ROLLING_PEAK_RECOVERY=/tmp/ablation/run2b")
+          [ -f /tmp/ablation/run2c/virtual_portfolio.json ] && VARIANTS+=(--variant "RUN2C_SOFT_TIERED=/tmp/ablation/run2c")
+          [ -f /tmp/ablation/run2d/virtual_portfolio.json ] && VARIANTS+=(--variant "RUN2D_SOFT_TIERED_RECOVERY=/tmp/ablation/run2d")
+
+          python scripts/validation_protocol.py select-best-throttle \
+            --run0-dir /tmp/ablation/run0 \
+            "${VARIANTS[@]}" \
+            --out-json /tmp/ablation/selected_throttle.json
+
+          T_MODE="$(jq -r '.throttle_mode' /tmp/ablation/selected_throttle.json)"
+          T_BARS="$(jq -r '.rolling_peak_lookback_bars' /tmp/ablation/selected_throttle.json)"
+          T_REC="$(jq -r '.enable_recovery_release' /tmp/ablation/selected_throttle.json)"
+          T_WIN="$(jq -r '.recovery_trade_window' /tmp/ablation/selected_throttle.json)"
+
+          gh workflow run chained_multi_year_replay.yml \
+            --ref "${REF_NAME}" \
+            -f epoch_id="${PREFIX}_RUN3_COMBINED" \
+            -f final_end_date="${END_DATE}" \
+            -f experiment_mode=true \
+            -f confirm_overwrite=false \
+            -f execution_fill_mode=next_day_open \
+            -f apply_execution_slippage=true \
+            -f enable_meta_labeling=true \
+            -f enable_cash_yield=true \
+            -f throttle_mode="${T_MODE}" \
+            -f rolling_peak_lookback_bars="${T_BARS}" \
+            -f enable_recovery_release="${T_REC}" \
+            -f recovery_trade_window="${T_WIN}" \
+            -f champion_baseline_epoch_id="${PREFIX}_RUN0_BASELINE" \
+            -f champion_baseline_run_id="${RUN0_ID}"
+
+          gh workflow run historical_replay.yml \
+            --ref "${REF_NAME}" \
+            -f start_date="${OOS_START}" \
+            -f end_date="${END_DATE}" \
+            -f epoch_id="${PREFIX}_OOS_1Y_COMBINED" \
+            -f confirm_overwrite=false \
+            -f experiment_mode=true \
+            -f enable_cash_yield=true \
+            -f throttle_mode="${T_MODE}" \
+            -f rolling_peak_lookback_bars="${T_BARS}" \
+            -f enable_recovery_release="${T_REC}" \
+            -f send_final_telegram_summary=false
+
+          {
+            echo "## Selected Top Throttle Variant for Run 3 & OOS"
+            echo '```json'
+            cat /tmp/ablation/selected_throttle.json
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  phase4-aggregate-report:
+    name: Phase 4 — Aggregate Full Comparative Ablation Report & Go/No-Go
+    if: ${{ inputs.phase == 'aggregate_report' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+          cache-dependency-path: 'requirements.txt'
+      - name: Install Dependencies
+        run: |
+          pip install -r requirements.txt
+          if [ -f "requirements-api.txt" ]; then pip install -r requirements-api.txt; fi
+
+      - name: Capture Pytest Coverage Summary
+        env:
+          PYTHONPATH: .
+          ENVIRONMENT: test
+          DRY_RUN: 'true'
+        run: |
+          pytest --cov=src.cash_yield --cov=src.drawdown_throttle --cov-report=term-missing -q > /tmp/pytest_summary.txt
+
+      - name: Download All Experiment Artifacts & Generate Unified Report
+        env:
+          PYTHONPATH: .
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/ablation /tmp/validation_out
+          dl_run() {
+            local run_id="$1"
+            local out_dir="$2"
+            local pat="$3"
+            if [ -n "${run_id}" ]; then
+              mkdir -p "${out_dir}"
+              gh run download "${run_id}" --pattern "${pat}" -D "${out_dir}" || gh run download "${run_id}" -D "${out_dir}"
+              shopt -s nullglob
+              for sub in "${out_dir}"/*; do
+                if [ -d "${sub}" ] && [ -f "${sub}/virtual_portfolio.json" ]; then
+                  cp -r "${sub}"/. "${out_dir}/"
+                fi
+              done
+            fi
+          }
+
+          dl_run "${{ inputs.run0_id }}" /tmp/ablation/run0 "chained-state-*-2026-${{ inputs.run0_id }}"
+          dl_run "${{ inputs.run1_id }}" /tmp/ablation/run1 "chained-state-*-2026-${{ inputs.run1_id }}"
+          dl_run "${{ inputs.run2a_id }}" /tmp/ablation/run2a "chained-state-*-2026-${{ inputs.run2a_id }}"
+          dl_run "${{ inputs.run2b_id }}" /tmp/ablation/run2b "chained-state-*-2026-${{ inputs.run2b_id }}"
+          dl_run "${{ inputs.run2c_id }}" /tmp/ablation/run2c "chained-state-*-2026-${{ inputs.run2c_id }}"
+          dl_run "${{ inputs.run2d_id }}" /tmp/ablation/run2d "chained-state-*-2026-${{ inputs.run2d_id }}"
+          dl_run "${{ inputs.run3_id }}" /tmp/ablation/run3 "chained-state-*-2026-${{ inputs.run3_id }}"
+          dl_run "${{ inputs.oos_run_id }}" /tmp/ablation/oos "*"
+
+          ARGS=(
+            "--run0" "RUN0_BASELINE:Baseline (Yield=OFF, LEGACY_HWM)=/tmp/ablation/run0"
+            "--pytest-summary-file" "/tmp/pytest_summary.txt"
+            "--out-md" "/tmp/validation_out/validation_report.md"
+            "--out-json" "/tmp/validation_out/validation_report.json"
+          )
+          [ -f /tmp/ablation/run1/virtual_portfolio.json ] && ARGS+=(--run "RUN1_CASH_YIELD:Cash Yield Only=/tmp/ablation/run1")
+          [ -f /tmp/ablation/run2a/virtual_portfolio.json ] && ARGS+=(--run "RUN2A_ROLLING_PEAK:Throttle ROLLING_PEAK (60d)=/tmp/ablation/run2a")
+          [ -f /tmp/ablation/run2b/virtual_portfolio.json ] && ARGS+=(--run "RUN2B_ROLLING_PEAK_RECOVERY:Throttle ROLLING_PEAK + Recovery=/tmp/ablation/run2b")
+          [ -f /tmp/ablation/run2c/virtual_portfolio.json ] && ARGS+=(--run "RUN2C_SOFT_TIERED:Throttle SOFT_TIERED=/tmp/ablation/run2c")
+          [ -f /tmp/ablation/run2d/virtual_portfolio.json ] && ARGS+=(--run "RUN2D_SOFT_TIERED_RECOVERY:Throttle SOFT_TIERED + Recovery=/tmp/ablation/run2d")
+          [ -f /tmp/ablation/run3/virtual_portfolio.json ] && ARGS+=(--run "RUN3_COMBINED:Combined Candidate=/tmp/ablation/run3")
+          [ -f /tmp/ablation/oos/virtual_portfolio.json ] && ARGS+=(--oos-dir "/tmp/ablation/oos")
+
+          python scripts/validation_protocol.py report "${ARGS[@]}"
+          cat /tmp/validation_out/validation_report.md >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload Validation Report Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sirix-validation-ablation-report-${{ github.run_id }}
+          path: /tmp/validation_out
+          retention-days: 90
