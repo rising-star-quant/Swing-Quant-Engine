@@ -155,6 +155,17 @@ def test_cash_yield_disabled_by_default() -> None:
     assert get_settings().enable_cash_yield is False
 
 
+def test_cash_yield_rate_cache_path_resolves_from_any_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.config import SystemSettings
+
+    monkeypatch.chdir(tmp_path)
+    cfg = SystemSettings()
+    assert cfg.cash_yield_rate_cache_path.is_absolute()
+    assert cfg.cash_yield_rate_cache_path.is_file()
+
+
 def test_legacy_ledger_payload_without_new_fields_loads() -> None:
     legacy = json.loads(_ledger(80_000.0).model_dump_json())
     legacy.pop("cumulative_cash_yield_dollars")

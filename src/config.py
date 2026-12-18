@@ -600,6 +600,7 @@ class SystemSettings(BaseSettings):
         "parquet_storage_dir",
         "virtual_portfolio_path",
         "active_universe_cache_path",
+        "cash_yield_rate_cache_path",
         mode="after",
     )
     @classmethod
