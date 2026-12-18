@@ -82,6 +82,7 @@ try:
     )
     from src.market_time import resolve_scheduled_eod_date, resolve_t0_date
     from src.cash_yield import RiskFreeRateProvider, accrue_ledger_cash_yield
+    from src.drawdown_throttle import record_session_throttle_telemetry
 except ImportError:
     from config import (  # type: ignore[no-redef]
         SecretRedactingFilter,
@@ -110,6 +111,7 @@ except ImportError:
         TenantPortfolioReconciler,
     )
     from cash_yield import RiskFreeRateProvider, accrue_ledger_cash_yield  # type: ignore[no-redef]
+    from drawdown_throttle import record_session_throttle_telemetry  # type: ignore[no-redef]
     from schemas import (  # type: ignore[no-redef]
         ClosedTradeAuditSchema,
         DEFAULT_STYLE_POLICIES,
@@ -1703,6 +1705,15 @@ class QuantPipelineOrchestrator:
         self._apply_cash_yield_stacking(state, target_date)
 
         for ledger in state.tenant_portfolios.values():
+            # Capture strict t-1 settled equity & peak BEFORE session-t exits/mark-to-market (zero look-ahead)
+            prev_as_of_date = ledger.as_of_date
+            pre_session_equity = float(ledger.total_equity)
+            pre_session_peak_equity = (
+                float(ledger.peak_equity)
+                if ledger.peak_equity is not None
+                else pre_session_equity
+            )
+
             tenant_open_ohlcv: Dict[str, pd.DataFrame] = {}
             for held_ticker in list(ledger.open_positions.keys()):
                 held_df = self.market_repo.load_ohlcv(
@@ -1750,7 +1761,19 @@ class QuantPipelineOrchestrator:
                     data_provider=active_data_provider,
                     entry_price_override_map=entry_price_override_map,
                     apply_slippage=apply_slippage,
+                    pre_session_equity=pre_session_equity,
+                    pre_session_peak_equity=pre_session_peak_equity,
                 )
+            )
+
+            record_session_throttle_telemetry(
+                ledger,
+                session_date=target_date,
+                prev_as_of_date=prev_as_of_date,
+                lookback_bars=int(
+                    getattr(self.settings, "rolling_peak_lookback_bars", 60)
+                ),
+                active_scalar=ledger.active_throttle_scalar,
             )
 
             total_closed_count += len(closed_trades)

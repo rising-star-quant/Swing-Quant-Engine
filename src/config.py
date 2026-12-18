@@ -466,6 +466,47 @@ class SystemSettings(BaseSettings):
         le=1.0,
         description="Risk multiplier applied to per-trade risk and heat budget during drawdown throttle (default: 0.50)",
     )
+    throttle_mode: Literal["LEGACY_HWM", "ROLLING_PEAK", "SOFT_TIERED", "DISABLED"] = Field(
+        default="LEGACY_HWM",
+        description=(
+            "Dynamic Drawdown Throttle governor mode: "
+            "'LEGACY_HWM' (all-time peak_equity, -6% -> 0.5x baseline), "
+            "'ROLLING_PEAK' (trailing rolling_peak_lookback_bars sessions peak), "
+            "'SOFT_TIERED' (gradual 1.0x / 0.75x / 0.5x / 0.35x tiers), or "
+            "'DISABLED' (fixed 1.0x risk scalar)."
+        ),
+    )
+    rolling_peak_lookback_bars: int = Field(
+        default=60,
+        ge=5,
+        le=500,
+        description="Trailing NYSE trading sessions window used to compute rolling_peak_equity (default: 60)",
+    )
+    enable_recovery_release: bool = Field(
+        default=False,
+        description=(
+            "When True and a lens is throttled (scalar < 1.0), promotes risk scalar back to 1.0x "
+            "once the last recovery_trade_window settled closed trades achieve sum(R) > +1.5R and PF >= 1.15."
+        ),
+    )
+    recovery_trade_window: int = Field(
+        default=15,
+        ge=3,
+        le=100,
+        description="Trailing number of settled closed trades evaluated for Asymmetric Recovery Release (default: 15)",
+    )
+    recovery_min_cumulative_r: float = Field(
+        default=1.5,
+        ge=0.0,
+        le=20.0,
+        description="Minimum strict cumulative realized R-multiple required for recovery release (default: 1.5R)",
+    )
+    recovery_min_profit_factor: float = Field(
+        default=1.15,
+        ge=1.0,
+        le=10.0,
+        description="Minimum profit factor required over recovery_trade_window for recovery release (default: 1.15)",
+    )
     enable_profit_lock_ratchet: bool = Field(
         default=True,
         description=(
@@ -594,6 +635,14 @@ class SystemSettings(BaseSettings):
         if isinstance(v, str):
             return v.strip().lower()
         return str(v)
+
+    @field_validator("throttle_mode", mode="before")
+    @classmethod
+    def normalize_throttle_mode_field(cls, v: Any) -> str:
+        if isinstance(v, str):
+            cleaned = v.strip().upper()
+            return cleaned or "LEGACY_HWM"
+        return str(v).strip().upper()
 
     @field_validator(
         "index_registry_path",

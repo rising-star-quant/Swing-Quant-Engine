@@ -859,6 +859,12 @@ class TripleBarrierPositionSchema(BaseModel):
         le=1.5,
         description="Meta-Labeling conviction scalar applied at entry",
     )
+    throttle_risk_scalar: float = Field(
+        default=1.0,
+        gt=0.0,
+        le=1.0,
+        description="Effective Dynamic Drawdown Throttle risk scalar applied at entry",
+    )
 
     @property
     def market_value(self) -> float:
@@ -1016,6 +1022,17 @@ class ClosedTradeAuditSchema(BaseModel):
     realized_r_multiple: float = Field(
         ..., description="Realized profit/loss expressed in initial R-multiples"
     )
+    initial_risk_dollars: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        description="Initial dollar risk at position entry (for throttle sizing diagnostics)",
+    )
+    throttle_risk_scalar: Optional[float] = Field(
+        default=None,
+        gt=0.0,
+        le=1.0,
+        description="Effective Dynamic Drawdown Throttle risk scalar applied at position entry",
+    )
 
     @model_validator(mode="after")
     def validate_chronology(self) -> ClosedTradeAuditSchema:
@@ -1117,6 +1134,26 @@ class VirtualPortfolioLedgerSchema(BaseModel):
     last_cash_yield_date: Optional[str] = Field(
         default=None,
         description="ISO date of the last NYSE session on which idle-cash interest was accrued (idempotency guard)",
+    )
+    active_throttle_scalar: float = Field(
+        default=1.0,
+        gt=0.0,
+        le=1.0,
+        description="Currently active Dynamic Drawdown Throttle risk multiplier for this lens",
+    )
+    rolling_peak_equity: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        description="Trailing rolling-window peak equity in USD settled as of the latest session",
+    )
+    equity_history_tail: List[float] = Field(
+        default_factory=list,
+        description="Rolling tail of closing equities (up to rolling_peak_lookback_bars) for stateless daily EOD runs",
+    )
+    days_spent_throttled: int = Field(
+        default=0,
+        ge=0,
+        description="Cumulative count of NYSE trading sessions spent with active_throttle_scalar < 1.0",
     )
 
     @field_validator("max_portfolio_heat_pct", mode="before")
