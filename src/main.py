@@ -81,6 +81,7 @@ try:
         load_user_guardrails,
     )
     from src.market_time import resolve_scheduled_eod_date, resolve_t0_date
+    from src.cash_yield import RiskFreeRateProvider, accrue_ledger_cash_yield
 except ImportError:
     from config import (  # type: ignore[no-redef]
         SecretRedactingFilter,
@@ -108,6 +109,7 @@ except ImportError:
         PrimaryScreeningEngine,
         TenantPortfolioReconciler,
     )
+    from cash_yield import RiskFreeRateProvider, accrue_ledger_cash_yield  # type: ignore[no-redef]
     from schemas import (  # type: ignore[no-redef]
         ClosedTradeAuditSchema,
         DEFAULT_STYLE_POLICIES,
@@ -1412,6 +1414,54 @@ class QuantPipelineOrchestrator:
             min_settlement_coverage=min_settlement_coverage,
         )
 
+    def _apply_cash_yield_stacking(
+        self, state: MultiTenantStateStoreSchema, target_date: date
+    ) -> Dict[str, float]:
+        """
+        Accrues one NYSE session of idle-cash interest for every tenant/lens ledger.
+        No-op (returns {}) when `enable_cash_yield=False`, preserving baseline numerics.
+        """
+        if not bool(getattr(self.settings, "enable_cash_yield", False)):
+            return {}
+        annual = self._resolve_cash_yield_annual(target_date)
+        expense = float(getattr(self.settings, "sgov_expense_ratio_annual", 0.0009))
+        credited: Dict[str, float] = {}
+        for key, ledger in state.tenant_portfolios.items():
+            credited[str(ledger.lens_id or key)] = accrue_ledger_cash_yield(
+                ledger,
+                session_date=target_date,
+                annual_yield_decimal=annual,
+                expense_ratio_annual=expense,
+            )
+        self.logger.info(
+            "[Stage 4: QUANT_EVALUATION] CASH_YIELD (%s): PIT annual=%.4f%% (t-1), expense=%.2fbps, credited=%s",
+            target_date.isoformat(),
+            annual * 100.0,
+            expense * 10_000.0,
+            {k: round(v, 2) for k, v in credited.items()},
+        )
+        return credited
+
+    def _resolve_cash_yield_annual(self, target_date: date) -> float:
+        """
+        Returns the point-in-time (strict t-1, forward-filled) annualized 13-week T-Bill
+        yield (decimal) for session `target_date`. The rate provider is cached on the
+        orchestrator (HistoricalReplayRunner may preload it once for the full window).
+        """
+        provider: Optional[RiskFreeRateProvider] = getattr(self, "cash_yield_rate_provider", None)
+        default_dec = float(getattr(self.settings, "default_cash_yield_annual_pct", 0.0)) / 100.0
+        if provider is None or (
+            provider.source != "CONSTANT_FALLBACK" and not provider.covers(target_date)
+        ):
+            provider = RiskFreeRateProvider.load(
+                start_date=target_date - timedelta(days=10),
+                end_date=target_date,
+                default_annual_yield_decimal=default_dec,
+                cache_path=Path(getattr(self.settings, "cash_yield_rate_cache_path", "data/reference/irx_daily.csv")),
+            )
+            self.cash_yield_rate_provider = provider
+        return provider.get_point_in_time_yield(target_date)
+
     def run_evaluate_stage(
         self,
         as_of_date: Optional[date] = None,
@@ -1648,6 +1698,9 @@ class QuantPipelineOrchestrator:
                             blackout_days,
                         )
                 self.earnings_calendar.save_cache()
+
+        # Cash Yield Stacking: accrue on beginning-of-day settled cash (after T-1 fills, before T_0 exits/entries)
+        self._apply_cash_yield_stacking(state, target_date)
 
         for ledger in state.tenant_portfolios.values():
             tenant_open_ohlcv: Dict[str, pd.DataFrame] = {}

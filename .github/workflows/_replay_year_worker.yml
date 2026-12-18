@@ -54,6 +54,21 @@ on:
         required: false
         type: boolean
         default: true
+      enable_cash_yield:
+        description: 'Accrue point-in-time (t-1) 13-week T-Bill (^IRX) interest on idle cash (SGOV parking)'
+        required: false
+        type: boolean
+        default: false
+      champion_baseline_epoch_id:
+        description: 'Optional A/B Champion epoch (e.g. EPOCH_CHAINED_2021_2026) whose per-year artifact is used as scorecard baseline'
+        required: false
+        type: string
+        default: ''
+      champion_baseline_run_id:
+        description: 'GitHub Actions run id that produced the Champion baseline artifacts'
+        required: false
+        type: string
+        default: ''
       is_final_year:
         description: 'True on the final year job (enables final Telegram summary & cutover commit when experiment_mode=false)'
         required: false
@@ -63,6 +78,7 @@ on:
 permissions:
   contents: write
   id-token: write
+  actions: read
 
 env:
   PYTHON_VERSION: '3.11'
@@ -134,6 +150,15 @@ jobs:
           name: ${{ inputs.previous_artifact_name }}
           path: data/experiments/${{ inputs.epoch_id }}
 
+      - name: Stage 3B — Download A/B Champion Baseline Artifact (same year)
+        if: ${{ inputs.experiment_mode && inputs.champion_baseline_epoch_id != '' && inputs.champion_baseline_run_id != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: chained-state-${{ inputs.champion_baseline_epoch_id }}-${{ inputs.year_label }}-${{ inputs.champion_baseline_run_id }}
+          path: data/baselines/${{ inputs.champion_baseline_epoch_id }}
+          run-id: ${{ inputs.champion_baseline_run_id }}
+          github-token: ${{ github.token }}
+
       - name: Stage 4 — Execute Year ${{ inputs.year_label }} Chronological Replay Slice
         env:
           PYTHONPATH: .
@@ -150,6 +175,8 @@ jobs:
           INTERNAL_SCHEDULER_TOKEN: ${{ secrets.INTERNAL_SCHEDULER_TOKEN }}
           SIRIX_CLOUD_RUN_URL: ${{ vars.SIRIX_CLOUD_RUN_URL || secrets.SIRIX_CLOUD_RUN_URL }}
           ENABLE_META_LABELING: ${{ inputs.enable_meta_labeling && 'true' || 'false' }}
+          ENABLE_CASH_YIELD: ${{ inputs.enable_cash_yield && 'true' || 'false' }}
+          REPLAY_CHAMPION_BASELINE_EPOCH: ${{ inputs.champion_baseline_epoch_id }}
           REPLAY_START_DATE: ${{ inputs.start_date }}
           REPLAY_END_DATE: ${{ inputs.end_date }}
           REPLAY_EPOCH_ID: ${{ inputs.epoch_id }}
@@ -179,6 +206,10 @@ jobs:
           fi
           if [ "${REPLAY_EXPERIMENT_MODE}" = "true" ] || [ "${REPLAY_IS_FINAL_YEAR}" != "true" ]; then
             ARGS+=("--no-final-telegram-summary")
+          fi
+
+          if [ "${REPLAY_EXPERIMENT_MODE}" = "true" ] && [ -n "${REPLAY_CHAMPION_BASELINE_EPOCH}" ] && [ -d "data/baselines/${REPLAY_CHAMPION_BASELINE_EPOCH}" ]; then
+            ARGS+=("--champion-baseline-dir" "data/baselines/${REPLAY_CHAMPION_BASELINE_EPOCH}")
           fi
 
           python -m src.replay_runner "${ARGS[@]}"

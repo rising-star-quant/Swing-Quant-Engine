@@ -1109,6 +1109,15 @@ class VirtualPortfolioLedgerSchema(BaseModel):
         default_factory=list,
         description="Chronological audit trail of closed virtual trades",
     )
+    cumulative_cash_yield_dollars: float = Field(
+        default=0.0,
+        ge=0.0,
+        description="Cumulative idle-cash interest (SGOV / 13-week T-Bill parking) credited to cash_balance in USD",
+    )
+    last_cash_yield_date: Optional[str] = Field(
+        default=None,
+        description="ISO date of the last NYSE session on which idle-cash interest was accrued (idempotency guard)",
+    )
 
     @field_validator("max_portfolio_heat_pct", mode="before")
     @classmethod

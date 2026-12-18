@@ -370,6 +370,31 @@ class SystemSettings(BaseSettings):
         ),
     )
 
+    # --- Cash Yield Stacking (Idle Cash Interest Accrual, SGOV / 13-week T-Bill parking) ---
+    enable_cash_yield: bool = Field(
+        default=False,
+        description=(
+            "When True, accrues daily point-in-time (t-1) 13-week T-Bill (^IRX) interest on each lens' "
+            "beginning-of-day idle cash_balance. Default False preserves baseline numerics."
+        ),
+    )
+    default_cash_yield_annual_pct: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=20.0,
+        description="Fallback annualized cash yield in percent (e.g. 4.5) used only when no rate data is available",
+    )
+    sgov_expense_ratio_annual: float = Field(
+        default=0.0009,
+        ge=0.0,
+        le=0.01,
+        description="Annual expense ratio (decimal) subtracted from the T-Bill yield (SGOV = 0.0009 = 9 bps)",
+    )
+    cash_yield_rate_cache_path: Path = Field(
+        default=Path("data/reference/irx_daily.csv"),
+        description="Local CSV cache of daily ^IRX annualized yields (decimal) for reproducible replays",
+    )
+
     # --- Macro Regime & Choppiness Gate (Promoted to Production V2) ---
     enable_macro_regime_gate: bool = Field(
         default=True,
@@ -575,6 +600,7 @@ class SystemSettings(BaseSettings):
         "parquet_storage_dir",
         "virtual_portfolio_path",
         "active_universe_cache_path",
+        "cash_yield_rate_cache_path",
         mode="after",
     )
     @classmethod

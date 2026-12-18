@@ -41,10 +41,26 @@ on:
         required: false
         type: boolean
         default: true
+      enable_cash_yield:
+        description: 'Cash Yield Stacking: accrue PIT 13-week T-Bill (^IRX, t-1) interest on idle cash (default false = baseline)'
+        required: false
+        type: boolean
+        default: false
+      champion_baseline_epoch_id:
+        description: 'Optional A/B Champion epoch for per-year scorecard deltas (e.g. EPOCH_CHAINED_2021_2026)'
+        required: false
+        type: string
+        default: ''
+      champion_baseline_run_id:
+        description: 'Run id of the Champion chained run (e.g. 49619961800)'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: write
   id-token: write
+  actions: read
 
 concurrency:
   group: ${{ inputs.experiment_mode && format('sirix-chained-exp-{0}', github.run_id) || 'sirix-eod-prod' }}
@@ -65,6 +81,9 @@ jobs:
       execution_fill_mode: ${{ inputs.execution_fill_mode }}
       apply_execution_slippage: ${{ inputs.apply_execution_slippage }}
       enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
+      enable_cash_yield: ${{ inputs.enable_cash_yield }}
+      champion_baseline_epoch_id: ${{ inputs.champion_baseline_epoch_id }}
+      champion_baseline_run_id: ${{ inputs.champion_baseline_run_id }}
       is_final_year: false
     secrets: inherit
 
@@ -83,6 +102,9 @@ jobs:
       execution_fill_mode: ${{ inputs.execution_fill_mode }}
       apply_execution_slippage: ${{ inputs.apply_execution_slippage }}
       enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
+      enable_cash_yield: ${{ inputs.enable_cash_yield }}
+      champion_baseline_epoch_id: ${{ inputs.champion_baseline_epoch_id }}
+      champion_baseline_run_id: ${{ inputs.champion_baseline_run_id }}
       is_final_year: false
     secrets: inherit
 
@@ -101,6 +123,9 @@ jobs:
       execution_fill_mode: ${{ inputs.execution_fill_mode }}
       apply_execution_slippage: ${{ inputs.apply_execution_slippage }}
       enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
+      enable_cash_yield: ${{ inputs.enable_cash_yield }}
+      champion_baseline_epoch_id: ${{ inputs.champion_baseline_epoch_id }}
+      champion_baseline_run_id: ${{ inputs.champion_baseline_run_id }}
       is_final_year: false
     secrets: inherit
 
@@ -119,6 +144,9 @@ jobs:
       execution_fill_mode: ${{ inputs.execution_fill_mode }}
       apply_execution_slippage: ${{ inputs.apply_execution_slippage }}
       enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
+      enable_cash_yield: ${{ inputs.enable_cash_yield }}
+      champion_baseline_epoch_id: ${{ inputs.champion_baseline_epoch_id }}
+      champion_baseline_run_id: ${{ inputs.champion_baseline_run_id }}
       is_final_year: false
     secrets: inherit
 
@@ -137,6 +165,9 @@ jobs:
       execution_fill_mode: ${{ inputs.execution_fill_mode }}
       apply_execution_slippage: ${{ inputs.apply_execution_slippage }}
       enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
+      enable_cash_yield: ${{ inputs.enable_cash_yield }}
+      champion_baseline_epoch_id: ${{ inputs.champion_baseline_epoch_id }}
+      champion_baseline_run_id: ${{ inputs.champion_baseline_run_id }}
       is_final_year: false
     secrets: inherit
 
@@ -155,5 +186,8 @@ jobs:
       execution_fill_mode: ${{ inputs.execution_fill_mode }}
       apply_execution_slippage: ${{ inputs.apply_execution_slippage }}
       enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
+      enable_cash_yield: ${{ inputs.enable_cash_yield }}
+      champion_baseline_epoch_id: ${{ inputs.champion_baseline_epoch_id }}
+      champion_baseline_run_id: ${{ inputs.champion_baseline_run_id }}
       is_final_year: true
     secrets: inherit
