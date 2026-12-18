@@ -1364,6 +1364,10 @@ class HistoricalReplayRunner:
             self.data_dir = exp_root
             self.state_dir = exp_root / "state"
             self.state_dir.mkdir(parents=True, exist_ok=True)
+            cloud_exporter = getattr(self.orchestrator, "cloud_exporter", None)
+            if cloud_exporter is not None and getattr(cloud_exporter, "storage", None) is not None:
+                cloud_exporter.storage.local_data_dir = exp_root
+                cloud_exporter.storage.gcs_bucket_name = ""
 
         sync_to_gcs = not experiment_mode
         backup_key: Optional[str] = None
