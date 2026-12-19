@@ -9,6 +9,7 @@ from typing import Any, Dict, List
 import pytest
 
 from scripts.validation_protocol import (
+    _parse_arm_spec,
     build_ablation_validation_report,
     build_go_no_go_recommendation,
     compute_calendar_year_breakdown,
@@ -147,6 +148,18 @@ def _run_sandbox_replay_arm(
         json.dumps(synthetic.build_universe_tiers(index_registry)), encoding="utf-8"
     )
 
+    rate_cache_path = arm_root / "irx_test.csv"
+    rate_decimal = default_cash_yield_annual_pct / 100.0
+    rate_cache_path.write_text(
+        "date,annual_yield_decimal\n"
+        f"2026-11-06,{rate_decimal:.6f}\n"
+        f"2026-11-09,{rate_decimal:.6f}\n"
+        f"2026-11-10,{rate_decimal:.6f}\n"
+        f"2026-11-11,{rate_decimal:.6f}\n"
+        f"2026-11-12,{rate_decimal:.6f}\n",
+        encoding="utf-8",
+    )
+
     settings = SystemSettings(
         environment="sandbox",
         dry_run=False,
@@ -156,7 +169,7 @@ def _run_sandbox_replay_arm(
         virtual_portfolio_path=state_file,
         enable_cash_yield=enable_cash_yield,
         default_cash_yield_annual_pct=default_cash_yield_annual_pct,
-        cash_yield_rate_cache_path=arm_root / "nonexistent_irx.csv",
+        cash_yield_rate_cache_path=rate_cache_path,
         throttle_mode=throttle_mode,  # type: ignore[arg-type]
         enable_earnings_blackout_guard=False,
     )
@@ -196,13 +209,19 @@ def _run_sandbox_replay_arm(
     return exp_dir
 
 
-def test_zero_drift_regression_real_replay_runner_bit_exact_parity(tmp_path: Path) -> None:
+def test_zero_drift_regression_real_replay_runner_bit_exact_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """
     Phase 1.2 End-to-End Integration Check through REAL HistoricalReplayRunner:
     - Two independent runs with flags disabled (enable_cash_yield=False, throttle_mode=LEGACY_HWM)
       must pass verify_zero_drift with $0.00 equity & NAV discrepancy.
     - Enabling cash yield produces strictly positive cash_yield_dollars and fails zero-drift check.
     """
+    # CI workflows (e.g. daily_quant_pipeline Gate 1) run pytest with DRY_RUN=true.
+    # This sandbox replay runs in an isolated tmp_path and must persist replay state between days.
+    monkeypatch.setenv("DRY_RUN", "false")
+
     base_dir = _run_sandbox_replay_arm(
         tmp_path,
         epoch_id="RUN0_REF",
@@ -448,3 +467,13 @@ def test_select_best_throttle_and_build_report_end_to_end(tmp_path: Path) -> Non
         == 0
     )
     assert out_md.is_file() and out_json.is_file()
+
+
+def test_parse_arm_spec_allows_equals_in_label() -> None:
+    arm_id, label, path = _parse_arm_spec(
+        "RUN0_BASELINE:Run 0 (Yield=OFF, LEGACY_HWM)=/tmp/artifacts/run0"
+    )
+    assert arm_id == "RUN0_BASELINE"
+    assert label == "Run 0 (Yield=OFF, LEGACY_HWM)"
+    assert path == Path("/tmp/artifacts/run0")
+
