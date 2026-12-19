@@ -1,9 +1,11 @@
 import {
   AccountTier,
+  AuditLensFilter,
   AuditLogResponse,
   AuthTokenResponse,
   ClosedTradeRecord,
   DailyCandleBar,
+  DeskResponse,
   EpochChangeEvent,
   EquityHistoryPoint,
   EquityHistoryResponse,
@@ -11,6 +13,7 @@ import {
   GateCheckResult,
   HoldingSummaryCard,
   LensPolicyBadgeDTO,
+  LensSearchDecision,
   LensStatus,
   ParliamentComparisonResponse,
   PortfolioEpochRecord,
@@ -1684,8 +1687,14 @@ export class SirixApiClient {
         time_barrier_urgency: urgency,
         shares: Number(raw.shares ?? 0),
         position_value: Number(raw.position_value ?? 0),
+        weight_pct: raw.weight_pct != null ? Number(raw.weight_pct) : null,
         unrealized_pnl: Number(raw.unrealized_pnl_amount ?? 0),
         unrealized_pnl_pct: Number(raw.unrealized_pnl_pct ?? 0),
+        stop_distance_pct: raw.stop_distance_pct != null ? Number(raw.stop_distance_pct) : null,
+        tp_distance_pct: raw.tp_distance_pct != null ? Number(raw.tp_distance_pct) : null,
+        consensus_lenses: Array.isArray(raw.consensus_lenses)
+          ? (raw.consensus_lenses as StyleLensId[])
+          : [],
         r_multiple_current: isFree ? null : computedRMultiple,
         conviction_score: isFree ? null : convPct,
         momentum_rank_pct: isFree ? null : 95.0,
@@ -1875,6 +1884,11 @@ export class SirixApiClient {
         threshold_required: String(r.explanation || ''),
       }));
 
+      const rawLensDecisions =
+        raw.lens_decisions && typeof raw.lens_decisions === 'object'
+          ? (raw.lens_decisions as Record<StyleLensId, LensSearchDecision>)
+          : undefined;
+
       return {
         query_ticker: String(raw.ticker),
         company_name: String(raw.company_name || `${clean} Corp.`),
@@ -1899,6 +1913,7 @@ export class SirixApiClient {
               ),
         conviction_score: this.accountTier === 'FREE' ? null : status === 'HELD' ? 91.0 : 64.0,
         gate_checks: this.accountTier === 'FREE' ? [] : gateChecks,
+        lens_decisions: rawLensDecisions,
       };
     }
 
@@ -1906,17 +1921,112 @@ export class SirixApiClient {
   }
 
   /* ------------------------------------------------------------------------
-     5. Closed Trades Audit Log (GET /api/v1/audit-log?lens=...)
+     4B. GUI v2 Multi-Lens Decision Desk (GET /api/v1/desk)
      ------------------------------------------------------------------------ */
-  public async getAuditLog(lens: StyleLensId = 'balanced'): Promise<AuditLogResponse> {
+  public async getDesk(forceBust = false): Promise<DeskResponse> {
+    if (this.isExplicitSandboxSession()) {
+      const today = '2026-12-14';
+      const buildSandboxHoldings = (lid: StyleLensId) => {
+        const cap = lid === 'sniper' ? 2 : lid === 'balanced' ? 4 : 5;
+        return SANDBOX_HOLDINGS_FULL.slice(0, cap).map((h, i) => ({
+          ticker: h.ticker,
+          company_name: h.company_name,
+          universe: h.universe,
+          entry_date: i === 0 && lid === 'balanced' ? today : '2026-12-09',
+          entry_price: h.entry_price,
+          current_price: h.current_price,
+          weight_pct: Number((h.weight_pct || 8.5).toFixed(1)),
+          unrealized_pnl_pct: h.unrealized_pnl_pct,
+          stop_price: Number((h.current_price * 0.94).toFixed(2)),
+          stop_distance_pct: -6.0,
+          take_profit_price: lid === 'trend_rider' ? null : Number((h.current_price * 1.14).toFixed(2)),
+          tp_distance_pct: lid === 'trend_rider' ? null : 14.0,
+          days_held: h.days_held,
+          max_holding_days: DEFAULT_LENS_POLICIES[lid].max_holding_days,
+          timeline_phase: h.time_barrier_urgency,
+          consensus_lenses: (i < 2
+            ? (['sniper', 'balanced', 'trend_rider'] as StyleLensId[]).filter((l) => l !== lid)
+            : []) as StyleLensId[],
+          conviction_score: this.accountTier === 'FREE' ? null : h.conviction_score,
+        }));
+      };
+      const mkLens = (lid: StyleLensId, ret: number, mdd: number, wr: number) => {
+        const holdings = buildSandboxHoldings(lid);
+        const inv = Number(holdings.reduce((s, h) => s + h.weight_pct, 0).toFixed(1));
+        const p = DEFAULT_LENS_POLICIES[lid];
+        return {
+          lens_id: lid,
+          display_name: p.display_name,
+          policy_summary: `${p.entry_gate_label} · ${p.stop_atr_mult}x SL · ${p.profit_atr_mult != null ? `${p.profit_atr_mult}x TP` : '∞ TP'} · ${p.max_holding_days}d`,
+          lens_status: 'ACTIVE' as LensStatus,
+          invested_pct: inv,
+          cash_pct: Number(Math.max(0, 100 - inv).toFixed(1)),
+          portfolio_heat_pct: Number((inv * 0.06).toFixed(2)),
+          max_heat_cap_pct: p.max_heat_cap_pct,
+          open_positions_count: holdings.length,
+          max_positions_cap: p.max_positions_cap,
+          daily_return_pct: lid === 'sniper' ? 0.54 : lid === 'balanced' ? 0.31 : -0.06,
+          cumulative_return_pct: ret,
+          max_drawdown_pct: mdd,
+          win_rate_pct: wr,
+          avg_winner_pct: lid === 'trend_rider' ? 19.2 : lid === 'balanced' ? 15.9 : 11.1,
+          avg_loser_pct: lid === 'trend_rider' ? -9.1 : lid === 'balanced' ? -7.3 : -5.6,
+          avg_hold_days: lid === 'trend_rider' ? 23.7 : lid === 'balanced' ? 8.2 : 5.2,
+          closed_trades_count: lid === 'trend_rider' ? 58 : 126,
+          today_orders: {
+            sell: lid !== 'trend_rider' ? [{ ticker: 'PGNY', universe: 'MID' as UniverseCode, exit_reason: 'Chandelier Stop', exit_date: today }] : [],
+            buy: lid === 'balanced' ? [{ ticker: holdings[0].ticker, universe: holdings[0].universe, weight_pct: holdings[0].weight_pct, stop_distance_pct: -6.0, tp_distance_pct: 14.0, max_holding_days: 14, consensus_lenses: ['sniper', 'trend_rider'] as StyleLensId[] }] : [],
+          },
+          holdings,
+        };
+      };
+      return {
+        as_of_eod: today,
+        as_of_utc: `${today}T21:00:00Z`,
+        epoch_id: 1,
+        epoch_alias: 'Sandbox Epoch',
+        state_revision_id: 'sandbox_v2',
+        environment: 'sandbox',
+        kill_switch_active: false,
+        lenses: {
+          sniper: mkLens('sniper', 6.54, -13.29, 36.7),
+          balanced: mkLens('balanced', 26.39, -11.33, 44.4),
+          trend_rider: mkLens('trend_rider', 18.1, -11.83, 46.6),
+        },
+        equity_series: [
+          { date: '2026-11-16', sniper_nav: 100000, balanced_nav: 100000, trend_rider_nav: 100000, benchmark_iwm_norm: 100, benchmark_mdy_norm: 100, benchmark_spy_norm: 100 },
+          { date: '2026-11-23', sniper_nav: 101400, balanced_nav: 104200, trend_rider_nav: 103100, benchmark_iwm_norm: 101.2, benchmark_mdy_norm: 101.5, benchmark_spy_norm: 101.8 },
+          { date: '2026-12-01', sniper_nav: 103800, balanced_nav: 112600, trend_rider_nav: 109400, benchmark_iwm_norm: 102.9, benchmark_mdy_norm: 103.4, benchmark_spy_norm: 103.2 },
+          { date: '2026-12-08', sniper_nav: 105100, balanced_nav: 121900, trend_rider_nav: 115200, benchmark_iwm_norm: 103.8, benchmark_mdy_norm: 104.7, benchmark_spy_norm: 104.5 },
+          { date: '2026-12-11', sniper_nav: 105966, balanced_nav: 126001, trend_rider_nav: 118174, benchmark_iwm_norm: 105.5, benchmark_mdy_norm: 106.6, benchmark_spy_norm: 105.9 },
+          { date: today, sniper_nav: 106538, balanced_nav: 126391, trend_rider_nav: 118105, benchmark_iwm_norm: 104.6, benchmark_mdy_norm: 105.8, benchmark_spy_norm: 105.4 },
+        ],
+      };
+    }
+
+    const res = await this.requestWithAuth<DeskResponse>('/api/v1/desk', {}, forceBust);
+    this.evaluateEpochGuard(res.epoch_id, res.state_revision_id, res.epoch_alias);
+    saveSnapshotCache(`desk_${this.accountTier}`, res);
+    return res;
+  }
+
+  /* ------------------------------------------------------------------------
+     5. Closed Trades Audit Log (GET /api/v1/audit-log?lens=all|...)
+     ------------------------------------------------------------------------ */
+  public async getAuditLog(lens: AuditLensFilter = 'all'): Promise<AuditLogResponse> {
     if (this.isExplicitSandboxSession()) {
       const tier = this.accountTier;
       const isFree = tier === 'FREE';
-      const visibleTrades = isFree ? SANDBOX_CLOSED_TRADES.slice(0, 5) : SANDBOX_CLOSED_TRADES;
+      const taggedTrades = SANDBOX_CLOSED_TRADES.map((t, idx) => ({
+        ...t,
+        lens_id: (['sniper', 'balanced', 'trend_rider'] as StyleLensId[])[idx % 3],
+      }));
+      const filtered = lens === 'all' ? taggedTrades : taggedTrades.filter((t) => t.lens_id === lens);
+      const visibleTrades = isFree ? filtered.slice(0, 5) : filtered;
       return {
         lens_id: lens,
         account_tier: tier,
-        total_closed_trades: SANDBOX_CLOSED_TRADES.length,
+        total_closed_trades: filtered.length,
         win_rate_pct: 87.5,
         avg_r_multiple: 1.6,
         cumulative_realized_pnl: 11998.3,
@@ -1956,6 +2066,7 @@ export class SirixApiClient {
           ticker: String(item.ticker || ''),
           company_name: String(item.company_name || `${item.ticker} Corp.`),
           universe: (item.universe as UniverseCode) || 'RUT',
+          lens_id: (item.lens_id as StyleLensId | undefined) || (lens !== 'all' ? lens : 'balanced'),
           entry_date: String(item.entry_date || ''),
           exit_date: String(item.exit_date || ''),
           days_held: Number(item.days_held ?? 1),
@@ -1970,7 +2081,7 @@ export class SirixApiClient {
         };
       });
 
-      const winners = trades.filter((t) => t.realized_pnl > 0).length;
+      const winners = trades.filter((t) => t.realized_pnl_pct > 0).length;
       const winRate =
         raw.win_rate_pct != null
           ? Number(raw.win_rate_pct)
@@ -1989,7 +2100,7 @@ export class SirixApiClient {
           : 0;
 
       const normalized: AuditLogResponse = {
-        lens_id: (raw.lens_id as StyleLensId | undefined) || lens,
+        lens_id: (raw.lens_id as AuditLensFilter | undefined) || lens,
         account_tier: this.accountTier,
         total_closed_trades: totalCount,
         win_rate_pct: winRate,

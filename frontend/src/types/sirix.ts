@@ -252,8 +252,12 @@ export interface PositionDeepDiveResponse {
   time_barrier_urgency: TimeBarrierUrgency;
   shares: number;
   position_value: number;
+  weight_pct?: number | null;
   unrealized_pnl: number;
   unrealized_pnl_pct: number;
+  stop_distance_pct?: number | null;
+  tp_distance_pct?: number | null;
+  consensus_lenses?: StyleLensId[];
   r_multiple_current: number | null;
   conviction_score: number | null;
   momentum_rank_pct: number | null;
@@ -266,7 +270,7 @@ export interface PositionDeepDiveResponse {
 }
 
 /* ==========================================================================
-   4. Algorithmic Universe Search (GET /api/v1/universe/search)
+   4. Algorithmic Universe Search (GET /api/v1/search/{ticker})
    ========================================================================== */
 
 export interface GateCheckResult {
@@ -275,6 +279,11 @@ export interface GateCheckResult {
   metric_label: string;
   metric_value: string;
   threshold_required: string;
+}
+
+export interface LensSearchDecision {
+  status: 'HELD' | 'PASS' | 'QUEUE' | 'REJECT';
+  reason: string;
 }
 
 export interface TickerSearchResult {
@@ -289,17 +298,21 @@ export interface TickerSearchResult {
   plain_English_explanation: string;
   conviction_score: number | null;
   gate_checks: GateCheckResult[];
+  lens_decisions?: Record<StyleLensId, LensSearchDecision>;
 }
 
 /* ==========================================================================
-   5. Audit Log (GET /api/v1/audit/closed-trades)
+   5. Audit Log (GET /api/v1/audit-log?lens=all|sniper|balanced|trend_rider)
    ========================================================================== */
+
+export type AuditLensFilter = 'all' | StyleLensId;
 
 export interface ClosedTradeRecord {
   trade_id: string;
   ticker: string;
   company_name: string;
   universe: UniverseCode;
+  lens_id?: StyleLensId;
   entry_date: string;
   exit_date: string;
   days_held: number;
@@ -314,7 +327,7 @@ export interface ClosedTradeRecord {
 }
 
 export interface AuditLogResponse {
-  lens_id?: StyleLensId;
+  lens_id?: AuditLensFilter;
   account_tier: AccountTier;
   total_closed_trades: number;
   win_rate_pct: number;
@@ -323,6 +336,101 @@ export interface AuditLogResponse {
   is_truncated_for_tier: boolean;
   csv_export_allowed: boolean;
   trades: ClosedTradeRecord[];
+}
+
+/* ==========================================================================
+   5B. GUI v2 Multi-Lens Decision Desk Contracts (GET /api/v1/desk)
+   ========================================================================== */
+
+export type ChartTimeframeId = '1D' | '1W' | '1M' | '3M' | '6M' | 'YTD' | '1Y' | '5Y' | 'ALL';
+export type BenchmarkKey = 'iwm' | 'mdy' | 'spy';
+export type RuntimeEnvironment = 'production' | 'staging' | 'sandbox' | 'test';
+
+export interface DailySellOrder {
+  ticker: string;
+  universe: UniverseCode;
+  exit_reason: string;
+  exit_date: string;
+}
+
+export interface DailyBuyOrder {
+  ticker: string;
+  universe: UniverseCode;
+  weight_pct: number;
+  stop_distance_pct: number;
+  tp_distance_pct: number | null;
+  max_holding_days: number;
+  consensus_lenses: StyleLensId[];
+}
+
+export interface DailyLensOrders {
+  sell: DailySellOrder[];
+  buy: DailyBuyOrder[];
+}
+
+export interface DeskHolding {
+  ticker: string;
+  company_name: string | null;
+  universe: UniverseCode;
+  entry_date: string;
+  entry_price: number;
+  current_price: number;
+  weight_pct: number;
+  unrealized_pnl_pct: number;
+  stop_price: number;
+  stop_distance_pct: number;
+  take_profit_price: number | null;
+  tp_distance_pct: number | null;
+  days_held: number;
+  max_holding_days: number;
+  timeline_phase: TimeBarrierUrgency;
+  consensus_lenses: StyleLensId[];
+  conviction_score: number | null;
+}
+
+export interface DeskLensSnapshot {
+  lens_id: StyleLensId;
+  display_name: string;
+  policy_summary: string;
+  lens_status: LensStatus;
+  invested_pct: number;
+  cash_pct: number;
+  portfolio_heat_pct: number;
+  max_heat_cap_pct: number;
+  open_positions_count: number;
+  max_positions_cap: number;
+  daily_return_pct: number;
+  cumulative_return_pct: number;
+  max_drawdown_pct: number;
+  win_rate_pct: number;
+  avg_winner_pct: number;
+  avg_loser_pct: number;
+  avg_hold_days: number;
+  closed_trades_count: number;
+  today_orders: DailyLensOrders;
+  holdings: DeskHolding[];
+}
+
+export interface DeskEquityPoint {
+  date: string;
+  sniper_nav: number;
+  balanced_nav: number;
+  trend_rider_nav: number;
+  benchmark_iwm_norm: number;
+  benchmark_mdy_norm: number | null;
+  benchmark_spy_norm: number | null;
+}
+
+export interface DeskResponse {
+  as_of_eod: string;
+  as_of_utc: string;
+  epoch_id: number;
+  epoch_alias: string;
+  state_revision_id: string;
+  environment: RuntimeEnvironment;
+  kill_switch_active: boolean;
+  lenses: Record<StyleLensId, DeskLensSnapshot>;
+  equity_series: DeskEquityPoint[];
 }
 
 /* ==========================================================================
