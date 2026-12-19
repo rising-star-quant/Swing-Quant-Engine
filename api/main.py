@@ -261,8 +261,12 @@ class PositionDeepDiveResponseContract(BaseModel):
     entry_price: float
     current_price: float
     position_value: float
+    weight_pct: Optional[float] = None
     unrealized_pnl_amount: float
     unrealized_pnl_pct: float
+    stop_distance_pct: Optional[float] = None
+    tp_distance_pct: Optional[float] = None
+    consensus_lenses: List[StyleLensId] = Field(default_factory=list)
     r_multiple_current: Optional[float] = None
     barriers: PositionBarriersContract
     quant_metrics: PositionQuantMetricsContract
@@ -276,6 +280,13 @@ class RejectionReasonContract(BaseModel):
     threshold_value: str
 
 
+class LensSearchDecisionDTO(BaseModel):
+    """Per-lens deterministic evaluation status for the v2 Scan 3-Lens Decision Matrix."""
+
+    status: Literal["HELD", "PASS", "QUEUE", "REJECT"]
+    reason: str
+
+
 class SearchTickerResponseContract(BaseModel):
     ticker: str
     company_name: str
@@ -285,6 +296,7 @@ class SearchTickerResponseContract(BaseModel):
     current_price: float
     redirect_to: Optional[str] = None
     rejection_reasons: Optional[List[RejectionReasonContract]] = None
+    lens_decisions: Optional[Dict[StyleLensId, LensSearchDecisionDTO]] = None
 
 
 class AuditLogItemContract(BaseModel):
@@ -292,6 +304,7 @@ class AuditLogItemContract(BaseModel):
     ticker: str
     company_name: Optional[str] = None
     universe: Literal["RUT", "MID"]
+    lens_id: Optional[StyleLensId] = None
     entry_date: str
     exit_date: str
     days_held: int
@@ -313,7 +326,7 @@ class AuditLogItemContract(BaseModel):
 
 
 class AuditLogResponseContract(BaseModel):
-    lens_id: Optional[StyleLensId] = None
+    lens_id: Optional[Literal["all", "sniper", "balanced", "trend_rider"]] = None
     total_count: int
     win_rate_pct: Optional[float] = None
     avg_r_multiple: Optional[float] = None
@@ -352,6 +365,98 @@ class ParliamentComparisonResponseContract(BaseModel):
     is_legacy_fallback: bool = False
     lenses: List[LensComparisonCardContract]
     aligned_equity_series: List[Dict[str, Any]]
+
+
+# =============================================================================
+# 2B. GUI V2 MULTI-LENS DECISION DESK CONTRACTS (V2-07)
+# =============================================================================
+
+
+class DailySellOrderDTO(BaseModel):
+    ticker: str
+    universe: Literal["RUT", "MID"]
+    exit_reason: str
+    exit_date: str
+
+
+class DailyBuyOrderDTO(BaseModel):
+    ticker: str
+    universe: Literal["RUT", "MID"]
+    weight_pct: float = Field(..., ge=0.0, le=100.0)
+    stop_distance_pct: float
+    tp_distance_pct: Optional[float] = None
+    max_holding_days: int
+    consensus_lenses: List[StyleLensId] = Field(default_factory=list)
+
+
+class DailyLensOrdersDTO(BaseModel):
+    sell: List[DailySellOrderDTO] = Field(default_factory=list)
+    buy: List[DailyBuyOrderDTO] = Field(default_factory=list)
+
+
+class DeskHoldingDTO(BaseModel):
+    ticker: str
+    company_name: Optional[str] = None
+    universe: Literal["RUT", "MID"]
+    entry_date: str
+    entry_price: float
+    current_price: float
+    weight_pct: float = Field(..., ge=0.0, le=100.0)
+    unrealized_pnl_pct: float
+    stop_price: float
+    stop_distance_pct: float
+    take_profit_price: Optional[float] = None
+    tp_distance_pct: Optional[float] = None
+    days_held: int
+    max_holding_days: int
+    timeline_phase: TimelinePhase
+    consensus_lenses: List[StyleLensId] = Field(default_factory=list)
+    conviction_score: Optional[float] = None
+
+
+class DeskLensSnapshotDTO(BaseModel):
+    lens_id: StyleLensId
+    display_name: str
+    policy_summary: str
+    lens_status: Literal["ACTIVE", "AWAITING_NEXT_EOD"] = "ACTIVE"
+    invested_pct: float
+    cash_pct: float
+    portfolio_heat_pct: float
+    max_heat_cap_pct: float
+    open_positions_count: int
+    max_positions_cap: int
+    daily_return_pct: float
+    cumulative_return_pct: float
+    max_drawdown_pct: float
+    win_rate_pct: float
+    avg_winner_pct: float
+    avg_loser_pct: float
+    avg_hold_days: float
+    closed_trades_count: int
+    today_orders: DailyLensOrdersDTO
+    holdings: List[DeskHoldingDTO]
+
+
+class AlignedEquityPointDTO(BaseModel):
+    date: str
+    sniper_nav: float
+    balanced_nav: float
+    trend_rider_nav: float
+    benchmark_iwm_norm: float
+    benchmark_mdy_norm: Optional[float] = None
+    benchmark_spy_norm: Optional[float] = None
+
+
+class DeskResponseContract(BaseModel):
+    as_of_eod: str
+    as_of_utc: str
+    epoch_id: int
+    epoch_alias: str
+    state_revision_id: str
+    environment: Literal["production", "staging", "sandbox", "test"] = "production"
+    kill_switch_active: bool = False
+    lenses: Dict[StyleLensId, DeskLensSnapshotDTO]
+    equity_series: List[AlignedEquityPointDTO]
 
 
 class PatchUIPreferencesContract(BaseModel):
@@ -1395,7 +1500,144 @@ def _synthesize_7d_ohlc_from_pos(
     return bars
 
 
-def _normalize_closed_trades_from_ledger(ledger: Dict[str, Any]) -> List[AuditLogItemContract]:
+def _resolve_runtime_environment() -> Literal["production", "staging", "sandbox", "test"]:
+    raw = (
+        os.environ.get("TARGET_ENVIRONMENT")
+        or os.environ.get("ENVIRONMENT")
+        or "production"
+    ).strip().lower()
+    if raw in ("staging", "stage"):
+        return "staging"
+    if raw in ("sandbox", "dev", "development"):
+        return "sandbox"
+    if raw in ("test", "testing"):
+        return "test"
+    return "production"
+
+
+def _human_exit_reason(raw_reason: str) -> str:
+    norm = str(raw_reason or "").strip().upper()
+    mapping = {
+        "TAKE_PROFIT": "Take Profit",
+        "UPPER_BARRIER_TP": "Take Profit",
+        "CHANDELIER_STOP": "Chandelier Stop",
+        "TRAILING_STOP": "Chandelier Stop",
+        "LOWER_BARRIER_SL": "Stop Loss",
+        "STOP_LOSS": "Stop Loss",
+        "TIME_BARRIER": "Time Barrier",
+        "VERTICAL_BARRIER_TIME": "Time Barrier",
+        "EARNINGS_BLACKOUT": "Earnings Blackout",
+        "KILL_SWITCH": "Kill-Switch",
+        "SYSTEM_CIRCUIT_BREAKER": "Kill-Switch",
+        "EPOCH_RESET_LIQUIDATION": "Epoch Reset",
+    }
+    return mapping.get(norm, norm.replace("_", " ").title() or "Chandelier Stop")
+
+
+def _compute_max_drawdown_pct(nav_values: List[float]) -> float:
+    if not nav_values:
+        return 0.0
+    peak = nav_values[0]
+    mdd = 0.0
+    for val in nav_values:
+        if val > peak:
+            peak = val
+        if peak > 0:
+            dd = ((val - peak) / peak) * 100.0
+            if dd < mdd:
+                mdd = dd
+    return round(mdd, 2)
+
+
+def _compute_consensus_map(
+    raw_lens_entries: Dict[StyleLensId, Optional[Dict[str, Any]]],
+) -> Dict[str, List[StyleLensId]]:
+    holding_map: Dict[str, List[StyleLensId]] = {}
+    for lid in STYLE_LENS_ORDER:
+        ledger = raw_lens_entries.get(lid)
+        if not isinstance(ledger, dict):
+            continue
+        raw_positions = ledger.get("open_positions") or {}
+        if not isinstance(raw_positions, dict):
+            continue
+        for tk in raw_positions.keys():
+            clean = str(tk).strip().upper()
+            if clean:
+                holding_map.setdefault(clean, []).append(lid)
+    return holding_map
+
+
+def _build_policy_summary_string(policy: LensPolicyBadgeContract) -> str:
+    ev_label = (
+        f"EV ≥ {policy.min_ev_r_multiple:.2f}R"
+        if policy.min_ev_r_multiple > 0
+        else "EV > 0R"
+    )
+    tp_label = f"{policy.profit_atr_mult}x TP" if policy.profit_atr_mult is not None else "∞ TP"
+    return (
+        f"Score ≥ {int(policy.min_primary_score)} · {ev_label} · "
+        f"{policy.stop_atr_mult}x SL · {tp_label} · {policy.max_holding_days}d"
+    )
+
+
+def _build_three_lens_search_decisions(
+    clean_ticker: str,
+    vp_doc: Optional[Dict[str, Any]],
+    rejection_reasons: Optional[List[RejectionReasonContract]] = None,
+) -> Dict[StyleLensId, LensSearchDecisionDTO]:
+    decisions: Dict[StyleLensId, LensSearchDecisionDTO] = {}
+    rejection_summary = ""
+    if rejection_reasons:
+        first = rejection_reasons[0]
+        rejection_summary = (
+            f"{first.canonical_term} ({first.metric_value} vs {first.threshold_value})"
+        )
+
+    for lid in STYLE_LENS_ORDER:
+        policy = _build_lens_policy_badge(lid)
+        ledger, _ = _extract_lens_ledger(vp_doc, lid)
+        if isinstance(ledger, dict):
+            raw_positions = ledger.get("open_positions") or {}
+            if isinstance(raw_positions, dict) and clean_ticker in raw_positions:
+                pos = raw_positions[clean_ticker]
+                if isinstance(pos, dict):
+                    total_eq = float(ledger.get("total_equity") or 100000.0)
+                    m = _compute_ledger_position_metrics(clean_ticker, pos, total_eq, policy)
+                    w_pct = round((m["position_value"] / total_eq) * 100.0, 1) if total_eq > 0 else 0.0
+                    decisions[lid] = LensSearchDecisionDTO(
+                        status="HELD",
+                        reason=f"Active position ({w_pct:.1f}% weight · Day {m['days_held']}/{m['max_days']})",
+                    )
+                    continue
+
+            if rejection_summary:
+                decisions[lid] = LensSearchDecisionDTO(
+                    status="REJECT",
+                    reason=f"Rejected — {rejection_summary}",
+                )
+            elif len(raw_positions) >= policy.max_positions_cap:
+                decisions[lid] = LensSearchDecisionDTO(
+                    status="QUEUE",
+                    reason=f"Slot capacity full ({len(raw_positions)}/{policy.max_positions_cap} positions)",
+                )
+            else:
+                decisions[lid] = LensSearchDecisionDTO(
+                    status="REJECT",
+                    reason=f"Did not meet {policy.entry_gate_label} gate",
+                )
+        else:
+            decisions[lid] = LensSearchDecisionDTO(
+                status="REJECT",
+                reason=f"Rejected — {rejection_summary}" if rejection_summary else "Awaiting next EOD snapshot",
+            )
+    return decisions
+
+
+def _normalize_closed_trades_from_ledger(
+    ledger: Dict[str, Any],
+    lens_id: Optional[StyleLensId] = None,
+    exclude_epoch_resets: bool = False,
+) -> List[AuditLogItemContract]:
     raw_closed = ledger.get("closed_trades_audit") or []
     if not isinstance(raw_closed, list):
         return []
@@ -1406,6 +1648,9 @@ def _normalize_closed_trades_from_ledger(ledger: Dict[str, Any]) -> List[AuditLo
     )
     items: List[AuditLogItemContract] = []
     for idx, tr in enumerate(sorted_closed, start=1):
+        mapped_reason = map_exit_reason_to_sirix(str(tr.get("exit_reason") or "CHANDELIER_STOP"))
+        if exclude_epoch_resets and mapped_reason == "EPOCH_RESET_LIQUIDATION":
+            continue
         entry_px = float(tr.get("entry_price") or 0.0)
         exit_px = float(tr.get("exit_price") or 0.0)
         if entry_px > 0:
@@ -1421,6 +1666,7 @@ def _normalize_closed_trades_from_ledger(ledger: Dict[str, Any]) -> List[AuditLo
                 ticker=tkr,
                 company_name=SirixCloudExporter.resolve_company_name(tkr),
                 universe=normalize_universe_code(str(tr.get("index_id") or "RUT_2000")),
+                lens_id=lens_id,
                 entry_date=str(tr.get("entry_date") or ""),
                 exit_date=str(tr.get("exit_date") or ""),
                 days_held=int(tr.get("bars_held") or tr.get("days_held") or 0),
@@ -1430,7 +1676,7 @@ def _normalize_closed_trades_from_ledger(ledger: Dict[str, Any]) -> List[AuditLo
                 realized_pnl_pct=pnl_pct,
                 realized_pnl_amount=round(float(tr.get("realized_pnl_dollars") or 0.0), 2),
                 r_multiple=round(float(r_mult), 2) if r_mult is not None else None,
-                exit_reason=map_exit_reason_to_sirix(str(tr.get("exit_reason") or "CHANDELIER_STOP")),
+                exit_reason=mapped_reason,
                 conviction_at_entry=0.85,
             )
         )
@@ -1924,6 +2170,25 @@ async def get_position_deep_dive(
         m = _compute_ledger_position_metrics(clean_ticker, matched_pos, total_equity, policy)
         as_of_date_str = str(ledger.get("as_of_date") or resolve_t0_iso())
 
+        # Compute cross-lens consensus and percentage distances for GUI v2 Inspector
+        all_ledgers: Dict[StyleLensId, Optional[Dict[str, Any]]] = {
+            lid: _extract_lens_ledger(vp_doc, lid)[0] for lid in STYLE_LENS_ORDER
+        }
+        consensus_map = _compute_consensus_map(all_ledgers)
+        consensus_peers = [l for l in consensus_map.get(clean_ticker, []) if l != lens]
+        weight_pct = round((m["position_value"] / total_equity) * 100.0, 1) if total_equity > 0 else 0.0
+        curr_px = float(m["current_price"])
+        stop_dist_pct = (
+            round(((float(m["trailing_stop"]) - curr_px) / curr_px) * 100.0, 1)
+            if curr_px > 0
+            else 0.0
+        )
+        tp_dist_pct = (
+            round(((float(m["take_profit"]) - curr_px) / curr_px) * 100.0, 1)
+            if m["take_profit"] is not None and curr_px > 0
+            else None
+        )
+
         # Enrich 7-day OHLC from pre-exported positions_detail if present
         ohlc_bars: Optional[List[OHLCBarContract]] = None
         for detail_filename in (f"positions_detail_{lens}.json", "positions_detail.json"):
@@ -1951,8 +2216,12 @@ async def get_position_deep_dive(
             entry_price=m["entry_price"],
             current_price=m["current_price"],
             position_value=m["position_value"],
+            weight_pct=weight_pct,
             unrealized_pnl_amount=m["unrealized_pnl_amount"],
             unrealized_pnl_pct=m["unrealized_pnl_pct"],
+            stop_distance_pct=stop_dist_pct,
+            tp_distance_pct=tp_dist_pct,
+            consensus_lenses=consensus_peers,
             r_multiple_current=None if is_free else m["r_multiple_current"],
             barriers=PositionBarriersContract(
                 initial_stop=m["initial_stop"],
@@ -2037,7 +2306,37 @@ async def search_ticker_transparency(
                 current_price=m["current_price"],
                 redirect_to=f"/api/v1/positions/{clean_ticker}?lens={lens}",
                 rejection_reasons=None,
+                lens_decisions=_build_three_lens_search_decisions(clean_ticker, vp_doc),
             )
+
+    # Check if held in ANY other Style Parliament lens (GUI v2 simultaneous 3-lens Scan)
+    if vp_doc is not None:
+        for peer_lid in STYLE_LENS_ORDER:
+            if peer_lid == lens:
+                continue
+            peer_ledger, _ = _extract_lens_ledger(vp_doc, peer_lid)
+            if peer_ledger is None:
+                continue
+            peer_positions = peer_ledger.get("open_positions") or {}
+            if clean_ticker in peer_positions and isinstance(peer_positions[clean_ticker], dict):
+                peer_policy = _build_lens_policy_badge(peer_lid)
+                m = _compute_ledger_position_metrics(
+                    clean_ticker,
+                    peer_positions[clean_ticker],
+                    float(peer_ledger.get("total_equity") or 100000.0),
+                    peer_policy,
+                )
+                return SearchTickerResponseContract(
+                    ticker=clean_ticker,
+                    company_name=m["company_name"],
+                    universe=m["universe"],
+                    status="HELD",
+                    last_scan_eod=_ledger_as_of_iso(peer_ledger, vp_doc),
+                    current_price=m["current_price"],
+                    redirect_to=f"/api/v1/positions/{clean_ticker}?lens={peer_lid}",
+                    rejection_reasons=None,
+                    lens_decisions=_build_three_lens_search_decisions(clean_ticker, vp_doc),
+                )
 
     positions_map = storage.read_user_json(current_user.user_id, f"positions_detail_{lens}.json")
     if positions_map is None and lens == "balanced":
@@ -2047,6 +2346,11 @@ async def search_ticker_transparency(
 
     if isinstance(positions_map, dict) and clean_ticker in positions_map:
         held = positions_map[clean_ticker]
+        decisions = _build_three_lens_search_decisions(clean_ticker, vp_doc)
+        decisions[lens] = LensSearchDecisionDTO(
+            status="HELD",
+            reason=f"Active position in {policy.display_name}",
+        )
         return SearchTickerResponseContract(
             ticker=clean_ticker,
             company_name=str(held.get("company_name", f"{clean_ticker} Corp.")),
@@ -2056,6 +2360,7 @@ async def search_ticker_transparency(
             current_price=float(held["current_price"]),
             redirect_to=f"/api/v1/positions/{clean_ticker}?lens={lens}",
             rejection_reasons=None,
+            lens_decisions=decisions,
         )
 
     rejections_map = storage.read_user_json(current_user.user_id, "scan_rejections.json")
@@ -2070,6 +2375,16 @@ async def search_ticker_transparency(
         )
 
     rej = dict(rejections_map[clean_ticker])
+    parsed_reasons = [
+        RejectionReasonContract.model_validate(r)
+        for r in (rej.get("rejection_reasons") or [])
+    ]
+    rej["lens_decisions"] = {
+        k: v.model_dump()
+        for k, v in _build_three_lens_search_decisions(
+            clean_ticker, vp_doc, rejection_reasons=parsed_reasons or None
+        ).items()
+    }
     if current_user.account_tier == "FREE":
         rej["rejection_reasons"] = None
 
@@ -2079,17 +2394,55 @@ async def search_ticker_transparency(
 @v1_router.get("/api/v1/audit-log", response_model=AuditLogResponseContract)
 @v1_router.get("/api/portfolio/audit-ledger", response_model=AuditLogResponseContract)
 async def get_closed_trades_audit_log(
-    lens: StyleLensId = Query(
+    lens: Literal["all", "sniper", "balanced", "trend_rider"] = Query(
         default="balanced",
-        description="Style Parliament lens: sniper | balanced | trend_rider",
+        description="Style Parliament lens: all | sniper | balanced | trend_rider",
+    ),
+    include_epoch_resets: bool = Query(
+        default=False,
+        description="When True, includes administrative EPOCH_RESET_LIQUIDATION entries",
     ),
     current_user: CurrentUserClaims = Depends(get_current_user),
     storage: StateStorageAdapter = Depends(get_storage_adapter),
 ) -> AuditLogResponseContract:
     vp_doc = storage.read_root_json("state/virtual_portfolio.json")
+
+    if lens == "all":
+        merged_items: List[AuditLogItemContract] = []
+        for lid in STYLE_LENS_ORDER:
+            l_ledger, _ = _extract_lens_ledger(vp_doc, lid)
+            if l_ledger is not None:
+                merged_items.extend(
+                    _normalize_closed_trades_from_ledger(
+                        l_ledger,
+                        lens_id=lid,
+                        exclude_epoch_resets=not include_epoch_resets,
+                    )
+                )
+        merged_items.sort(key=lambda tr: (tr.exit_date, tr.entry_date), reverse=True)
+        total_count = len(merged_items)
+        winners = sum(1 for tr in merged_items if tr.realized_pnl_pct > 0)
+        win_rate = round((winners / total_count) * 100.0, 1) if total_count > 0 else 0.0
+        cum_pnl = round(sum(tr.realized_pnl_amount for tr in merged_items), 2)
+        r_vals = [tr.r_multiple for tr in merged_items if tr.r_multiple is not None]
+        avg_r = round(sum(r_vals) / len(r_vals), 2) if r_vals else 0.0
+        visible_items = merged_items[:5] if current_user.account_tier == "FREE" else merged_items
+        return AuditLogResponseContract(
+            lens_id="all",
+            total_count=total_count,
+            win_rate_pct=win_rate,
+            avg_r_multiple=avg_r,
+            cumulative_realized_pnl=cum_pnl,
+            items=visible_items,
+        )
+
     ledger, is_legacy_flat = _extract_lens_ledger(vp_doc, lens)
     if ledger is not None:
-        all_items = _normalize_closed_trades_from_ledger(ledger)
+        all_items = _normalize_closed_trades_from_ledger(
+            ledger,
+            lens_id=lens,
+            exclude_epoch_resets=not include_epoch_resets,
+        )
         total_count = len(all_items)
         winners = sum(1 for tr in all_items if tr.realized_pnl_amount > 0)
         win_rate = round((winners / total_count) * 100.0, 1) if total_count > 0 else 0.0
@@ -2379,6 +2732,332 @@ async def get_parliament_comparison(
         is_legacy_fallback=is_legacy_fallback,
         lenses=cards,
         aligned_equity_series=aligned_series,
+    )
+
+
+@v1_router.get("/api/v1/desk", response_model=DeskResponseContract)
+async def get_multi_lens_desk(
+    current_user: CurrentUserClaims = Depends(get_current_user),
+    storage: StateStorageAdapter = Depends(get_storage_adapter),
+) -> DeskResponseContract:
+    """
+    Unified GUI v2 Multi-Lens Decision Desk endpoint (V2-07).
+    Hydrates all three strategy lenses in one atomic payload with percentage-only
+    allocation/risk metrics, active-lens Today's SELL/BUY orders, cross-lens
+    consensus tags, and aligned multi-lens + benchmark equity history.
+    """
+    vp_doc = storage.read_root_json("state/virtual_portfolio.json")
+    active_epoch_id, active_epoch_alias, state_revision_id = _resolve_epoch_meta(
+        storage, vp_doc
+    )
+
+    # Read operator kill-switch state from persisted user preferences
+    raw_prefs = storage.read_user_json(current_user.user_id, "preferences.json")
+    kill_switch_active = False
+    if isinstance(raw_prefs, dict):
+        guardrails = raw_prefs.get("guardrails")
+        if isinstance(guardrails, dict):
+            kill_switch_active = bool(guardrails.get("kill_switch_active", False))
+
+    raw_lens_entries: Dict[StyleLensId, Optional[Dict[str, Any]]] = {}
+    timestamps: Dict[StyleLensId, Optional[datetime]] = {}
+    live_navs: Dict[StyleLensId, float] = {}
+    common_dates: List[str] = []
+
+    for lid in STYLE_LENS_ORDER:
+        ledger, _ = _extract_lens_ledger(vp_doc, lid)
+        raw_lens_entries[lid] = ledger
+        if ledger is not None:
+            iso = _ledger_as_of_iso(ledger, vp_doc)
+            timestamps[lid] = _parse_iso_dt(iso)
+            as_of_d = str(ledger.get("as_of_date") or iso[:10])[:10]
+            common_dates.append(as_of_d)
+            cash_b = float(ledger.get("cash_balance") or 100000.0)
+            tot_eq = float(ledger.get("total_equity") or cash_b)
+            live_navs[lid] = round(tot_eq if tot_eq > 0 else 100000.0, 2)
+        else:
+            timestamps[lid] = None
+            live_navs[lid] = 100000.0
+
+    valid_dts = [dt for dt in timestamps.values() if dt is not None]
+    latest_dt = max(valid_dts) if valid_dts else datetime.now(timezone.utc)
+    latest_iso = latest_dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    clip_date = min(common_dates) if common_dates else latest_iso[:10]
+
+    # Build aligned multi-lens + benchmark equity series (IWM, MDY, SPY when present)
+    raw_history = storage.read_root_json("state/equity_history.json")
+    if raw_history is None:
+        raw_history = storage.read_root_json("state/equity_curve.json")
+    raw_points: List[Dict[str, Any]] = []
+    if isinstance(raw_history, list):
+        raw_points = raw_history
+    elif isinstance(raw_history, dict) and isinstance(raw_history.get("points"), list):
+        raw_points = raw_history["points"]
+
+    equity_series: List[AlignedEquityPointDTO] = []
+    for pt in raw_points:
+        if not isinstance(pt, dict) or not pt.get("date"):
+            continue
+        dt_str = str(pt["date"])[:10]
+        if dt_str > clip_date:
+            continue
+        base_nav = float(pt.get("raw_portfolio_value") or pt.get("portfolio_nav") or 100000.0)
+        raw_mdy = pt.get("benchmark_mdy_norm")
+        raw_spy = pt.get("benchmark_spy_norm")
+        equity_series.append(
+            AlignedEquityPointDTO(
+                date=dt_str,
+                sniper_nav=round(float(pt.get("sniper_nav") or base_nav), 2),
+                balanced_nav=round(float(pt.get("balanced_nav") or base_nav), 2),
+                trend_rider_nav=round(float(pt.get("trend_rider_nav") or base_nav), 2),
+                benchmark_iwm_norm=round(float(pt.get("benchmark_iwm_norm") or 100.0), 2),
+                benchmark_mdy_norm=round(float(raw_mdy), 2) if raw_mdy is not None else None,
+                benchmark_spy_norm=round(float(raw_spy), 2) if raw_spy is not None else None,
+            )
+        )
+
+    if not equity_series:
+        baseline_dt = (date.fromisoformat(clip_date) - timedelta(days=1)).isoformat()
+        equity_series.append(
+            AlignedEquityPointDTO(
+                date=baseline_dt,
+                sniper_nav=100000.0,
+                balanced_nav=100000.0,
+                trend_rider_nav=100000.0,
+                benchmark_iwm_norm=100.0,
+            )
+        )
+        equity_series.append(
+            AlignedEquityPointDTO(
+                date=clip_date,
+                sniper_nav=live_navs["sniper"],
+                balanced_nav=live_navs["balanced"],
+                trend_rider_nav=live_navs["trend_rider"],
+                benchmark_iwm_norm=100.0,
+            )
+        )
+    elif equity_series[-1].date < clip_date:
+        last_pt = equity_series[-1]
+        equity_series.append(
+            AlignedEquityPointDTO(
+                date=clip_date,
+                sniper_nav=live_navs["sniper"],
+                balanced_nav=live_navs["balanced"],
+                trend_rider_nav=live_navs["trend_rider"],
+                benchmark_iwm_norm=last_pt.benchmark_iwm_norm,
+                benchmark_mdy_norm=last_pt.benchmark_mdy_norm,
+                benchmark_spy_norm=last_pt.benchmark_spy_norm,
+            )
+        )
+    elif equity_series[-1].date == clip_date:
+        last_pt = equity_series[-1]
+        equity_series[-1] = AlignedEquityPointDTO(
+            date=clip_date,
+            sniper_nav=live_navs["sniper"],
+            balanced_nav=live_navs["balanced"],
+            trend_rider_nav=live_navs["trend_rider"],
+            benchmark_iwm_norm=last_pt.benchmark_iwm_norm,
+            benchmark_mdy_norm=last_pt.benchmark_mdy_norm,
+            benchmark_spy_norm=last_pt.benchmark_spy_norm,
+        )
+
+    consensus_map = _compute_consensus_map(raw_lens_entries)
+    is_free = current_user.account_tier == "FREE"
+    lenses_payload: Dict[StyleLensId, DeskLensSnapshotDTO] = {}
+
+    for lid in STYLE_LENS_ORDER:
+        policy = _build_lens_policy_badge(lid)
+        ledger = raw_lens_entries[lid]
+        nav_attr = f"{lid}_nav"
+        nav_series = [float(getattr(pt, nav_attr)) for pt in equity_series]
+
+        if ledger is None:
+            lenses_payload[lid] = DeskLensSnapshotDTO(
+                lens_id=lid,
+                display_name=policy.display_name,
+                policy_summary=_build_policy_summary_string(policy),
+                lens_status="AWAITING_NEXT_EOD",
+                invested_pct=0.0,
+                cash_pct=100.0,
+                portfolio_heat_pct=0.0,
+                max_heat_cap_pct=policy.max_heat_cap_pct,
+                open_positions_count=0,
+                max_positions_cap=policy.max_positions_cap,
+                daily_return_pct=0.0,
+                cumulative_return_pct=0.0,
+                max_drawdown_pct=0.0,
+                win_rate_pct=0.0,
+                avg_winner_pct=0.0,
+                avg_loser_pct=0.0,
+                avg_hold_days=0.0,
+                closed_trades_count=0,
+                today_orders=DailyLensOrdersDTO(),
+                holdings=[],
+            )
+            continue
+
+        as_of_date_str = str(ledger.get("as_of_date") or clip_date)[:10]
+        cash_balance = round(float(ledger.get("cash_balance") or 100000.0), 2)
+        total_equity = round(float(ledger.get("total_equity") or cash_balance), 2)
+        raw_positions = ledger.get("open_positions") or {}
+
+        # First pass to ensure total_equity is accurate if missing
+        computed_metrics: List[Dict[str, Any]] = []
+        invested_val = 0.0
+        total_open_risk = 0.0
+        for tk, pos_raw in raw_positions.items():
+            if not isinstance(pos_raw, dict):
+                continue
+            m = _compute_ledger_position_metrics(tk, pos_raw, max(1.0, total_equity), policy)
+            computed_metrics.append(m)
+            invested_val += m["position_value"]
+            total_open_risk += m["open_risk_usd"]
+
+        if total_equity <= 0:
+            total_equity = round(cash_balance + invested_val, 2)
+
+        holdings_dtos: List[DeskHoldingDTO] = []
+        today_buys: List[DailyBuyOrderDTO] = []
+        for m in computed_metrics:
+            tk = m["ticker"]
+            curr_px = float(m["current_price"])
+            weight_pct = (
+                round(min(100.0, max(0.0, (m["position_value"] / total_equity) * 100.0)), 1)
+                if total_equity > 0
+                else 0.0
+            )
+            stop_dist_pct = (
+                round(((float(m["trailing_stop"]) - curr_px) / curr_px) * 100.0, 1)
+                if curr_px > 0
+                else 0.0
+            )
+            tp_dist_pct = (
+                round(((float(m["take_profit"]) - curr_px) / curr_px) * 100.0, 1)
+                if m["take_profit"] is not None and curr_px > 0
+                else None
+            )
+            consensus_peers = [l for l in consensus_map.get(tk, []) if l != lid]
+            holding_dto = DeskHoldingDTO(
+                ticker=tk,
+                company_name=m["company_name"],
+                universe=m["universe"],
+                entry_date=m["entry_date"],
+                entry_price=m["entry_price"],
+                current_price=curr_px,
+                weight_pct=weight_pct,
+                unrealized_pnl_pct=m["unrealized_pnl_pct"],
+                stop_price=m["trailing_stop"],
+                stop_distance_pct=stop_dist_pct,
+                take_profit_price=m["take_profit"],
+                tp_distance_pct=tp_dist_pct,
+                days_held=m["days_held"],
+                max_holding_days=m["max_days"],
+                timeline_phase=m["timeline_phase"],
+                consensus_lenses=consensus_peers,
+                conviction_score=None if is_free else m["conviction_score"],
+            )
+            holdings_dtos.append(holding_dto)
+
+            if str(m["entry_date"])[:10] == as_of_date_str:
+                today_buys.append(
+                    DailyBuyOrderDTO(
+                        ticker=tk,
+                        universe=m["universe"],
+                        weight_pct=weight_pct,
+                        stop_distance_pct=stop_dist_pct,
+                        tp_distance_pct=tp_dist_pct,
+                        max_holding_days=m["max_days"],
+                        consensus_lenses=consensus_peers,
+                    )
+                )
+
+        holdings_dtos.sort(key=lambda h: h.unrealized_pnl_pct, reverse=True)
+        today_buys.sort(key=lambda b: b.weight_pct, reverse=True)
+
+        invested_pct = round(min(100.0, (invested_val / total_equity) * 100.0), 1) if total_equity > 0 else 0.0
+        cash_pct = round(max(0.0, 100.0 - invested_pct), 1)
+        heat_pct = round((total_open_risk / total_equity) * 100.0, 2) if total_equity > 0 else 0.0
+
+        # Today's SELL orders (exclude administrative EPOCH_RESET_LIQUIDATION per V2-01)
+        today_sells: List[DailySellOrderDTO] = []
+        raw_closed = ledger.get("closed_trades_audit") or []
+        if isinstance(raw_closed, list):
+            for tr in raw_closed:
+                if not isinstance(tr, dict):
+                    continue
+                exit_dt = str(tr.get("exit_date") or "")[:10]
+                if exit_dt != as_of_date_str:
+                    continue
+                raw_reason = str(tr.get("exit_reason") or "CHANDELIER_STOP")
+                if map_exit_reason_to_sirix(raw_reason) == "EPOCH_RESET_LIQUIDATION":
+                    continue
+                today_sells.append(
+                    DailySellOrderDTO(
+                        ticker=str(tr.get("ticker") or "UNKNOWN").upper(),
+                        universe=normalize_universe_code(str(tr.get("index_id") or "RUT_2000")),
+                        exit_reason=_human_exit_reason(raw_reason),
+                        exit_date=exit_dt,
+                    )
+                )
+
+        # Closed-trade percentage stats (excluding EPOCH_RESET_LIQUIDATION)
+        closed_items = _normalize_closed_trades_from_ledger(
+            ledger, lens_id=lid, exclude_epoch_resets=True
+        )
+        closed_count = len(closed_items)
+        win_pcts = [tr.realized_pnl_pct for tr in closed_items if tr.realized_pnl_pct > 0]
+        loss_pcts = [tr.realized_pnl_pct for tr in closed_items if tr.realized_pnl_pct <= 0]
+        win_rate_pct = round((len(win_pcts) / closed_count) * 100.0, 1) if closed_count > 0 else 0.0
+        avg_winner_pct = round(sum(win_pcts) / len(win_pcts), 2) if win_pcts else 0.0
+        avg_loser_pct = round(sum(loss_pcts) / len(loss_pcts), 2) if loss_pcts else 0.0
+        avg_hold_days = (
+            round(sum(tr.days_held for tr in closed_items) / closed_count, 1)
+            if closed_count > 0
+            else 0.0
+        )
+
+        # Curve-derived returns and true peak-to-trough Max Drawdown %
+        first_nav = nav_series[0] if nav_series and nav_series[0] > 0 else 100000.0
+        cum_return_pct = round(((total_equity / first_nav) - 1.0) * 100.0, 2)
+        if len(nav_series) >= 2 and nav_series[-2] > 0:
+            daily_ret_pct = round(((nav_series[-1] / nav_series[-2]) - 1.0) * 100.0, 2)
+        else:
+            daily_ret_pct = 0.0
+        max_dd_pct = _compute_max_drawdown_pct(nav_series)
+
+        lenses_payload[lid] = DeskLensSnapshotDTO(
+            lens_id=lid,
+            display_name=policy.display_name,
+            policy_summary=_build_policy_summary_string(policy),
+            lens_status="ACTIVE",
+            invested_pct=invested_pct,
+            cash_pct=cash_pct,
+            portfolio_heat_pct=heat_pct,
+            max_heat_cap_pct=policy.max_heat_cap_pct,
+            open_positions_count=len(holdings_dtos),
+            max_positions_cap=policy.max_positions_cap,
+            daily_return_pct=daily_ret_pct,
+            cumulative_return_pct=cum_return_pct,
+            max_drawdown_pct=max_dd_pct,
+            win_rate_pct=win_rate_pct,
+            avg_winner_pct=avg_winner_pct,
+            avg_loser_pct=avg_loser_pct,
+            avg_hold_days=avg_hold_days,
+            closed_trades_count=closed_count,
+            today_orders=DailyLensOrdersDTO(sell=today_sells, buy=today_buys),
+            holdings=holdings_dtos,
+        )
+
+    return DeskResponseContract(
+        as_of_eod=clip_date,
+        as_of_utc=latest_iso,
+        epoch_id=active_epoch_id,
+        epoch_alias=active_epoch_alias,
+        state_revision_id=state_revision_id,
+        environment=_resolve_runtime_environment(),
+        kill_switch_active=kill_switch_active,
+        lenses=lenses_payload,
+        equity_series=equity_series,
     )
 
 
