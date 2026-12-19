@@ -71,6 +71,41 @@ on:
         required: false
         type: string
         default: '15'
+      sniper_min_primary_score:
+        description: 'Optional Sniper-only min_primary_score override (blank = baseline 88.0)'
+        required: false
+        type: string
+        default: ''
+      sniper_min_ev_r_multiple:
+        description: 'Optional Sniper-only min_ev_r_multiple override (blank = baseline 0.35)'
+        required: false
+        type: string
+        default: ''
+      sniper_min_meta_probability:
+        description: 'Optional Sniper-only min meta_probability gate (blank = disabled)'
+        required: false
+        type: string
+        default: ''
+      sniper_max_holding_bars:
+        description: 'Optional Sniper-only max_holding_bars override (blank = baseline 10)'
+        required: false
+        type: string
+        default: ''
+      sniper_enable_trend_regime_filter:
+        description: 'Enable Sniper-only higher-timeframe trend/RS & macro-regime filter'
+        required: false
+        type: boolean
+        default: false
+      sniper_min_rs_norm:
+        description: 'Sniper-only minimum RS_norm when trend/regime filter is enabled (default: 0.75)'
+        required: false
+        type: string
+        default: '0.75'
+      sniper_max_benchmark_chop:
+        description: 'Sniper-only max benchmark CHOP_14 when trend/regime filter is enabled (default: 52.0)'
+        required: false
+        type: string
+        default: '52.0'
       champion_baseline_epoch_id:
         description: 'Optional A/B Champion epoch for per-year scorecard deltas (e.g. EPOCH_CHAINED_2021_2026)'
         required: false
@@ -111,6 +146,13 @@ jobs:
       rolling_peak_lookback_bars: ${{ inputs.rolling_peak_lookback_bars }}
       enable_recovery_release: ${{ inputs.enable_recovery_release }}
       recovery_trade_window: ${{ inputs.recovery_trade_window }}
+      sniper_min_primary_score: ${{ inputs.sniper_min_primary_score }}
+      sniper_min_ev_r_multiple: ${{ inputs.sniper_min_ev_r_multiple }}
+      sniper_min_meta_probability: ${{ inputs.sniper_min_meta_probability }}
+      sniper_max_holding_bars: ${{ inputs.sniper_max_holding_bars }}
+      sniper_enable_trend_regime_filter: ${{ inputs.sniper_enable_trend_regime_filter }}
+      sniper_min_rs_norm: ${{ inputs.sniper_min_rs_norm }}
+      sniper_max_benchmark_chop: ${{ inputs.sniper_max_benchmark_chop }}
       champion_baseline_epoch_id: ${{ inputs.champion_baseline_epoch_id }}
       champion_baseline_run_id: ${{ inputs.champion_baseline_run_id }}
       is_final_year: false
@@ -136,6 +178,13 @@ jobs:
       rolling_peak_lookback_bars: ${{ inputs.rolling_peak_lookback_bars }}
       enable_recovery_release: ${{ inputs.enable_recovery_release }}
       recovery_trade_window: ${{ inputs.recovery_trade_window }}
+      sniper_min_primary_score: ${{ inputs.sniper_min_primary_score }}
+      sniper_min_ev_r_multiple: ${{ inputs.sniper_min_ev_r_multiple }}
+      sniper_min_meta_probability: ${{ inputs.sniper_min_meta_probability }}
+      sniper_max_holding_bars: ${{ inputs.sniper_max_holding_bars }}
+      sniper_enable_trend_regime_filter: ${{ inputs.sniper_enable_trend_regime_filter }}
+      sniper_min_rs_norm: ${{ inputs.sniper_min_rs_norm }}
+      sniper_max_benchmark_chop: ${{ inputs.sniper_max_benchmark_chop }}
       champion_baseline_epoch_id: ${{ inputs.champion_baseline_epoch_id }}
       champion_baseline_run_id: ${{ inputs.champion_baseline_run_id }}
       is_final_year: false
@@ -161,6 +210,13 @@ jobs:
       rolling_peak_lookback_bars: ${{ inputs.rolling_peak_lookback_bars }}
       enable_recovery_release: ${{ inputs.enable_recovery_release }}
       recovery_trade_window: ${{ inputs.recovery_trade_window }}
+      sniper_min_primary_score: ${{ inputs.sniper_min_primary_score }}
+      sniper_min_ev_r_multiple: ${{ inputs.sniper_min_ev_r_multiple }}
+      sniper_min_meta_probability: ${{ inputs.sniper_min_meta_probability }}
+      sniper_max_holding_bars: ${{ inputs.sniper_max_holding_bars }}
+      sniper_enable_trend_regime_filter: ${{ inputs.sniper_enable_trend_regime_filter }}
+      sniper_min_rs_norm: ${{ inputs.sniper_min_rs_norm }}
+      sniper_max_benchmark_chop: ${{ inputs.sniper_max_benchmark_chop }}
       champion_baseline_epoch_id: ${{ inputs.champion_baseline_epoch_id }}
       champion_baseline_run_id: ${{ inputs.champion_baseline_run_id }}
       is_final_year: false
@@ -186,6 +242,13 @@ jobs:
       rolling_peak_lookback_bars: ${{ inputs.rolling_peak_lookback_bars }}
       enable_recovery_release: ${{ inputs.enable_recovery_release }}
       recovery_trade_window: ${{ inputs.recovery_trade_window }}
+      sniper_min_primary_score: ${{ inputs.sniper_min_primary_score }}
+      sniper_min_ev_r_multiple: ${{ inputs.sniper_min_ev_r_multiple }}
+      sniper_min_meta_probability: ${{ inputs.sniper_min_meta_probability }}
+      sniper_max_holding_bars: ${{ inputs.sniper_max_holding_bars }}
+      sniper_enable_trend_regime_filter: ${{ inputs.sniper_enable_trend_regime_filter }}
+      sniper_min_rs_norm: ${{ inputs.sniper_min_rs_norm }}
+      sniper_max_benchmark_chop: ${{ inputs.sniper_max_benchmark_chop }}
       champion_baseline_epoch_id: ${{ inputs.champion_baseline_epoch_id }}
       champion_baseline_run_id: ${{ inputs.champion_baseline_run_id }}
       is_final_year: false
@@ -211,6 +274,13 @@ jobs:
       rolling_peak_lookback_bars: ${{ inputs.rolling_peak_lookback_bars }}
       enable_recovery_release: ${{ inputs.enable_recovery_release }}
       recovery_trade_window: ${{ inputs.recovery_trade_window }}
+      sniper_min_primary_score: ${{ inputs.sniper_min_primary_score }}
+      sniper_min_ev_r_multiple: ${{ inputs.sniper_min_ev_r_multiple }}
+      sniper_min_meta_probability: ${{ inputs.sniper_min_meta_probability }}
+      sniper_max_holding_bars: ${{ inputs.sniper_max_holding_bars }}
+      sniper_enable_trend_regime_filter: ${{ inputs.sniper_enable_trend_regime_filter }}
+      sniper_min_rs_norm: ${{ inputs.sniper_min_rs_norm }}
+      sniper_max_benchmark_chop: ${{ inputs.sniper_max_benchmark_chop }}
       champion_baseline_epoch_id: ${{ inputs.champion_baseline_epoch_id }}
       champion_baseline_run_id: ${{ inputs.champion_baseline_run_id }}
       is_final_year: false
@@ -236,6 +306,13 @@ jobs:
       rolling_peak_lookback_bars: ${{ inputs.rolling_peak_lookback_bars }}
       enable_recovery_release: ${{ inputs.enable_recovery_release }}
       recovery_trade_window: ${{ inputs.recovery_trade_window }}
+      sniper_min_primary_score: ${{ inputs.sniper_min_primary_score }}
+      sniper_min_ev_r_multiple: ${{ inputs.sniper_min_ev_r_multiple }}
+      sniper_min_meta_probability: ${{ inputs.sniper_min_meta_probability }}
+      sniper_max_holding_bars: ${{ inputs.sniper_max_holding_bars }}
+      sniper_enable_trend_regime_filter: ${{ inputs.sniper_enable_trend_regime_filter }}
+      sniper_min_rs_norm: ${{ inputs.sniper_min_rs_norm }}
+      sniper_max_benchmark_chop: ${{ inputs.sniper_max_benchmark_chop }}
       champion_baseline_epoch_id: ${{ inputs.champion_baseline_epoch_id }}
       champion_baseline_run_id: ${{ inputs.champion_baseline_run_id }}
       is_final_year: true

@@ -469,6 +469,14 @@ class DirectionalSignalSchema(BaseModel):
         le=100.0,
         description="Percentile-scaled composite directional ranking score in [0, 100]",
     )
+    sma_50_rising: Optional[bool] = Field(
+        default=None,
+        description="Strictly causal check: SMA_50(t) > SMA_50(t-10) on as_of_date",
+    )
+    sma_200_rising: Optional[bool] = Field(
+        default=None,
+        description="Strictly causal check: SMA_200(t) > SMA_200(t-20) on as_of_date",
+    )
 
 
 class MetaLabeledSignalSchema(BaseModel):

@@ -79,6 +79,41 @@ on:
         required: false
         type: string
         default: '15'
+      sniper_min_primary_score:
+        description: 'Optional Sniper-only min_primary_score override (blank = baseline 88.0)'
+        required: false
+        type: string
+        default: ''
+      sniper_min_ev_r_multiple:
+        description: 'Optional Sniper-only min_ev_r_multiple override (blank = baseline 0.35)'
+        required: false
+        type: string
+        default: ''
+      sniper_min_meta_probability:
+        description: 'Optional Sniper-only min meta_probability gate (blank = disabled)'
+        required: false
+        type: string
+        default: ''
+      sniper_max_holding_bars:
+        description: 'Optional Sniper-only max_holding_bars override (blank = baseline 10)'
+        required: false
+        type: string
+        default: ''
+      sniper_enable_trend_regime_filter:
+        description: 'Enable Sniper-only higher-timeframe trend/RS & macro-regime filter'
+        required: false
+        type: boolean
+        default: false
+      sniper_min_rs_norm:
+        description: 'Sniper-only minimum RS_norm when trend/regime filter is enabled (default 0.75)'
+        required: false
+        type: string
+        default: '0.75'
+      sniper_max_benchmark_chop:
+        description: 'Sniper-only max benchmark CHOP_14 when trend/regime filter is enabled (default 52.0)'
+        required: false
+        type: string
+        default: '52.0'
       champion_baseline_epoch_id:
         description: 'Optional A/B Champion epoch (e.g. EPOCH_CHAINED_2021_2026) whose per-year artifact is used as scorecard baseline'
         required: false
@@ -200,6 +235,13 @@ jobs:
           ROLLING_PEAK_LOOKBACK_BARS: ${{ inputs.rolling_peak_lookback_bars || '60' }}
           ENABLE_RECOVERY_RELEASE: ${{ inputs.enable_recovery_release && 'true' || 'false' }}
           RECOVERY_TRADE_WINDOW: ${{ inputs.recovery_trade_window || '15' }}
+          SNIPER_MIN_PRIMARY_SCORE: ${{ inputs.sniper_min_primary_score }}
+          SNIPER_MIN_EV_R_MULTIPLE: ${{ inputs.sniper_min_ev_r_multiple }}
+          SNIPER_MIN_META_PROBABILITY: ${{ inputs.sniper_min_meta_probability }}
+          SNIPER_MAX_HOLDING_BARS: ${{ inputs.sniper_max_holding_bars }}
+          SNIPER_ENABLE_TREND_REGIME_FILTER: ${{ inputs.sniper_enable_trend_regime_filter && 'true' || 'false' }}
+          SNIPER_MIN_RS_NORM: ${{ inputs.sniper_min_rs_norm || '0.75' }}
+          SNIPER_MAX_BENCHMARK_CHOP: ${{ inputs.sniper_max_benchmark_chop || '52.0' }}
           REPLAY_CHAMPION_BASELINE_EPOCH: ${{ inputs.champion_baseline_epoch_id }}
           REPLAY_START_DATE: ${{ inputs.start_date }}
           REPLAY_END_DATE: ${{ inputs.end_date }}

@@ -446,6 +446,72 @@ class SystemSettings(BaseSettings):
         ),
     )
 
+    # --- Phase 3: Sniper-Only Selectivity Ablation Overrides (strictly isolated to lens_id='sniper') ---
+    sniper_min_primary_score: Optional[float] = Field(
+        default=None,
+        ge=50.0,
+        le=100.0,
+        description="Optional override for Sniper min_primary_score (None preserves baseline 88.0)",
+    )
+    sniper_min_ev_r_multiple: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=5.0,
+        description="Optional override for Sniper min_ev_r_multiple (None preserves baseline 0.35)",
+    )
+    sniper_min_meta_probability: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Optional minimum Stage-2 meta_probability gate for Sniper only (None disables)",
+    )
+    sniper_max_holding_bars: Optional[int] = Field(
+        default=None,
+        ge=1,
+        le=252,
+        description="Optional override for Sniper max_holding_bars (None preserves baseline 10)",
+    )
+    sniper_enable_trend_regime_filter: bool = Field(
+        default=False,
+        description=(
+            "When True, applies higher-timeframe trend/RS & macro-regime alignment filter "
+            "to Sniper entries only (Balanced and TrendRider remain untouched)."
+        ),
+    )
+    sniper_min_rs_norm: float = Field(
+        default=0.75,
+        ge=0.0,
+        le=10.0,
+        description="Minimum normalized relative strength (RS_norm) for Sniper when trend/regime filter is enabled",
+    )
+    sniper_max_benchmark_chop: float = Field(
+        default=52.0,
+        ge=20.0,
+        le=90.0,
+        description="Maximum benchmark 14-day Choppiness Index allowed for Sniper when trend/regime filter is enabled",
+    )
+    sniper_require_benchmark_above_sma200: bool = Field(
+        default=True,
+        description="When True (and trend/regime filter enabled), requires index benchmark Close > SMA_200 for Sniper entries",
+    )
+    sniper_require_rising_sma: bool = Field(
+        default=True,
+        description="When True (and trend/regime filter enabled), requires symbol SMA_50 (10d) and SMA_200 (20d) to be rising",
+    )
+
+    @field_validator(
+        "sniper_min_primary_score",
+        "sniper_min_ev_r_multiple",
+        "sniper_min_meta_probability",
+        "sniper_max_holding_bars",
+        mode="before",
+    )
+    @classmethod
+    def _coerce_empty_sniper_override_to_none(cls, value: Any) -> Any:
+        if isinstance(value, str) and value.strip() == "":
+            return None
+        return value
+
     # --- Challenger V3 (Promoted to Production V2): Dynamic Drawdown Risk Throttle & Profit-Lock Ratchet ---
     enable_drawdown_risk_throttle: bool = Field(
         default=True,

@@ -195,6 +195,12 @@ class FeatureEngineer:
             "benchmark_sma": round(sma_val, 4),
             "benchmark_chop_14": round(latest_chop, 2),
         }
+        if len(close_series) >= 200:
+            sma_200_val = float(
+                close_series.rolling(window=200, min_periods=200).mean().iloc[-1]
+            )
+            if not pd.isna(sma_200_val):
+                metrics["benchmark_sma_200"] = round(sma_200_val, 4)
 
         below_sma = latest_close < sma_val
         too_choppy = latest_chop > max_choppiness
@@ -760,6 +766,21 @@ class PrimaryScreeningEngine:
                     )
                     continue
 
+            sma_50_series = enriched["SMA_50"] if "SMA_50" in enriched else pd.Series(dtype=float)
+            sma_200_series = enriched["SMA_200"] if "SMA_200" in enriched else pd.Series(dtype=float)
+            sma_50_rising: Optional[bool] = None
+            if len(sma_50_series) >= 11:
+                cur_50 = sma_50_series.iloc[-1]
+                prev_50 = sma_50_series.iloc[-11]
+                if not pd.isna(cur_50) and not pd.isna(prev_50):
+                    sma_50_rising = bool(float(cur_50) > float(prev_50))
+            sma_200_rising: Optional[bool] = None
+            if len(sma_200_series) >= 21:
+                cur_200 = sma_200_series.iloc[-1]
+                prev_200 = sma_200_series.iloc[-21]
+                if not pd.isna(cur_200) and not pd.isna(prev_200):
+                    sma_200_rising = bool(float(cur_200) > float(prev_200))
+
             candidate_metrics_by_ticker[ticker] = metrics
             raw_candidates.append(
                 {
@@ -771,6 +792,8 @@ class PrimaryScreeningEngine:
                     "vol_adj_momentum": round(m_vol_adj, 4),
                     "volume_zscore": round(v_zscore, 4),
                     "norm_relative_strength": round(rs_norm, 4),
+                    "sma_50_rising": sma_50_rising,
+                    "sma_200_rising": sma_200_rising,
                 }
             )
 
@@ -835,6 +858,8 @@ class PrimaryScreeningEngine:
                     volume_zscore=float(cand["volume_zscore"]),
                     norm_relative_strength=float(cand["norm_relative_strength"]),
                     primary_score=score,
+                    sma_50_rising=cand["sma_50_rising"],
+                    sma_200_rising=cand["sma_200_rising"],
                 )
             )
 
@@ -1441,7 +1466,21 @@ class TenantPortfolioReconciler:
             calibrated = bool(
                 getattr(self.settings, "enable_calibrated_style_policies", False)
             )
-            return get_style_policy(ledger.lens_id, calibrated=calibrated)
+            policy = get_style_policy(ledger.lens_id, calibrated=calibrated)
+            if ledger.lens_id == "sniper":
+                updates: Dict[str, Any] = {}
+                ov_score = getattr(self.settings, "sniper_min_primary_score", None)
+                if ov_score is not None:
+                    updates["min_primary_score"] = float(ov_score)
+                ov_ev = getattr(self.settings, "sniper_min_ev_r_multiple", None)
+                if ov_ev is not None:
+                    updates["min_ev_r_multiple"] = float(ov_ev)
+                ov_hold = getattr(self.settings, "sniper_max_holding_bars", None)
+                if ov_hold is not None:
+                    updates["max_holding_bars"] = int(ov_hold)
+                if updates:
+                    policy = policy.model_copy(update=updates)
+            return policy
         return None
 
     @staticmethod
@@ -1651,6 +1690,7 @@ class TenantPortfolioReconciler:
         apply_slippage: Optional[bool] = None,
         pre_session_equity: Optional[float] = None,
         pre_session_peak_equity: Optional[float] = None,
+        macro_metrics_by_index: Optional[Dict[str, Dict[str, float]]] = None,
     ) -> List[TripleBarrierPositionSchema]:
         """
         Sizes and opens new Triple-Barrier virtual positions from `approved_signals`
@@ -1764,6 +1804,58 @@ class TenantPortfolioReconciler:
                         or sig.historical_ev_r_multiple < policy.min_ev_r_multiple
                 ):
                     continue
+
+            # Phase-3 Sniper-Only Selectivity Ablation Gates (strictly isolated to sniper)
+            is_sniper_lens = (
+                (policy is not None and policy.lens_id == "sniper")
+                or ledger.lens_id == "sniper"
+            )
+            if is_sniper_lens:
+                min_meta_p = getattr(self.settings, "sniper_min_meta_probability", None)
+                if min_meta_p is not None and sig.meta_probability < float(min_meta_p):
+                    continue
+
+                if bool(getattr(self.settings, "sniper_enable_trend_regime_filter", False)):
+                    # 1. Higher-timeframe rising SMA alignment (symbol level, causal)
+                    if bool(getattr(self.settings, "sniper_require_rising_sma", True)):
+                        if (
+                            sig.primary_signal.sma_50_rising is False
+                            or sig.primary_signal.sma_200_rising is False
+                        ):
+                            continue
+                    # 2. Tighter relative strength vs benchmark
+                    min_rs = float(getattr(self.settings, "sniper_min_rs_norm", 0.75))
+                    if sig.primary_signal.norm_relative_strength < min_rs:
+                        continue
+                    # 3. Tighter index benchmark macro regime & anti-chop guard
+                    idx_key = sig.primary_signal.index_id.upper()
+                    idx_macro = (
+                        macro_metrics_by_index.get(idx_key)
+                        if macro_metrics_by_index is not None
+                        else None
+                    )
+                    if idx_macro:
+                        if bool(
+                            getattr(
+                                self.settings,
+                                "sniper_require_benchmark_above_sma200",
+                                True,
+                            )
+                        ):
+                            b_close = idx_macro.get("benchmark_close")
+                            b_sma200 = idx_macro.get("benchmark_sma_200")
+                            if (
+                                b_close is not None
+                                and b_sma200 is not None
+                                and float(b_close) <= float(b_sma200)
+                            ):
+                                continue
+                        max_chop = float(
+                            getattr(self.settings, "sniper_max_benchmark_chop", 52.0)
+                        )
+                        b_chop = idx_macro.get("benchmark_chop_14")
+                        if b_chop is not None and float(b_chop) > max_chop:
+                            continue
 
             if len(ledger.open_positions) >= max_open_slots:
                 if audit_records is not None and ticker in audit_records:
