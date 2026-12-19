@@ -1038,10 +1038,10 @@ def build_ablation_validation_report(
 
 
 def _parse_arm_spec(raw: str) -> Tuple[str, str, Path]:
-    """Parses `ARM_ID=PATH` or `ARM_ID:Label=PATH` CLI arguments."""
+    """Parses `ARM_ID=PATH` or `ARM_ID:Label=PATH` CLI arguments (handles '=' inside Label)."""
     if "=" not in raw:
         raise ValueError(f"Expected ARM_ID[:Label]=PATH, got '{raw}'.")
-    lhs, rhs = raw.split("=", 1)
+    lhs, rhs = raw.rsplit("=", 1)
     if ":" in lhs:
         arm_id, label = lhs.split(":", 1)
     else:
