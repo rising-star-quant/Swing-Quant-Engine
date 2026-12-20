@@ -1,42 +1,54 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Search,
   CheckCircle2,
   XCircle,
   ArrowUpRight,
-  Lock,
-  Sparkles,
   Filter,
   AlertTriangle,
 } from 'lucide-react';
-import { StyleLensId, TickerSearchResult } from '../../types/sirix';
+import {
+  DeskResponse,
+  LensSearchDecision,
+  StyleLensId,
+  TickerSearchResult,
+} from '../../types/sirix';
 import { sirixClient } from '../../api/client';
-import { usePreferences } from '../../context/PreferencesContext';
-import { useAuth } from '../../context/AuthContext';
-import { TermTooltip } from '../common/TermTooltip';
+import { LENS_META, LENS_ORDER } from '../desk/deskUtils';
 
 interface UniverseSearchViewProps {
-  activeLens?: StyleLensId;
-  onInspectHeldTicker: (ticker: string) => void;
+  activeLens: StyleLensId;
+  desk?: DeskResponse | null;
+  onInspectHeldTicker: (ticker: string, lens?: StyleLensId) => void;
 }
 
-const QUICK_SAMPLE_TICKERS = [
-  { ticker: 'DUOL', tag: 'MID' },
-  { ticker: 'MSTR', tag: 'MID' },
-  { ticker: 'CAVA', tag: 'MID' },
-  { ticker: 'CELH', tag: 'MID' },
-  { ticker: 'FN', tag: 'RUT' },
-];
+const FALLBACK_QUICK_TICKERS = ['CSCO', 'XERS', 'DUOL', 'CAVA', 'GKOS', 'NVAX'];
 
 export const UniverseSearchView: React.FC<UniverseSearchViewProps> = ({
-  activeLens = 'balanced',
+  activeLens,
+  desk,
   onInspectHeldTicker,
 }) => {
-  const { t, language } = usePreferences();
-  const { accountTier, isSandbox, switchTier } = useAuth();
-  const [query, setQuery] = useState('DUOL');
+  const quickTickers = useMemo(() => {
+    if (!desk) return FALLBACK_QUICK_TICKERS;
+    const consensus: string[] = [];
+    const others: string[] = [];
+    const seen = new Set<string>();
+    LENS_ORDER.forEach((lid) => {
+      desk.lenses[lid].holdings.forEach((h) => {
+        if (seen.has(h.ticker)) return;
+        seen.add(h.ticker);
+        if (h.consensus_lenses.length > 0) consensus.push(h.ticker);
+        else others.push(h.ticker);
+      });
+    });
+    const combined = [...consensus, ...others, ...FALLBACK_QUICK_TICKERS];
+    return Array.from(new Set(combined)).slice(0, 7);
+  }, [desk]);
+
+  const [query, setQuery] = useState<string>(quickTickers[0] || 'CSCO');
   const [result, setResult] = useState<TickerSearchResult | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState<boolean>(false);
   const [searchError, setSearchError] = useState<string | null>(null);
 
   const runSearch = async (tickerToSearch: string) => {
@@ -52,7 +64,7 @@ export const UniverseSearchView: React.FC<UniverseSearchViewProps> = ({
       setSearchError(
         err instanceof Error
           ? err.message
-          : `Failed to query live screening ledger for ${cleaned}.`
+          : `Ticker '${cleaned}' was not found in the RUT or MID screening universes.`
       );
     } finally {
       setLoading(false);
@@ -62,27 +74,57 @@ export const UniverseSearchView: React.FC<UniverseSearchViewProps> = ({
   useEffect(() => {
     void runSearch(query);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountTier]);
+  }, []);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     void runSearch(query);
   };
 
+  const renderStatusPill = (status: LensSearchDecision['status']) => {
+    switch (status) {
+      case 'HELD':
+        return (
+          <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-[var(--accent-brand-subtle)] text-[var(--accent-brand)]">
+            HELD
+          </span>
+        );
+      case 'PASS':
+        return (
+          <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-[var(--semantic-emerald-subtle)] text-[var(--semantic-emerald)]">
+            PASS ✓
+          </span>
+        );
+      case 'QUEUE':
+        return (
+          <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-[var(--semantic-amber-subtle)] text-[var(--semantic-amber)]">
+            QUEUE
+          </span>
+        );
+      default:
+        return (
+          <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-[var(--semantic-crimson-subtle)] text-[var(--semantic-crimson)]">
+            REJECT ✕
+          </span>
+        );
+    }
+  };
+
   return (
     <div className="max-w-4xl mx-auto space-y-5">
-      {/* 1. Search Header & Input Bar */}
+      {/* 1. Search Header & Input */}
       <section className="rounded-2xl border sirix-surface p-5 space-y-4">
         <div>
           <div className="flex items-center gap-2 text-xs text-[var(--accent-brand)] font-semibold uppercase tracking-wider mb-1">
             <Filter className="w-3.5 h-3.5" />
-            <span>RUT • MID 4-Stage Screening Transparency</span>
+            <span>RUT • MID 3-Lens Screening Lookup</span>
           </div>
           <h1 className="text-lg sm:text-xl font-bold text-[var(--text-primary)]">
-            {t.search.title}
+            3-Lens Screening Transparency
           </h1>
           <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-1">
-            {t.search.subtitle}
+            Inspect how any ticker fared across the shared 4-stage funnel and all three strategy
+            lenses simultaneously.
           </p>
         </div>
 
@@ -94,7 +136,7 @@ export const UniverseSearchView: React.FC<UniverseSearchViewProps> = ({
               dir="ltr"
               value={query}
               onChange={(e) => setQuery(e.target.value.toUpperCase())}
-              placeholder={t.search.placeholder}
+              placeholder="Enter ticker (e.g., CSCO, XERS, DUOL)..."
               className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-sm font-mono-tabular text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-brand)]"
             />
           </div>
@@ -103,231 +145,166 @@ export const UniverseSearchView: React.FC<UniverseSearchViewProps> = ({
             disabled={loading}
             className="px-5 py-2.5 rounded-xl bg-[var(--accent-brand)] text-slate-950 font-semibold text-sm hover:opacity-95 transition-opacity cursor-pointer disabled:opacity-60"
           >
-            {t.search.searchButton}
+            Scan
           </button>
         </form>
 
-        {/* Quick-Pick Screened Ticker Chips */}
-        <div className="pt-1 flex flex-wrap items-center gap-2">
-          <span className="text-xs text-[var(--text-muted)]">{t.search.quickPickTitle}</span>
-          {QUICK_SAMPLE_TICKERS.map((item) => (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-[var(--text-muted)]">Quick pick:</span>
+          {quickTickers.map((tk) => (
             <button
-              key={item.ticker}
+              key={tk}
               type="button"
               onClick={() => {
-                setQuery(item.ticker);
-                void runSearch(item.ticker);
+                setQuery(tk);
+                void runSearch(tk);
               }}
-              className={`px-2.5 py-1 rounded-lg border text-xs font-mono-tabular transition-colors cursor-pointer ${
-                result?.query_ticker === item.ticker
-                  ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-subtle)] text-[var(--accent-brand)] font-semibold'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
+              dir="ltr"
+              className={`px-2.5 py-1 rounded-lg border font-mono-tabular cursor-pointer transition-colors ${
+                query === tk
+                  ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-subtle)] text-[var(--text-primary)] font-bold'
+                  : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
-              <span dir="ltr">{item.ticker}</span>
-              <span className="text-[10px] text-[var(--text-muted)] ml-1.5 hidden sm:inline">
-                ({item.tag})
-              </span>
+              {tk}
             </button>
           ))}
         </div>
       </section>
 
-      {/* Live Search Error Banner */}
-      {searchError && (
-        <div
-          role="alert"
-          className="rounded-xl border border-[var(--semantic-crimson)] bg-[var(--semantic-crimson-subtle)] p-4 flex items-start gap-2.5 text-xs text-[var(--semantic-crimson)]"
-        >
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <div className="font-semibold">Live Universe Search Failed</div>
-            <p className="text-[var(--text-primary)]">{searchError}</p>
+      {/* 2. Error / Outside-Universe Card */}
+      {searchError && !loading && (
+        <section className="rounded-2xl border border-[var(--semantic-amber)]/50 bg-[var(--bg-surface)] p-5 space-y-2">
+          <div className="flex items-center gap-2 text-sm font-bold text-[var(--semantic-amber)]">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>Ticker Outside Active Scan Universe</span>
           </div>
-        </div>
-      )}
-
-      {/* 2. Search Verdict Card */}
-      {loading && (
-        <div className="h-[340px] rounded-2xl border sirix-surface p-6 animate-pulse" />
-      )}
-
-      {!loading && result && (
-        <section className="rounded-2xl border sirix-surface p-5 sm:p-6 space-y-5">
-          {/* Top Verdict Banner */}
-          <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-[var(--border-subtle)]">
-            <div>
-              <div className="flex items-center gap-2.5">
-                <span
-                  dir="ltr"
-                  className="text-2xl font-bold font-mono-tabular text-[var(--text-primary)]"
-                >
-                  {result.query_ticker}
-                </span>
-                <span
-                  dir="ltr"
-                  className="text-xs font-mono-tabular px-2 py-0.5 rounded border border-[var(--border-strong)] text-[var(--text-secondary)]"
-                >
-                  <TermTooltip term={result.universe} language={language} />
-                </span>
-                <span
-                  dir="ltr"
-                  className="text-xs font-mono-tabular text-[var(--text-muted)]"
-                >
-                  EOD {result.as_of_date}
-                </span>
-              </div>
-              <div className="text-sm text-[var(--text-secondary)] mt-0.5">
-                {result.company_name}
-              </div>
-            </div>
-
-            {/* HELD vs REJECTED Status Pill */}
-            <div className="flex items-center gap-2">
-              {result.status === 'HELD' ? (
-                <span
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono-tabular font-semibold"
-                  style={{
-                    backgroundColor: 'var(--semantic-emerald-subtle)',
-                    color: 'var(--semantic-emerald)',
-                  }}
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  {t.search.statusHeld}
-                </span>
-              ) : (
-                <span
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono-tabular font-semibold"
-                  style={{
-                    backgroundColor: 'var(--semantic-amber-subtle)',
-                    color: 'var(--semantic-amber)',
-                  }}
-                >
-                  <XCircle className="w-4 h-4" />
-                  {t.search.statusRejected}
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* Headline Verdict & Plain-English Quantitative Explanation */}
-          <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-base font-bold text-[var(--text-primary)]">
-                {result.headline_verdict}
-              </h2>
-              {result.conviction_score !== null && (
-                <span
-                  dir="ltr"
-                  className="text-xs font-mono-tabular px-2.5 py-1 rounded bg-[var(--accent-brand-subtle)] text-[var(--accent-brand)] font-semibold"
-                >
-                  Conviction: {result.conviction_score.toFixed(1)} / 100
-                </span>
-              )}
-            </div>
-            <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
-              {result.plain_English_explanation}
-            </p>
-
-            {/* If HELD: Direct CTA to open in Portfolio Inspector */}
-            {result.status === 'HELD' && (
-              <div className="pt-2">
-                <button
-                  type="button"
-                  onClick={() => onInspectHeldTicker(result.query_ticker)}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[var(--accent-brand)] text-slate-950 font-semibold text-xs hover:opacity-95 transition-opacity cursor-pointer"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>{t.search.viewInPortfolioBtn}</span>
-                  <ArrowUpRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* 4-Stage Quantitative Screening Pipeline Breakdown */}
-          <div className="space-y-3">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-              {t.search.gateBreakdownTitle}
-            </h3>
-
-            {result.account_tier === 'FREE' ? (
-              <div className="rounded-xl border border-[var(--accent-brand)] bg-[var(--accent-brand-subtle)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-[var(--accent-brand)]">
-                    <Lock className="w-3.5 h-3.5" />
-                    <span>{t.search.proGateLockedTitle}</span>
-                  </div>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    {t.search.proGateLockedDesc}
-                  </p>
-                </div>
-                {isSandbox && (
-                  <button
-                    type="button"
-                    onClick={() => switchTier('PRO')}
-                    className="shrink-0 px-3.5 py-2 rounded-lg bg-[var(--accent-brand)] text-slate-950 font-semibold text-xs cursor-pointer"
-                  >
-                    Unlock PRO Gate Metrics
-                  </button>
-                )}
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {result.gate_checks.map((gate) => (
-                  <div
-                    key={gate.stage}
-                    className={`p-3.5 rounded-xl border transition-colors ${
-                      gate.passed
-                        ? 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]'
-                        : 'border-[var(--semantic-crimson)] bg-[var(--semantic-crimson-subtle)]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 mb-2">
-                      <span className="text-xs font-semibold text-[var(--text-primary)]">
-                        {gate.stage}
-                      </span>
-                      <span
-                        dir="ltr"
-                        className="inline-flex items-center gap-1 text-[11px] font-mono-tabular font-semibold px-2 py-0.5 rounded"
-                        style={{
-                          backgroundColor: gate.passed
-                            ? 'var(--semantic-emerald-subtle)'
-                            : 'var(--semantic-crimson-subtle)',
-                          color: gate.passed
-                            ? 'var(--semantic-emerald)'
-                            : 'var(--semantic-crimson)',
-                        }}
-                      >
-                        {gate.passed ? (
-                          <CheckCircle2 className="w-3 h-3" />
-                        ) : (
-                          <XCircle className="w-3 h-3" />
-                        )}
-                        {gate.passed ? t.search.gatePassed : t.search.gateFailed}
-                      </span>
-                    </div>
-
-                    <div className="flex items-baseline justify-between text-xs pt-1 border-t border-[var(--border-subtle)]">
-                      <span className="text-[var(--text-muted)]">{gate.metric_label}:</span>
-                      <span dir="ltr" className="font-mono-tabular font-bold text-[var(--text-primary)]">
-                        {gate.metric_value}
-                      </span>
-                    </div>
-                    <div className="flex items-baseline justify-between text-[11px] mt-1">
-                      <span className="text-[var(--text-muted)]">
-                        {t.search.thresholdRequired}:
-                      </span>
-                      <span dir="ltr" className="font-mono-tabular text-[var(--text-secondary)]">
-                        {gate.threshold_required}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          <p className="text-xs text-[var(--text-secondary)]">{searchError}</p>
         </section>
+      )}
+
+      {/* 3. Result Card + Simultaneous 3-Lens Decision Matrix (V2-05) */}
+      {loading ? (
+        <div className="h-64 rounded-2xl border sirix-surface animate-pulse" />
+      ) : (
+        result && (
+          <section className="rounded-2xl border sirix-surface p-5 space-y-5">
+            {/* Ticker Header */}
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span dir="ltr" className="text-xl font-bold font-mono-tabular">
+                    {result.query_ticker}
+                  </span>
+                  <span
+                    dir="ltr"
+                    className="text-xs font-mono-tabular px-2 py-0.5 rounded border border-[var(--border-subtle)] text-[var(--text-muted)]"
+                  >
+                    {result.universe}
+                  </span>
+                </div>
+                <div className="text-xs text-[var(--text-secondary)] mt-0.5">
+                  {result.company_name} · EOD {result.as_of_date}
+                </div>
+              </div>
+
+              {result.conviction_score !== null && (
+                <div dir="ltr" className="text-xs font-mono-tabular text-[var(--text-secondary)]">
+                  Conviction <strong className="text-[var(--text-primary)]">{result.conviction_score.toFixed(1)}</strong>
+                </div>
+              )}
+            </div>
+
+            {/* Headline & Explanation */}
+            <div className="space-y-1">
+              <div className="text-sm font-semibold text-[var(--text-primary)]">
+                {result.headline_verdict}
+              </div>
+              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                {result.plain_English_explanation}
+              </p>
+            </div>
+
+            {/* Simultaneous 3-Lens Decision Matrix */}
+            {result.lens_decisions && (
+              <div className="space-y-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  3-Lens Decision Matrix
+                </h2>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {LENS_ORDER.map((lid) => {
+                    const meta = LENS_META[lid];
+                    const dec = result.lens_decisions?.[lid];
+                    if (!dec) return null;
+                    return (
+                      <div
+                        key={lid}
+                        className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 flex flex-col justify-between gap-2.5"
+                      >
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-sm font-bold text-[var(--text-primary)]">
+                              <span
+                                className="w-2.5 h-2.5 rounded-full"
+                                style={{ backgroundColor: meta.colorVar }}
+                              />
+                              {meta.name}
+                            </span>
+                            {renderStatusPill(dec.status)}
+                          </div>
+                          <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                            {dec.reason}
+                          </p>
+                        </div>
+
+                        {dec.status === 'HELD' && (
+                          <button
+                            type="button"
+                            onClick={() => onInspectHeldTicker(result.query_ticker, lid)}
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-brand)] hover:underline cursor-pointer"
+                          >
+                            <span>View in Home</span>
+                            <ArrowUpRight className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Gate Checks Breakdown */}
+            {result.gate_checks.length > 0 && (
+              <div className="space-y-2 pt-1">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  4-Stage Screening Funnel
+                </h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                  {result.gate_checks.map((gc, idx) => (
+                    <div
+                      key={idx}
+                      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 flex items-start gap-2.5"
+                    >
+                      {gc.passed ? (
+                        <CheckCircle2 className="w-4 h-4 text-[var(--semantic-emerald)] shrink-0 mt-0.5" />
+                      ) : (
+                        <XCircle className="w-4 h-4 text-[var(--semantic-crimson)] shrink-0 mt-0.5" />
+                      )}
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="font-semibold text-[var(--text-primary)]">{gc.stage}</div>
+                        <div className="text-[var(--text-secondary)]">
+                          {gc.metric_value} ·{' '}
+                          <span className="text-[var(--text-muted)]">{gc.threshold_required}</span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+        )
       )}
     </div>
   );

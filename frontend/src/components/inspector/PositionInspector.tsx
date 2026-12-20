@@ -1,35 +1,35 @@
 import React from 'react';
 import {
   X,
-  Lock,
+  Sparkles,
   ShieldCheck,
-  Calendar,
-  Clock,
-  Activity,
-  Compass,
   AlertTriangle,
+  Infinity as InfinityIcon,
 } from 'lucide-react';
-import { DailyCandleBar, PositionDeepDiveResponse } from '../../types/sirix';
-import { usePreferences } from '../../context/PreferencesContext';
-import { useAuth } from '../../context/AuthContext';
-import { TermTooltip } from '../common/TermTooltip';
+import {
+  DailyCandleBar,
+  DeskResponse,
+  PositionDeepDiveResponse,
+  StyleLensId,
+} from '../../types/sirix';
+import { fmtPct, fmtPct1, LENS_META } from '../desk/deskUtils';
 
 interface PositionInspectorProps {
   deepDive: PositionDeepDiveResponse | null;
+  desk?: DeskResponse | null;
   loading: boolean;
+  onJumpToConsensusLens?: (lens: StyleLensId, ticker: string) => void;
   onClose: () => void;
 }
 
-/**
- * 7-Day OHLC Candlestick SVG Chart with Autonomous Triple-Barrier Overlays
- * Plots daily candles alongside Take-Profit Ceiling, Entry Anchor, and Chandelier Stop Floor.
- */
 const SevenDayCandlestickChart: React.FC<{
   candles: DailyCandleBar[];
   takeProfit: number | null;
+  tpDistPct: number | null;
   entryPrice: number;
   chandelierStop: number | null;
-}> = ({ candles, takeProfit, entryPrice, chandelierStop }) => {
+  stopDistPct: number | null;
+}> = ({ candles, takeProfit, tpDistPct, entryPrice, chandelierStop, stopDistPct }) => {
   if (!candles || candles.length === 0) return null;
 
   const width = 520;
@@ -65,7 +65,6 @@ const SevenDayCandlestickChart: React.FC<{
       role="img"
       aria-label="7-Day OHLC Candlestick Chart with Triple-Barrier Overlays"
     >
-      {/* Background Subtle Grid Lines */}
       {[0.2, 0.5, 0.8].map((ratio, idx) => {
         const y = padTop + plotHeight * ratio;
         const labelPrice = maxPrice - priceSpan * ratio;
@@ -82,18 +81,18 @@ const SevenDayCandlestickChart: React.FC<{
             />
             <text
               x={width - padRight + 6}
-              y={y + 3}
+              y={y + 4}
               fill="var(--text-muted)"
-              fontSize="9.5"
+              fontSize="12"
               fontFamily="JetBrains Mono, monospace"
             >
-              ${labelPrice.toFixed(2)}
+              ${labelPrice.toFixed(1)}
             </text>
           </g>
         );
       })}
 
-      {/* Take-Profit Ceiling Line (Emerald) */}
+      {/* Take-Profit Ceiling Line */}
       {takeProfit !== null && (
         <g>
           <line
@@ -105,28 +104,20 @@ const SevenDayCandlestickChart: React.FC<{
             strokeWidth="1.5"
             strokeDasharray="5 3"
           />
-          <rect
-            x={width - padRight + 4}
-            y={yForPrice(takeProfit) - 8}
-            width={60}
-            height={16}
-            rx={3}
-            fill="var(--semantic-emerald-subtle)"
-          />
           <text
-            x={width - padRight + 8}
-            y={yForPrice(takeProfit) + 3}
+            x={padLeft + 4}
+            y={yForPrice(takeProfit) - 5}
             fill="var(--semantic-emerald)"
-            fontSize="9.5"
+            fontSize="12"
             fontWeight="600"
             fontFamily="JetBrains Mono, monospace"
           >
-            TP ${takeProfit.toFixed(1)}
+            TP {tpDistPct !== null ? fmtPct1(tpDistPct) : `$${takeProfit.toFixed(1)}`}
           </text>
         </g>
       )}
 
-      {/* Entry Anchor Line (Neutral Slate/Brand) */}
+      {/* Entry Anchor Line */}
       <g>
         <line
           x1={padLeft}
@@ -141,14 +132,14 @@ const SevenDayCandlestickChart: React.FC<{
           x={padLeft + 4}
           y={yForPrice(entryPrice) - 4}
           fill="var(--text-secondary)"
-          fontSize="9"
+          fontSize="12"
           fontFamily="JetBrains Mono, monospace"
         >
           Entry ${entryPrice.toFixed(2)}
         </text>
       </g>
 
-      {/* Chandelier Stop Floor Line (Amber/Crimson) */}
+      {/* Chandelier Stop Floor Line */}
       {chandelierStop !== null && (
         <g>
           <line
@@ -160,28 +151,20 @@ const SevenDayCandlestickChart: React.FC<{
             strokeWidth="1.5"
             strokeDasharray="5 3"
           />
-          <rect
-            x={width - padRight + 4}
-            y={yForPrice(chandelierStop) - 8}
-            width={60}
-            height={16}
-            rx={3}
-            fill="var(--semantic-amber-subtle)"
-          />
           <text
-            x={width - padRight + 8}
-            y={yForPrice(chandelierStop) + 3}
+            x={padLeft + 4}
+            y={yForPrice(chandelierStop) + 14}
             fill="var(--semantic-amber)"
-            fontSize="9.5"
+            fontSize="12"
             fontWeight="600"
             fontFamily="JetBrains Mono, monospace"
           >
-            SL ${chandelierStop.toFixed(1)}
+            Stop {stopDistPct !== null ? fmtPct1(stopDistPct) : `$${chandelierStop.toFixed(1)}`}
           </text>
         </g>
       )}
 
-      {/* 7 Daily OHLC Candlesticks */}
+      {/* Daily OHLC Candlesticks */}
       {candles.map((bar, i) => {
         const cx = padLeft + stepX * i + stepX / 2;
         const isBull = bar.close >= bar.open;
@@ -195,16 +178,7 @@ const SevenDayCandlestickChart: React.FC<{
 
         return (
           <g key={bar.date}>
-            {/* High-Low Wick */}
-            <line
-              x1={cx}
-              y1={highY}
-              x2={cx}
-              y2={lowY}
-              stroke={color}
-              strokeWidth="1.5"
-            />
-            {/* Open-Close Body */}
+            <line x1={cx} y1={highY} x2={cx} y2={lowY} stroke={color} strokeWidth="1.5" />
             <rect
               x={cx - candleWidth / 2}
               y={bodyTop}
@@ -213,13 +187,12 @@ const SevenDayCandlestickChart: React.FC<{
               rx={2}
               fill={color}
             />
-            {/* Date Label (MM-DD) */}
             <text
               x={cx}
               y={height - 6}
               textAnchor="middle"
               fill="var(--text-muted)"
-              fontSize="9"
+              fontSize="12"
               fontFamily="JetBrains Mono, monospace"
             >
               {bar.date.slice(5)}
@@ -233,354 +206,249 @@ const SevenDayCandlestickChart: React.FC<{
 
 export const PositionInspector: React.FC<PositionInspectorProps> = ({
   deepDive,
+  desk,
   loading,
+  onJumpToConsensusLens,
   onClose,
 }) => {
-  const { t, language } = usePreferences();
-  const { isSandbox, switchTier } = useAuth();
-
   if (loading || !deepDive) {
     return (
-      <div className="rounded-2xl border sirix-surface p-5 space-y-4 animate-pulse min-h-[540px]">
+      <div className="rounded-2xl border sirix-surface p-5 space-y-4 animate-pulse min-h-[440px]">
         <div className="h-8 w-1/2 rounded bg-[var(--bg-canvas)]" />
         <div className="h-48 rounded-xl bg-[var(--bg-canvas)]" />
-        <div className="h-36 rounded-xl bg-[var(--bg-canvas)]" />
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          {[1, 2, 3, 4].map((i) => (
+            <div key={i} className="h-20 rounded-xl bg-[var(--bg-canvas)]" />
+          ))}
+        </div>
       </div>
     );
   }
 
-  const { triple_barrier: tb, is_tier_restricted: isRestricted } = deepDive;
-  const isPositive = deepDive.unrealized_pnl >= 0;
-  const isUncappedTrend = !isRestricted && tb.take_profit_price === null;
-  const chandelierMult = tb.chandelier_atr_mult ?? deepDive.active_lens?.chandelier_atr_mult ?? 3.5;
+  const activeLensId: StyleLensId = deepDive.lens_id || 'balanced';
+  const lensMeta = LENS_META[activeLensId];
+  const isPos = deepDive.unrealized_pnl_pct >= 0;
 
-  // Compute where current_price sits inside [chandelier_stop_price, take_profit_price]
-  let barrierPositionPct = 55;
-  if (tb.chandelier_stop_price !== null && tb.take_profit_price !== null) {
-    const range = Math.max(0.01, tb.take_profit_price - tb.chandelier_stop_price);
-    barrierPositionPct = Math.min(
-      100,
-      Math.max(0, ((tb.current_price - tb.chandelier_stop_price) / range) * 100)
-    );
-  } else if (isUncappedTrend && tb.chandelier_stop_price !== null) {
-    const cushion = Math.max(0, tb.current_price - tb.chandelier_stop_price);
-    const refSpan = Math.max(0.01, (tb.atr_14 ?? 1) * chandelierMult * 1.6);
-    barrierPositionPct = Math.min(92, Math.max(15, (cushion / refSpan) * 100));
-  }
+  // Resolve exact percentage metrics (preferring server-computed v2 fields, falling back cleanly)
+  const deskHolding = desk?.lenses[activeLensId]?.holdings.find(
+    (h) => h.ticker === deepDive.ticker
+  );
+  const weightPct = deepDive.weight_pct ?? deskHolding?.weight_pct ?? null;
+  const stopDistPct =
+    deepDive.stop_distance_pct ??
+    deskHolding?.stop_distance_pct ??
+    deepDive.triple_barrier.chandelier_stop_pct;
+  const tpDistPct =
+    deepDive.tp_distance_pct ??
+    deskHolding?.tp_distance_pct ??
+    deepDive.triple_barrier.take_profit_pct;
+  const consensusPeers: StyleLensId[] =
+    deepDive.consensus_lenses && deepDive.consensus_lenses.length > 0
+      ? deepDive.consensus_lenses
+      : deskHolding?.consensus_lenses || [];
 
-  // Compute bounded target Risk/Reward multiple when Take-Profit is set
-  const rewardRiskLabel = isUncappedTrend
-    ? 'N/A (Open Trend)'
-    : tb.take_profit_price !== null &&
-      tb.chandelier_stop_price !== null &&
-      tb.entry_price > tb.chandelier_stop_price
-    ? `${(
-        (tb.take_profit_price - tb.entry_price) /
-        Math.max(0.01, tb.entry_price - (tb.initial_stop_price ?? tb.chandelier_stop_price))
-      ).toFixed(2)}R`
-    : '—';
+  const horizonPct = Math.min(
+    100,
+    Math.round((deepDive.days_held / Math.max(1, deepDive.max_hold_days)) * 100)
+  );
+  const isUncapped = deepDive.triple_barrier.take_profit_price === null;
 
   return (
-    <aside
-      aria-label={t.inspector.title}
-      className="rounded-2xl border sirix-surface p-5 space-y-5 shadow-xl"
+    <section
+      aria-label={`Position Inspector for ${deepDive.ticker}`}
+      className="rounded-2xl border sirix-surface p-5 space-y-4"
     >
-      {/* 1. Inspector Header */}
-      <div className="flex items-start justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
-        <div>
+      {/* Header: Ticker, Lens Badge, Unrealized % & Allocation Weight % */}
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h2
-              dir="ltr"
-              className="text-xl font-bold font-mono-tabular tracking-tight text-[var(--text-primary)]"
-            >
-              {deepDive.ticker}
-            </h2>
             <span
               dir="ltr"
-              className="text-xs font-mono-tabular px-2 py-0.5 rounded border border-[var(--border-strong)] text-[var(--accent-brand)]"
+              className="text-xl font-bold font-mono-tabular text-[var(--text-primary)]"
+            >
+              {deepDive.ticker}
+            </span>
+            <span
+              dir="ltr"
+              className="text-xs font-mono-tabular px-2 py-0.5 rounded border border-[var(--border-subtle)] text-[var(--text-muted)]"
             >
               {deepDive.universe}
             </span>
-            {deepDive.active_lens && (
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-2 py-0.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-primary)]">
               <span
-                dir="ltr"
-                className="text-[11px] font-mono-tabular font-semibold px-2 py-0.5 rounded bg-[var(--accent-brand-subtle)] text-[var(--accent-brand)]"
-              >
-                {deepDive.active_lens.display_name}
-              </span>
-            )}
-            {deepDive.r_multiple_current !== null && (
-              <span
-                dir="ltr"
-                className="text-xs font-mono-tabular font-semibold px-2 py-0.5 rounded"
-                style={{
-                  backgroundColor: isPositive
-                    ? 'var(--semantic-emerald-subtle)'
-                    : 'var(--semantic-crimson-subtle)',
-                  color: isPositive ? 'var(--semantic-emerald)' : 'var(--semantic-crimson)',
-                }}
-              >
-                {deepDive.r_multiple_current >= 0 ? '+' : ''}
-                {deepDive.r_multiple_current.toFixed(2)}R
-              </span>
-            )}
+                className="w-2 h-2 rounded-full"
+                style={{ backgroundColor: lensMeta.colorVar }}
+              />
+              {lensMeta.name}
+            </span>
           </div>
-          <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-            {deepDive.company_name} • <span className="text-[var(--text-muted)]">{deepDive.sector}</span>
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label={t.inspector.closeInspector}
-          className="p-1.5 rounded-lg border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
-        >
-          <X className="w-4 h-4" />
-        </button>
-      </div>
-
-      {/* 2. 7-Day OHLC Candlestick Chart */}
-      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5">
-        <div className="flex items-center justify-between text-xs text-[var(--text-secondary)] mb-2">
-          <span>{t.inspector.ohlcChartSubtitle}</span>
-          <span dir="ltr" className="font-mono-tabular font-semibold text-[var(--text-primary)]">
-            ${tb.current_price.toFixed(2)} ({deepDive.unrealized_pnl_pct >= 0 ? '+' : ''}
-            {deepDive.unrealized_pnl_pct.toFixed(2)}%)
-          </span>
-        </div>
-        <SevenDayCandlestickChart
-          candles={deepDive.recent_candles}
-          takeProfit={tb.take_profit_price}
-          entryPrice={tb.entry_price}
-          chandelierStop={tb.chandelier_stop_price}
-        />
-      </div>
-
-      {/* 3. Interactive Triple-Barrier Price Cage Visualization */}
-      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
-            <Compass className="w-4 h-4 text-[var(--accent-brand)]" />
-            <TermTooltip term="Triple-Barrier" language={language} />
-          </div>
-          <div className="flex items-center gap-2">
-            {!isRestricted && (
-              <span
-                dir="ltr"
-                className="text-[11px] font-mono-tabular px-2 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]"
-              >
-                R/R: <strong className="text-[var(--text-primary)]">{rewardRiskLabel}</strong>
-              </span>
-            )}
-            {tb.stop_distance_atr !== null && (
-              <span
-                dir="ltr"
-                className="text-xs font-mono-tabular px-2 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]"
-              >
-                {t.inspector.stopDistanceLabel}: <strong>{tb.stop_distance_atr.toFixed(2)} ATR</strong>
-              </span>
-            )}
-          </div>
-        </div>
-
-        {isRestricted ? (
-          /* FREE Tier Restricted Overlay for Exact Barrier Coordinates */
-          <div className="rounded-lg border border-[var(--accent-brand)] bg-[var(--accent-brand-subtle)] p-3.5 space-y-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-[var(--accent-brand)]">
-              <Lock className="w-3.5 h-3.5" />
-              <span>{t.inspector.lockedTelemetryTitle}</span>
-            </div>
-            <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-              {t.inspector.lockedTelemetryDesc}
-            </p>
-            {isSandbox && (
-              <button
-                type="button"
-                onClick={() => switchTier('PRO')}
-                className="px-3 py-1.5 rounded-md bg-[var(--accent-brand)] text-slate-950 font-semibold text-xs cursor-pointer"
-              >
-                Unlock PRO Telemetry
-              </button>
-            )}
-          </div>
-        ) : (
-          <>
-            {/* Visual Horizontal Cage Gauge: Floor (Chandelier Stop) -> Current -> Ceiling (Take-Profit or Uncapped ∞) */}
-            <div className="space-y-1.5 pt-1">
-              <div className="flex items-center justify-between text-[11px] font-mono-tabular gap-2">
-                <span className="text-[var(--semantic-amber)]">
-                  SL ${tb.chandelier_stop_price?.toFixed(2)} ({tb.chandelier_stop_pct?.toFixed(2)}%)
-                </span>
-                <span className="text-[var(--text-primary)] font-bold">
-                  Now ${tb.current_price.toFixed(2)}
-                </span>
-                {isUncappedTrend ? (
-                  <span className="text-[var(--semantic-emerald)] font-semibold">
-                    TP ∞ Open Trend
-                  </span>
-                ) : (
-                  <span className="text-[var(--semantic-emerald)]">
-                    TP ${tb.take_profit_price?.toFixed(2)} (+{tb.take_profit_pct?.toFixed(2)}%)
-                  </span>
-                )}
-              </div>
-
-              <div className="relative h-3 rounded-full bg-[var(--bg-surface)] border border-[var(--border-strong)] overflow-hidden">
-                <div
-                  className="h-full rounded-full transition-all duration-300"
-                  style={{
-                    width: `${barrierPositionPct}%`,
-                    background: isUncappedTrend
-                      ? 'linear-gradient(90deg, var(--semantic-amber) 0%, var(--accent-brand) 65%, #A78BFA 100%)'
-                      : 'linear-gradient(90deg, var(--semantic-amber) 0%, var(--accent-brand) 55%, var(--semantic-emerald) 100%)',
-                  }}
-                />
-              </div>
-            </div>
-
-            {/* 3-Row Explicit Barrier Coordinate Readout (F04 Section 3.3 Uncapped Trend Rider Adaptation) */}
-            <div className="grid grid-cols-3 gap-2 pt-2 text-xs">
-              <div className="p-2.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
-                <div className="text-[10px] text-[var(--text-muted)] flex items-center gap-1">
-                  <TermTooltip term="Take-Profit" language={language} />
-                </div>
-                {isUncappedTrend ? (
-                  <div
-                    dir="ltr"
-                    title={`Exits are governed exclusively by the ${chandelierMult}× ATR Chandelier Stop or the ${deepDive.max_hold_days}-day vertical time barrier.`}
-                    className="font-mono-tabular font-bold text-xs text-[var(--semantic-emerald)] mt-0.5 leading-snug"
-                  >
-                    UNCAPPED <span className="font-normal text-[10px] text-[var(--text-secondary)] block">(Chandelier Only ⓘ)</span>
-                  </div>
-                ) : (
-                  <div
-                    dir="ltr"
-                    className="font-mono-tabular font-bold text-sm text-[var(--semantic-emerald)] mt-0.5"
-                  >
-                    ${tb.take_profit_price?.toFixed(2)}
-                  </div>
-                )}
-              </div>
-
-              <div className="p-2.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
-                <div className="text-[10px] text-[var(--text-muted)]">
-                  {t.inspector.entryAnchorLabel}
-                </div>
-                <div
-                  dir="ltr"
-                  className="font-mono-tabular font-bold text-sm text-[var(--text-primary)] mt-0.5"
-                >
-                  ${tb.entry_price.toFixed(2)}
-                </div>
-              </div>
-
-              <div className="p-2.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
-                <div className="text-[10px] text-[var(--text-muted)]">
-                  <TermTooltip term="Chandelier Stop" language={language} />
-                </div>
-                <div
-                  dir="ltr"
-                  className="font-mono-tabular font-bold text-sm text-[var(--semantic-amber)] mt-0.5"
-                >
-                  ${tb.chandelier_stop_price?.toFixed(2)}
-                </div>
-              </div>
-            </div>
-          </>
-        )}
-      </div>
-
-      {/* 4. Quantitative Telemetry Grid: Conviction, ATR, 14-Day Time Barrier & Next Earnings */}
-      <div className="grid grid-cols-2 gap-3 text-xs">
-        {/* Conviction & Momentum */}
-        <div className="p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
-          <div className="text-[var(--text-muted)] flex items-center gap-1">
-            <Activity className="w-3.5 h-3.5 text-[var(--accent-brand)]" />
-            <TermTooltip term="Conviction" language={language} />
-          </div>
-          <div dir="ltr" className="mt-1 font-mono-tabular text-base font-bold">
-            {deepDive.conviction_score !== null ? (
-              <span className="text-[var(--accent-brand)]">
-                {deepDive.conviction_score.toFixed(1)} / 100
-              </span>
-            ) : (
-              <span className="text-xs text-[var(--text-muted)] inline-flex items-center gap-1">
-                <Lock className="w-3 h-3" /> PRO Tier
-              </span>
-            )}
-          </div>
-        </div>
-
-        {/* 14-Day Time Barrier Countdown */}
-        <div className="p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
-          <div className="text-[var(--text-muted)] flex items-center gap-1">
-            <Clock className="w-3.5 h-3.5 text-[var(--semantic-amber)]" />
-            <TermTooltip term="Time Barrier" language={language} />
-          </div>
-          <div dir="ltr" className="mt-1 font-mono-tabular text-sm font-bold">
-            Day {deepDive.days_held}/{deepDive.max_hold_days}{' '}
-            <span className="text-xs font-normal text-[var(--text-secondary)]">
-              ({deepDive.days_remaining}d left)
+          <div className="text-xs text-[var(--text-secondary)] mt-1 truncate">
+            {deepDive.company_name} · Entry{' '}
+            <span dir="ltr" className="font-mono-tabular">
+              {deepDive.entry_date}
             </span>
           </div>
         </div>
 
-        {/* ATR Volatility Cushion */}
-        <div className="p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
-          <div className="text-[var(--text-muted)] flex items-center gap-1">
-            <TermTooltip term="ATR" language={language} />
-            <span>(14D)</span>
-          </div>
-          <div dir="ltr" className="mt-1 font-mono-tabular text-sm font-bold">
-            {tb.atr_14 !== null ? (
-              <span>
-                ${tb.atr_14.toFixed(2)} ({tb.stop_distance_atr?.toFixed(2)}x Cushion)
-              </span>
-            ) : (
-              <span className="text-xs text-[var(--text-muted)] inline-flex items-center gap-1">
-                <Lock className="w-3 h-3" /> PRO Tier
-              </span>
+        <div className="flex items-center gap-3 shrink-0">
+          <div className="text-end">
+            <div
+              dir="ltr"
+              className="text-lg font-bold font-mono-tabular"
+              style={{
+                color: isPos ? 'var(--semantic-emerald)' : 'var(--semantic-crimson)',
+              }}
+            >
+              {fmtPct(deepDive.unrealized_pnl_pct)}
+            </div>
+            {weightPct !== null && (
+              <div className="text-xs font-mono-tabular text-[var(--text-secondary)]">
+                Weight:{' '}
+                <strong dir="ltr" className="text-[var(--text-primary)]">
+                  {weightPct.toFixed(1)}%
+                </strong>
+              </div>
             )}
           </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close Position Inspector"
+            className="p-1.5 rounded-lg border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Cross-Lens Consensus Strip (V2-03 Section 5.2) */}
+      {consensusPeers.length > 0 && (
+        <div className="rounded-xl border border-[var(--accent-brand)]/40 bg-[var(--accent-brand-subtle)] p-3 space-y-2 text-xs">
+          <div className="font-bold text-[var(--accent-brand)] inline-flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Consensus Stock — Also held in:</span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {consensusPeers.map((peerLid) => {
+              const peerMeta = LENS_META[peerLid];
+              const peerHolding = desk?.lenses[peerLid]?.holdings.find(
+                (h) => h.ticker === deepDive.ticker
+              );
+              return (
+                <button
+                  key={peerLid}
+                  type="button"
+                  onClick={() => onJumpToConsensusLens?.(peerLid, deepDive.ticker)}
+                  className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--accent-brand)] text-xs font-mono-tabular cursor-pointer transition-colors"
+                >
+                  <span
+                    className="w-2 h-2 rounded-full"
+                    style={{ backgroundColor: peerMeta.colorVar }}
+                  />
+                  <strong className="text-[var(--text-primary)]">{peerMeta.name}</strong>
+                  {peerHolding && (
+                    <span dir="ltr" className="text-[var(--text-secondary)]">
+                      Alloc {peerHolding.weight_pct.toFixed(1)}% · {peerHolding.days_held}/
+                      {peerHolding.max_holding_days}d · SL {fmtPct1(peerHolding.stop_distance_pct)}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* 7-Day OHLC Candlestick Chart */}
+      <div dir="ltr" className="rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] p-3">
+        <SevenDayCandlestickChart
+          candles={deepDive.recent_candles}
+          takeProfit={deepDive.triple_barrier.take_profit_price}
+          tpDistPct={tpDistPct}
+          entryPrice={deepDive.triple_barrier.entry_price}
+          chandelierStop={deepDive.triple_barrier.chandelier_stop_price}
+          stopDistPct={stopDistPct}
+        />
+      </div>
+
+      {/* Percentage-First Triple-Barrier Telemetry Grid (V2-03 Section 5.4) */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+        <div className="rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] p-3 space-y-1">
+          <div className="text-[var(--text-muted)]">Allocation</div>
+          <div dir="ltr" className="text-sm font-bold font-mono-tabular text-[var(--text-primary)]">
+            {weightPct !== null ? `${weightPct.toFixed(1)}%` : '—'}
+          </div>
+          <div dir="ltr" className="text-xs font-mono-tabular text-[var(--text-muted)]">
+            Last ${deepDive.triple_barrier.current_price.toFixed(2)}
+          </div>
         </div>
 
-        {/* Next Earnings Blackout Shield */}
-        <div className="p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
-          <div className="text-[var(--text-muted)] flex items-center gap-1">
-            <Calendar className="w-3.5 h-3.5 text-[var(--semantic-violet)]" />
-            <TermTooltip term="Earnings Blackout" language={language} />
+        <div className="rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] p-3 space-y-1">
+          <div className="text-[var(--text-muted)]">Chandelier Stop</div>
+          <div dir="ltr" className="text-sm font-bold font-mono-tabular text-[var(--semantic-amber)]">
+            {stopDistPct !== null ? fmtPct1(stopDistPct) : '—'}
           </div>
-          <div dir="ltr" className="mt-1 font-mono-tabular text-xs font-semibold flex items-center gap-1.5">
-            {deepDive.earnings_blackout_SAFE ? (
-              <span className="text-[var(--semantic-emerald)]">
-                {deepDive.next_earnings_date} ({deepDive.days_until_earnings}d • SAFE)
+          <div dir="ltr" className="text-xs font-mono-tabular text-[var(--text-muted)]">
+            {deepDive.triple_barrier.chandelier_stop_price !== null
+              ? `$${deepDive.triple_barrier.chandelier_stop_price.toFixed(2)}`
+              : 'PRO'}
+          </div>
+        </div>
+
+        <div className="rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] p-3 space-y-1">
+          <div className="text-[var(--text-muted)]">Take Profit</div>
+          <div dir="ltr" className="text-sm font-bold font-mono-tabular text-[var(--semantic-emerald)]">
+            {isUncapped ? (
+              <span className="inline-flex items-center gap-1">
+                <InfinityIcon className="w-3.5 h-3.5" /> Uncapped
               </span>
+            ) : tpDistPct !== null ? (
+              fmtPct1(tpDistPct)
             ) : (
-              <span className="text-[var(--semantic-amber)] inline-flex items-center gap-1">
-                <AlertTriangle className="w-3.5 h-3.5" />
-                {deepDive.days_until_earnings}d • SHIELD ARMED
-              </span>
+              '—'
             )}
           </div>
+          <div dir="ltr" className="text-xs font-mono-tabular text-[var(--text-muted)]">
+            {isUncapped
+              ? 'Chandelier Only'
+              : deepDive.triple_barrier.take_profit_price !== null
+              ? `$${deepDive.triple_barrier.take_profit_price.toFixed(2)}`
+              : 'PRO'}
+          </div>
+        </div>
+
+        <div className="rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] p-3 space-y-1">
+          <div className="text-[var(--text-muted)]">Time Barrier</div>
+          <div dir="ltr" className="text-sm font-bold font-mono-tabular text-[var(--text-primary)]">
+            {deepDive.days_held} / {deepDive.max_hold_days}d
+          </div>
+          <div dir="ltr" className="text-xs font-mono-tabular text-[var(--text-muted)]">
+            {horizonPct}% elapsed
+          </div>
         </div>
       </div>
 
-      {/* 5. Quantitative Strategy Rationale */}
-      <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5">
-        <div className="text-xs font-semibold text-[var(--text-secondary)]">
-          {t.inspector.strategyRationaleLabel}
-        </div>
-        <p className="text-xs text-[var(--text-primary)] leading-relaxed">
-          {deepDive.strategy_rationale}
-        </p>
+      {/* Footer Rationale & Earnings Status */}
+      <div className="pt-2 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+        <span className="inline-flex items-center gap-1.5">
+          {deepDive.earnings_blackout_SAFE ? (
+            <>
+              <ShieldCheck className="w-3.5 h-3.5 text-[var(--semantic-emerald)]" />
+              <span>Earnings Blackout Clear</span>
+            </>
+          ) : (
+            <>
+              <AlertTriangle className="w-3.5 h-3.5 text-[var(--semantic-amber)]" />
+              <span>Earnings Blackout Active</span>
+            </>
+          )}
+        </span>
+        {deepDive.conviction_score !== null && (
+          <span dir="ltr" className="font-mono-tabular text-[var(--text-muted)]">
+            Conviction {deepDive.conviction_score.toFixed(1)}
+          </span>
+        )}
       </div>
-
-      {/* 6. Immutable Zero-Override Notice */}
-      <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
-        <ShieldCheck className="w-4 h-4 text-[var(--semantic-emerald)] shrink-0" />
-        <span>{t.inspector.readOnlyNotice}</span>
-      </div>
-    </aside>
+    </section>
   );
 };

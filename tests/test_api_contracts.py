@@ -614,3 +614,300 @@ def test_pwa_static_cache_control_headers(tmp_path: Path, monkeypatch: pytest.Mo
     assert asset_resp.status_code == 200
     assert "immutable" in asset_resp.headers.get("cache-control", "")
 
+
+# =============================================================================
+# 6. GUI V2 MULTI-LENS DECISION DESK CONTRACTS (V2-07)
+# =============================================================================
+
+
+def _sample_v2_desk_virtual_portfolio() -> dict:
+    return {
+        "schema_version": "2.0.0",
+        "epoch_id": "EPOCH_PROD_V2_1Y",
+        "state_revision_id": "rev_v2_desk_test",
+        "last_updated_utc": "2026-12-14T21:45:00Z",
+        "tenant_portfolios": {
+            "00000000-0000-4000-8000-000000000201": {
+                "portfolio_id": "00000000-0000-4000-8000-000000000201",
+                "lens_id": "sniper",
+                "as_of_date": "2026-12-14",
+                "cash_balance": 80000.0,
+                "total_equity": 100000.0,
+                "open_positions": {
+                    "CSCO": {
+                        "ticker": "CSCO",
+                        "index_id": "SP_400",
+                        "entry_date": "2026-12-14",
+                        "entry_price": 100.0,
+                        "current_price": 100.0,
+                        "shares": 200,
+                        "entry_atr": 3.0,
+                        "initial_stop_price": 95.5,
+                        "trailing_stop_price": 95.5,
+                        "take_profit_price": 110.5,
+                        "bars_held": 0,
+                        "max_holding_bars": 10,
+                        "meta_conviction_scalar": 1.15,
+                    }
+                },
+                "closed_trades_audit": [
+                    {
+                        "trade_id": "sniper_sell_today",
+                        "ticker": "PGNY",
+                        "index_id": "SP_400",
+                        "entry_date": "2026-12-01",
+                        "exit_date": "2026-12-14",
+                        "entry_price": 20.0,
+                        "exit_price": 21.0,
+                        "shares": 100,
+                        "bars_held": 9,
+                        "exit_reason": "LOWER_BARRIER_SL",
+                        "realized_pnl_dollars": 100.0,
+                        "realized_r_multiple": 0.5,
+                    },
+                    {
+                        "trade_id": "sniper_epoch_reset",
+                        "ticker": "SHV",
+                        "index_id": "RUT_2000",
+                        "entry_date": "2026-12-01",
+                        "exit_date": "2026-12-14",
+                        "entry_price": 110.0,
+                        "exit_price": 110.0,
+                        "shares": 10,
+                        "bars_held": 1,
+                        "exit_reason": "EPOCH_RESET_LIQUIDATION",
+                        "realized_pnl_dollars": 0.0,
+                        "realized_r_multiple": 0.0,
+                    },
+                ],
+            },
+            "00000000-0000-4000-8000-000000000101": {
+                "portfolio_id": "00000000-0000-4000-8000-000000000101",
+                "lens_id": "balanced",
+                "as_of_date": "2026-12-14",
+                "cash_balance": 90000.0,
+                "total_equity": 100000.0,
+                "open_positions": {
+                    "CSCO": {
+                        "ticker": "CSCO",
+                        "index_id": "SP_400",
+                        "entry_date": "2026-12-09",
+                        "entry_price": 95.0,
+                        "current_price": 100.0,
+                        "shares": 100,
+                        "entry_atr": 3.0,
+                        "initial_stop_price": 89.0,
+                        "trailing_stop_price": 94.0,
+                        "take_profit_price": 108.5,
+                        "bars_held": 4,
+                        "max_holding_bars": 14,
+                        "meta_conviction_scalar": 1.15,
+                    }
+                },
+                "closed_trades_audit": [
+                    {
+                        "trade_id": "bal_older_close",
+                        "ticker": "KRSA",
+                        "index_id": "SP_400",
+                        "entry_date": "2026-12-01",
+                        "exit_date": "2026-12-08",
+                        "entry_price": 50.0,
+                        "exit_price": 45.0,
+                        "shares": 100,
+                        "bars_held": 5,
+                        "exit_reason": "LOWER_BARRIER_SL",
+                        "realized_pnl_dollars": -500.0,
+                        "realized_r_multiple": -1.0,
+                    }
+                ],
+            },
+            "00000000-0000-4000-8000-000000000203": {
+                "portfolio_id": "00000000-0000-4000-8000-000000000203",
+                "lens_id": "trend_rider",
+                "as_of_date": "2026-12-14",
+                "cash_balance": 85000.0,
+                "total_equity": 100000.0,
+                "open_positions": {
+                    "GKOS": {
+                        "ticker": "GKOS",
+                        "index_id": "SP_400",
+                        "entry_date": "2026-11-01",
+                        "entry_price": 140.0,
+                        "current_price": 150.0,
+                        "shares": 100,
+                        "entry_atr": 4.0,
+                        "initial_stop_price": 130.0,
+                        "trailing_stop_price": 138.0,
+                        "take_profit_price": None,
+                        "bars_held": 30,
+                        "max_holding_bars": 60,
+                        "meta_conviction_scalar": 1.0,
+                    }
+                },
+                "closed_trades_audit": [],
+            },
+        },
+    }
+
+
+def test_desk_endpoint_returns_all_three_lenses_percentages_consensus_and_today_orders(
+    client: TestClient,
+    isolated_storage: StateStorageAdapter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TARGET_ENVIRONMENT", "staging")
+    isolated_storage.write_root_json(
+        "state/virtual_portfolio.json", _sample_v2_desk_virtual_portfolio()
+    )
+    isolated_storage.write_root_json(
+        "state/equity_history.json",
+        {
+            "points": [
+                {
+                    "date": "2026-12-10",
+                    "sniper_nav": 100000.0,
+                    "balanced_nav": 110000.0,
+                    "trend_rider_nav": 105000.0,
+                    "benchmark_iwm_norm": 100.0,
+                    "benchmark_mdy_norm": 100.0,
+                    "benchmark_spy_norm": 100.0,
+                },
+                {
+                    "date": "2026-12-11",
+                    "sniper_nav": 95000.0,
+                    "balanced_nav": 99000.0,
+                    "trend_rider_nav": 100000.0,
+                    "benchmark_iwm_norm": 98.5,
+                    "benchmark_mdy_norm": 99.0,
+                    "benchmark_spy_norm": 99.2,
+                },
+                {
+                    "date": "2026-12-14",
+                    "sniper_nav": 100000.0,
+                    "balanced_nav": 100000.0,
+                    "trend_rider_nav": 100000.0,
+                    "benchmark_iwm_norm": 101.2,
+                    "benchmark_mdy_norm": 102.4,
+                    "benchmark_spy_norm": 103.1,
+                },
+            ]
+        },
+    )
+
+    token = _login_for_tier(client, "trader@sirix.quant")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    resp = client.get("/api/v1/desk", headers=headers)
+    assert resp.status_code == 200, resp.text
+    desk = resp.json()
+
+    assert desk["environment"] == "staging"
+    assert desk["as_of_eod"] == "2026-12-14"
+    assert set(desk["lenses"].keys()) == {"sniper", "balanced", "trend_rider"}
+
+    # Sniper: 20% invested / 80% cash, 1 BUY today (CSCO), 1 SELL today (PGNY; SHV epoch reset excluded!)
+    sniper = desk["lenses"]["sniper"]
+    assert sniper["invested_pct"] == 20.0
+    assert sniper["cash_pct"] == 80.0
+    assert sniper["max_drawdown_pct"] == -5.0
+    assert sniper["closed_trades_count"] == 1
+    assert sniper["win_rate_pct"] == 100.0
+    assert sniper["avg_winner_pct"] == 5.0
+    assert len(sniper["today_orders"]["sell"]) == 1
+    assert sniper["today_orders"]["sell"][0]["ticker"] == "PGNY"
+    assert sniper["today_orders"]["sell"][0]["exit_reason"] == "Stop Loss"
+    assert len(sniper["today_orders"]["buy"]) == 1
+    assert sniper["today_orders"]["buy"][0]["ticker"] == "CSCO"
+    assert sniper["today_orders"]["buy"][0]["weight_pct"] == 20.0
+    assert sniper["today_orders"]["buy"][0]["stop_distance_pct"] == -4.5
+    assert sniper["today_orders"]["buy"][0]["tp_distance_pct"] == 10.5
+    assert sniper["today_orders"]["buy"][0]["consensus_lenses"] == ["balanced"]
+
+    # Balanced: CSCO consensus with sniper, 0 today orders, MDD -10.0%
+    bal = desk["lenses"]["balanced"]
+    assert bal["invested_pct"] == 10.0
+    assert bal["cash_pct"] == 90.0
+    assert bal["max_drawdown_pct"] == -10.0
+    assert bal["today_orders"]["sell"] == []
+    assert bal["today_orders"]["buy"] == []
+    assert bal["holdings"][0]["consensus_lenses"] == ["sniper"]
+
+    # Trend Rider: uncapped TP (None), 0 today orders, no consensus peers for GKOS
+    tr = desk["lenses"]["trend_rider"]
+    assert tr["holdings"][0]["ticker"] == "GKOS"
+    assert tr["holdings"][0]["take_profit_price"] is None
+    assert tr["holdings"][0]["tp_distance_pct"] is None
+    assert tr["holdings"][0]["consensus_lenses"] == []
+
+    # Benchmarks preserved (IWM + MDY + SPY)
+    assert len(desk["equity_series"]) == 3
+    assert desk["equity_series"][-1]["benchmark_iwm_norm"] == 101.2
+    assert desk["equity_series"][-1]["benchmark_mdy_norm"] == 102.4
+    assert desk["equity_series"][-1]["benchmark_spy_norm"] == 103.1
+
+
+def test_audit_log_unified_all_lenses_and_epoch_reset_filtering(
+    client: TestClient,
+    isolated_storage: StateStorageAdapter,
+) -> None:
+    isolated_storage.write_root_json(
+        "state/virtual_portfolio.json", _sample_v2_desk_virtual_portfolio()
+    )
+    token = _login_for_tier(client, "trader@sirix.quant")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # Default lens=all excludes EPOCH_RESET_LIQUIDATION and merges sniper + balanced sorted DESC
+    resp = client.get("/api/v1/audit-log?lens=all", headers=headers)
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["lens_id"] == "all"
+    assert data["total_count"] == 2
+    assert [it["ticker"] for it in data["items"]] == ["PGNY", "KRSA"]
+    assert [it["lens_id"] for it in data["items"]] == ["sniper", "balanced"]
+    assert data["items"][0]["realized_pnl_pct"] == 5.0
+    assert data["items"][1]["realized_pnl_pct"] == -10.0
+
+    # Explicit include_epoch_resets=true reveals administrative SHV liquidation
+    resp_all = client.get(
+        "/api/v1/audit-log?lens=all&include_epoch_resets=true", headers=headers
+    )
+    assert resp_all.status_code == 200
+    assert resp_all.json()["total_count"] == 3
+
+
+def test_search_and_deep_dive_return_three_lens_decisions_and_consensus(
+    client: TestClient,
+    isolated_storage: StateStorageAdapter,
+) -> None:
+    isolated_storage.write_root_json(
+        "state/virtual_portfolio.json", _sample_v2_desk_virtual_portfolio()
+    )
+    token = _login_for_tier(client, "trader@sirix.quant")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # Searching CSCO returns simultaneous 3-lens decisions (sniper HELD, balanced HELD, trend_rider REJECT)
+    sr_csco = client.get("/api/v1/search/CSCO?lens=balanced", headers=headers)
+    assert sr_csco.status_code == 200, sr_csco.text
+    csco_data = sr_csco.json()
+    assert csco_data["status"] == "HELD"
+    assert csco_data["lens_decisions"]["sniper"]["status"] == "HELD"
+    assert csco_data["lens_decisions"]["balanced"]["status"] == "HELD"
+    assert csco_data["lens_decisions"]["trend_rider"]["status"] == "REJECT"
+
+    # Searching GKOS (held only in trend_rider) still resolves cleanly even when lens=balanced
+    sr_gkos = client.get("/api/v1/search/GKOS?lens=balanced", headers=headers)
+    assert sr_gkos.status_code == 200, sr_gkos.text
+    gkos_data = sr_gkos.json()
+    assert gkos_data["lens_decisions"]["trend_rider"]["status"] == "HELD"
+    assert gkos_data["lens_decisions"]["sniper"]["status"] == "REJECT"
+
+    # Position deep dive for CSCO in sniper includes weight_pct, % barriers, and consensus_lenses
+    dd = client.get("/api/v1/positions/CSCO?lens=sniper", headers=headers)
+    assert dd.status_code == 200, dd.text
+    dd_data = dd.json()
+    assert dd_data["weight_pct"] == 20.0
+    assert dd_data["stop_distance_pct"] == -4.5
+    assert dd_data["tp_distance_pct"] == 10.5
+    assert dd_data["consensus_lenses"] == ["balanced"]
+
+
