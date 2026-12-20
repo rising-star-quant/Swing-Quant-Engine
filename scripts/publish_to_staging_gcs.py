@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 from pathlib import Path
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
-from src.api_exporter import StateStorageAdapter
+from src.api_exporter import PRIMARY_SIRIX_USER_ID, StateStorageAdapter
 from src.schemas import LENS_PORTFOLIO_IDS, STYLE_LENS_ORDER
 
 STATE_FILES: Tuple[str, ...] = (
@@ -28,10 +29,19 @@ STATE_FILES: Tuple[str, ...] = (
     "portfolio_epochs.json",
 )
 
+USER_AUX_FILES: Tuple[str, ...] = (
+    "positions_detail.json",
+    "positions_detail_sniper.json",
+    "positions_detail_balanced.json",
+    "positions_detail_trend_rider.json",
+    "scan_rejections.json",
+)
+
 
 def _find_json_file(source_dir: Path, filename: str) -> Optional[Path]:
     for candidate in (
         source_dir / "state" / filename,
+        source_dir / "users" / PRIMARY_SIRIX_USER_ID / filename,
         source_dir / filename,
     ):
         if candidate.is_file():
@@ -76,11 +86,13 @@ def publish_directory_to_staging(
     if not points:
         raise ValueError("equity_history.json contains zero data points.")
 
+    clean_bucket = bucket_name.strip() if bucket_name and bucket_name.strip() else None
     adapter = StateStorageAdapter(
-        gcs_bucket_name=bucket_name,
+        gcs_bucket_name=clean_bucket,
         local_data_dir=local_data_dir,
         gcs_prefix=clean_prefix,
     )
+    strict_gcs = bool(clean_bucket)
 
     uploaded: List[str] = []
     for filename in STATE_FILES:
@@ -88,13 +100,35 @@ def publish_directory_to_staging(
         if src is None:
             continue
         payload = json.loads(src.read_text(encoding="utf-8"))
-        adapter.write_root_json(f"state/{filename}", payload)
+        adapter.write_root_json(f"state/{filename}", payload, raise_on_gcs_error=strict_gcs)
         uploaded.append(f"{clean_prefix}/state/{filename}")
 
     # Ensure state/equity_history.json exists even if artifact only had equity_curve.json
     if f"{clean_prefix}/state/equity_history.json" not in uploaded:
-        adapter.write_root_json("state/equity_history.json", eh_payload)
+        adapter.write_root_json("state/equity_history.json", eh_payload, raise_on_gcs_error=strict_gcs)
         uploaded.append(f"{clean_prefix}/state/equity_history.json")
+
+    # Upload optional primary-user auxiliary contracts (7d OHLC details & scan rejections)
+    for aux_name in USER_AUX_FILES:
+        aux_src = _find_json_file(source_dir, aux_name)
+        if aux_src is None:
+            continue
+        aux_payload = json.loads(aux_src.read_text(encoding="utf-8"))
+        adapter.write_user_json(
+            PRIMARY_SIRIX_USER_ID,
+            aux_name,
+            aux_payload,
+            raise_on_gcs_error=strict_gcs,
+        )
+        uploaded.append(f"{clean_prefix}/users/{PRIMARY_SIRIX_USER_ID}/{aux_name}")
+
+    # Round-trip verification so silent upload failures can never pass
+    verified = adapter.read_root_json("state/virtual_portfolio.json")
+    if not isinstance(verified, dict) or not verified.get("tenant_portfolios"):
+        raise RuntimeError(
+            f"Post-upload verification failed for {clean_prefix}/state/virtual_portfolio.json "
+            f"(bucket={adapter.bucket_name or 'local_fallback'}, error={adapter.last_gcs_error})"
+        )
 
     first_date = str(points[0].get("date", ""))[:10]
     last_date = str(points[-1].get("date", ""))[:10]
@@ -145,6 +179,7 @@ def _format_markdown_summary(result: Dict[str, Any]) -> str:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s | %(name)s | %(message)s")
     parser = argparse.ArgumentParser(
         description="Publish replay experiment state files strictly into a GCS staging prefix."
     )

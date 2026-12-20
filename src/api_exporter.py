@@ -204,6 +204,7 @@ class StateStorageAdapter:
         )
         self._scoped_local_dir.mkdir(parents=True, exist_ok=True)
         self._gcs_client: Optional[Any] = None
+        self.last_gcs_error: Optional[str] = None
 
     @property
     def storage_mode(self) -> Literal["gcs", "local_fallback"]:
@@ -222,6 +223,7 @@ class StateStorageAdapter:
                 self._gcs_client = gcs_storage.Client()
             return self._gcs_client.bucket(self.bucket_name)
         except Exception as exc:
+            self.last_gcs_error = f"{type(exc).__name__}: {exc}"
             logger.warning(f"GCS client initialization fallback to local disk: {exc}")
             return None
 
@@ -268,7 +270,13 @@ class StateStorageAdapter:
                 except OSError as cleanup_err:
                     logger.debug(f"Temporary JSON cleanup warning: {cleanup_err}")
 
-    def write_user_json(self, user_id: str, filename: str, payload: Any) -> None:
+    def write_user_json(
+        self,
+        user_id: str,
+        filename: str,
+        payload: Any,
+        raise_on_gcs_error: bool = False,
+    ) -> None:
         """
         Writes JSON contract atomically to local `data/[{prefix}/]users/{user_id}/{filename}`
         and uploads to `gs://{SIRIX_GCS_BUCKET}/[{prefix}/]users/{user_id}/{filename}` when configured.
@@ -293,13 +301,26 @@ class StateStorageAdapter:
                 )
                 blob.cache_control = GCS_NO_CACHE_CONTROL
                 blob.patch()
+                self.last_gcs_error = None
                 logger.info(f"Uploaded gs://{self.bucket_name}/{blob_key} (Cache-Control: {GCS_NO_CACHE_CONTROL})")
             except Exception as exc:
+                self.last_gcs_error = f"{type(exc).__name__}: {exc}"
                 logger.warning(
                     f"GCS upload warning for gs://{self.bucket_name}/{blob_key} (local copy saved): {exc}"
                 )
+                if raise_on_gcs_error:
+                    raise
+        elif raise_on_gcs_error and self.bucket_name:
+            raise RuntimeError(
+                f"GCS client unavailable for bucket '{self.bucket_name}': {self.last_gcs_error or 'unknown error'}"
+            )
 
-    def write_root_json(self, object_name: str, payload: Any) -> None:
+    def write_root_json(
+        self,
+        object_name: str,
+        payload: Any,
+        raise_on_gcs_error: bool = False,
+    ) -> None:
         """
         Writes a canonical root/state JSON document atomically to scoped local disk
         and uploads to GCS under `SIRIX_GCS_PREFIX` (when configured) with
@@ -321,11 +342,19 @@ class StateStorageAdapter:
                 )
                 blob.cache_control = GCS_NO_CACHE_CONTROL
                 blob.patch()
+                self.last_gcs_error = None
                 logger.info(f"Uploaded gs://{self.bucket_name}/{remote_key}")
             except Exception as exc:
+                self.last_gcs_error = f"{type(exc).__name__}: {exc}"
                 logger.warning(
                     f"GCS root upload warning for gs://{self.bucket_name}/{remote_key} (local copy saved): {exc}"
                 )
+                if raise_on_gcs_error:
+                    raise
+        elif raise_on_gcs_error and self.bucket_name:
+            raise RuntimeError(
+                f"GCS client unavailable for bucket '{self.bucket_name}': {self.last_gcs_error or 'unknown error'}"
+            )
 
     def read_root_json(self, object_name: str) -> Optional[Any]:
         """
@@ -343,9 +372,13 @@ class StateStorageAdapter:
                 try:
                     blob = bucket.blob(candidate_key)
                     if blob.exists():
+                        self.last_gcs_error = None
                         return json.loads(blob.download_as_bytes().decode("utf-8"))
                 except Exception as exc:
-                    logger.debug(f"GCS root read fallback for {candidate_key}: {exc}")
+                    self.last_gcs_error = f"{type(exc).__name__}: {exc}"
+                    logger.warning(
+                        f"GCS root read failed for gs://{self.bucket_name}/{candidate_key}: {exc}"
+                    )
 
         for local_candidate in dict.fromkeys(
             [
@@ -374,10 +407,14 @@ class StateStorageAdapter:
                 try:
                     blob = bucket.blob(blob_key)
                     if blob.exists():
+                        self.last_gcs_error = None
                         raw_bytes = blob.download_as_bytes()
                         return json.loads(raw_bytes.decode("utf-8"))
                 except Exception as exc:
-                    logger.debug(f"GCS read fallback for {blob_key}: {exc}")
+                    self.last_gcs_error = f"{type(exc).__name__}: {exc}"
+                    logger.warning(
+                        f"GCS user read failed for gs://{self.bucket_name}/{blob_key}: {exc}"
+                    )
 
         local_target = self._local_path(user_id, filename)
         if local_target.exists():
