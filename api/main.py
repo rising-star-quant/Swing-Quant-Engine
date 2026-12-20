@@ -3144,13 +3144,25 @@ from fastapi.responses import FileResponse, HTMLResponse
 
 @app.get("/api/health", status_code=200)
 @app.get("/healthz", status_code=200)
-async def sirix_health_check() -> dict[str, str]:
-    return {
+async def sirix_health_check(
+    storage: StateStorageAdapter = Depends(get_storage_adapter),
+) -> Dict[str, Any]:
+    env = _resolve_runtime_environment()
+    payload: Dict[str, Any] = {
         "status": "ok",
         "service": "sirix-unified-api",
-        "environment": _resolve_runtime_environment(),
-        "gcs_prefix": (os.environ.get("SIRIX_GCS_PREFIX") or "").strip().strip("/"),
+        "environment": env,
+        "storage_mode": storage.storage_mode,
+        "gcs_prefix": storage.gcs_prefix,
     }
+    if env == "staging":
+        vp_doc = storage.read_root_json("state/virtual_portfolio.json")
+        payload["state_loaded"] = isinstance(vp_doc, dict) and bool(
+            vp_doc.get("tenant_portfolios")
+        )
+        if storage.last_gcs_error:
+            payload["gcs_error"] = storage.last_gcs_error[:240]
+    return payload
 
 _STATIC_GUI_DIR = Path("/app/static_gui").resolve()
 

@@ -231,6 +231,8 @@ jobs:
 
           PROJECT_ID="${{ steps.gcp_meta.outputs.project_id }}"
           IMAGE_URI="${{ steps.gcp_meta.outputs.image_tag }}"
+          CLEAN_GCS_BUCKET="$(echo "${SIRIX_GCS_BUCKET}" | xargs)"
+          PROD_SERVICE_NAME="${{ vars.CLOUD_RUN_SERVICE || 'sirix-platform' }}"
 
           # Construct non-empty --update-env-vars payload without printing secret values to logs.
           # Using --update-env-vars preserves any additional variables/secrets configured directly in Cloud Run.
@@ -238,8 +240,8 @@ jobs:
             "ENVIRONMENT=${TARGET_ENVIRONMENT}"
             "TARGET_ENVIRONMENT=${TARGET_ENVIRONMENT}"
             "DRY_RUN=false"
-            "SIRIX_GCS_BUCKET=${SIRIX_GCS_BUCKET}"
-            "GCS_BUCKET_NAME=${SIRIX_GCS_BUCKET}"
+            "SIRIX_GCS_BUCKET=${CLEAN_GCS_BUCKET}"
+            "GCS_BUCKET_NAME=${CLEAN_GCS_BUCKET}"
             "SIRIX_GCS_PREFIX=${SIRIX_GCS_PREFIX}"
             "SIRIX_COOKIE_SECURE=true"
           )
@@ -277,6 +279,34 @@ jobs:
             ENV_ARG+="${ENV_PAIRS[$i]}"
           done
 
+          RESOLVED_RUNTIME_SA="${CLOUD_RUN_RUNTIME_SA:-}"
+          if [ "${TARGET_ENVIRONMENT}" = "staging" ] && [ -z "${RESOLVED_RUNTIME_SA}" ]; then
+            PROD_SA="$(gcloud run services describe "${PROD_SERVICE_NAME}" \
+              --project="${PROJECT_ID}" \
+              --region="${GCP_REGION}" \
+              --format='value(spec.template.spec.serviceAccountName)' 2>/dev/null || true)"
+            if [ -n "${PROD_SA}" ]; then
+              RESOLVED_RUNTIME_SA="${PROD_SA}"
+              echo "Staging inherited runtime service account from ${PROD_SERVICE_NAME}: ${RESOLVED_RUNTIME_SA}"
+            fi
+          fi
+
+          EFFECTIVE_RUNTIME_SA="${RESOLVED_RUNTIME_SA}"
+          if [ -z "${EFFECTIVE_RUNTIME_SA}" ]; then
+            PROJECT_NUMBER="$(gcloud projects describe "${PROJECT_ID}" --format='value(projectNumber)' 2>/dev/null || true)"
+            if [ -n "${PROJECT_NUMBER}" ]; then
+              EFFECTIVE_RUNTIME_SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
+            fi
+          fi
+
+          if [ "${TARGET_ENVIRONMENT}" = "staging" ] && [ -n "${CLEAN_GCS_BUCKET}" ] && [ -n "${EFFECTIVE_RUNTIME_SA}" ]; then
+            echo "Ensuring ${EFFECTIVE_RUNTIME_SA} has roles/storage.objectUser on gs://${CLEAN_GCS_BUCKET}..."
+            gcloud storage buckets add-iam-policy-binding "gs://${CLEAN_GCS_BUCKET}" \
+              --member="serviceAccount:${EFFECTIVE_RUNTIME_SA}" \
+              --role="roles/storage.objectUser" \
+              --quiet || echo "::warning::Unable to grant roles/storage.objectUser on gs://${CLEAN_GCS_BUCKET} to ${EFFECTIVE_RUNTIME_SA}; will verify read access after deploy."
+          fi
+
           DEPLOY_ARGS=(
             run deploy "${CLOUD_RUN_SERVICE}"
             --project="${PROJECT_ID}"
@@ -297,8 +327,8 @@ jobs:
             --quiet
           )
 
-          if [ -n "${CLOUD_RUN_RUNTIME_SA:-}" ]; then
-            DEPLOY_ARGS+=(--service-account="${CLOUD_RUN_RUNTIME_SA}")
+          if [ -n "${RESOLVED_RUNTIME_SA:-}" ]; then
+            DEPLOY_ARGS+=(--service-account="${RESOLVED_RUNTIME_SA}")
           fi
 
           gcloud "${DEPLOY_ARGS[@]}"
@@ -311,20 +341,61 @@ jobs:
             --project="${PROJECT_ID}" \
             --region="${GCP_REGION}" \
             --format='value(status.latestReadyRevisionName)')"
+          ACTIVE_RUNTIME_SA="$(gcloud run services describe "${CLOUD_RUN_SERVICE}" \
+            --project="${PROJECT_ID}" \
+            --region="${GCP_REGION}" \
+            --format='value(spec.template.spec.serviceAccountName)' 2>/dev/null || true)"
 
           echo "service_url=${SERVICE_URL}" >> "${GITHUB_OUTPUT}"
           echo "revision=${LATEST_REVISION}" >> "${GITHUB_OUTPUT}"
-          echo "Deployed ${CLOUD_RUN_SERVICE} revision ${LATEST_REVISION} at ${SERVICE_URL}"
+          echo "runtime_sa=${ACTIVE_RUNTIME_SA:-${EFFECTIVE_RUNTIME_SA}}" >> "${GITHUB_OUTPUT}"
+          echo "clean_bucket=${CLEAN_GCS_BUCKET}" >> "${GITHUB_OUTPUT}"
+          echo "Deployed ${CLOUD_RUN_SERVICE} revision ${LATEST_REVISION} (SA: ${ACTIVE_RUNTIME_SA:-default}) at ${SERVICE_URL}"
 
       - name: Post-Deploy Live Health, PWA & Zero-Trust Route Verification
         run: |
           set -euo pipefail
+          PROJECT_ID="${{ steps.gcp_meta.outputs.project_id }}"
           SERVICE_URL="${{ steps.deploy.outputs.service_url }}"
+          CLEAN_BUCKET="${{ steps.deploy.outputs.clean_bucket }}"
+          CURRENT_SA="${{ steps.deploy.outputs.runtime_sa }}"
+          WIF_SA="${{ vars.GCP_SERVICE_ACCOUNT }}"
 
           echo "1. Verifying /api/health..."
           HEALTH_BODY="$(curl -fsS --retry 3 --retry-delay 5 "${SERVICE_URL}/api/health")"
           echo "Health response: ${HEALTH_BODY}"
           echo "${HEALTH_BODY}" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"'
+
+          if [ "${TARGET_ENVIRONMENT}" = "staging" ]; then
+            echo "1b. Verifying Staging GCS prefix state (gs://${CLEAN_BUCKET}/${SIRIX_GCS_PREFIX}/state/)..."
+            gcloud storage ls -l "gs://${CLEAN_BUCKET}/${SIRIX_GCS_PREFIX}/state/" || echo "::warning::No files listed under gs://${CLEAN_BUCKET}/${SIRIX_GCS_PREFIX}/state/"
+
+            if ! echo "${HEALTH_BODY}" | grep -Eq '"state_loaded"[[:space:]]*:[[:space:]]*true'; then
+              echo "::warning::Staging state_loaded is not true (SA=${CURRENT_SA}). Health=${HEALTH_BODY}"
+              if [ -n "${WIF_SA}" ] && [ "${WIF_SA}" != "${CURRENT_SA}" ]; then
+                echo "Attempting runtime SA fallback for Staging to ${WIF_SA} (proven GCS access)..."
+                if gcloud run services update "${CLOUD_RUN_SERVICE}" \
+                  --project="${PROJECT_ID}" \
+                  --region="${GCP_REGION}" \
+                  --service-account="${WIF_SA}" \
+                  --quiet; then
+                  sleep 3
+                  HEALTH_BODY="$(curl -fsS --retry 3 --retry-delay 5 "${SERVICE_URL}/api/health")"
+                  echo "Health response after SA fallback: ${HEALTH_BODY}"
+                fi
+              fi
+            fi
+
+            if ! echo "${HEALTH_BODY}" | grep -Eq '"state_loaded"[[:space:]]*:[[:space:]]*true'; then
+              echo "::error::Staging service is healthy but failed to load state from gs://${CLEAN_BUCKET}/${SIRIX_GCS_PREFIX}/state/virtual_portfolio.json. Health=${HEALTH_BODY}"
+              echo "Recent Cloud Run logs:"
+              gcloud run services logs read "${CLOUD_RUN_SERVICE}" \
+                --project="${PROJECT_ID}" \
+                --region="${GCP_REGION}" \
+                --limit=25 || true
+              exit 1
+            fi
+          fi
 
           echo "2. Verifying Single-Origin SPA shell (/)..."
           ROOT_CODE="$(curl -sS -o /dev/null -w '%{http_code}' "${SERVICE_URL}/")"

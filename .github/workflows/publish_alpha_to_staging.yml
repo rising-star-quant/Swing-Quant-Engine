@@ -49,11 +49,12 @@ jobs:
         run: |
           set -euo pipefail
           CLEAN_PREFIX="$(echo "${STAGING_PREFIX}" | xargs | sed 's:^/*::; s:/*$::')"
+          CLEAN_BUCKET="$(echo "${SIRIX_GCS_BUCKET}" | xargs)"
           if [ -z "${CLEAN_PREFIX}" ] || [ "${CLEAN_PREFIX}" = "prod" ] || [ "${CLEAN_PREFIX}" = "production" ]; then
             echo "::error::Refusing to publish to empty or production prefix ('${CLEAN_PREFIX}')."
             exit 1
           fi
-          echo "Verified isolated target prefix: gs://${SIRIX_GCS_BUCKET}/${CLEAN_PREFIX}/state/"
+          echo "Verified isolated target prefix: gs://${CLEAN_BUCKET}/${CLEAN_PREFIX}/state/"
 
       - name: Resolve Target Artifact Name from Source Run
         id: resolve_artifact
@@ -112,8 +113,9 @@ jobs:
         env:
           PYTHONPATH: .
         run: |
+          CLEAN_BUCKET="$(echo "${SIRIX_GCS_BUCKET}" | xargs)"
           python scripts/publish_to_staging_gcs.py \
             --source-dir /tmp/sirix_staging_artifact \
-            --bucket "${SIRIX_GCS_BUCKET}" \
+            --bucket "${CLEAN_BUCKET}" \
             --gcs-prefix "${STAGING_PREFIX}" \
             --summary-file "${GITHUB_STEP_SUMMARY}"
