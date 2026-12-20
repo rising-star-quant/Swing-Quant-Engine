@@ -166,6 +166,7 @@ class StateStorageAdapter:
         self,
         gcs_bucket_name: Optional[str] = None,
         local_data_dir: Optional[Path] = None,
+        gcs_prefix: Optional[str] = None,
     ) -> None:
         env_bucket = (
             os.environ.get("SIRIX_GCS_BUCKET", "").strip()
@@ -179,6 +180,16 @@ class StateStorageAdapter:
         self.bucket_name: Optional[str] = (
             raw_bucket.removeprefix("gs://").strip("/") if raw_bucket else None
         )
+        raw_prefix = (
+            gcs_prefix
+            if gcs_prefix is not None
+            else os.environ.get("SIRIX_GCS_PREFIX", "")
+        )
+        clean_prefix = (raw_prefix or "").strip().strip("/")
+        if ".." in clean_prefix or "\\" in clean_prefix:
+            raise ValueError(f"Invalid SIRIX_GCS_PREFIX value: '{raw_prefix}'")
+        self.gcs_prefix: str = clean_prefix
+
         base_dir = Path(__file__).resolve().parent.parent
         self.local_data_dir: Path = (
             local_data_dir.resolve()
@@ -186,12 +197,22 @@ class StateStorageAdapter:
             else (base_dir / "data").resolve()
         )
         self.local_data_dir.mkdir(parents=True, exist_ok=True)
+        self._scoped_local_dir: Path = (
+            (self.local_data_dir / self.gcs_prefix).resolve()
+            if self.gcs_prefix
+            else self.local_data_dir
+        )
+        self._scoped_local_dir.mkdir(parents=True, exist_ok=True)
         self._gcs_client: Optional[Any] = None
 
     @property
     def storage_mode(self) -> Literal["gcs", "local_fallback"]:
         """Returns 'gcs' when SIRIX_GCS_BUCKET is configured, else 'local_fallback'."""
         return "gcs" if self.bucket_name else "local_fallback"
+
+    def _prefix_key(self, key: str) -> str:
+        clean = key.strip("/")
+        return f"{self.gcs_prefix}/{clean}" if self.gcs_prefix else clean
 
     def _get_gcs_bucket(self) -> Optional[Any]:
         if not self.bucket_name or gcs_storage is None:
@@ -213,11 +234,11 @@ class StateStorageAdapter:
 
     def _object_key(self, user_id: str, filename: str) -> str:
         clean_uid = self._sanitize_user_id(user_id)
-        return f"users/{clean_uid}/{filename}"
+        return self._prefix_key(f"users/{clean_uid}/{filename}")
 
     def _local_path(self, user_id: str, filename: str) -> Path:
         clean_uid = self._sanitize_user_id(user_id)
-        user_dir = self.local_data_dir / "users" / clean_uid
+        user_dir = self._scoped_local_dir / "users" / clean_uid
         user_dir.mkdir(parents=True, exist_ok=True)
         return user_dir / filename
 
@@ -249,15 +270,15 @@ class StateStorageAdapter:
 
     def write_user_json(self, user_id: str, filename: str, payload: Any) -> None:
         """
-        Writes JSON contract atomically to local `data/users/{user_id}/{filename}`
-        and uploads to `gs://{SIRIX_GCS_BUCKET}/users/{user_id}/{filename}` when configured.
+        Writes JSON contract atomically to local `data/[{prefix}/]users/{user_id}/{filename}`
+        and uploads to `gs://{SIRIX_GCS_BUCKET}/[{prefix}/]users/{user_id}/{filename}` when configured.
         """
         local_target = self._local_path(user_id, filename)
         self._write_json_atomically(local_target, payload)
 
-        # Also mirror primary user artifacts at root `data/{filename}` for convenience
+        # Also mirror primary user artifacts at scoped root for convenience
         if user_id == PRIMARY_SIRIX_USER_ID:
-            root_target = self.local_data_dir / filename
+            root_target = self._scoped_local_dir / filename
             self._write_json_atomically(root_target, payload)
 
         bucket = self._get_gcs_bucket()
@@ -280,17 +301,19 @@ class StateStorageAdapter:
 
     def write_root_json(self, object_name: str, payload: Any) -> None:
         """
-        Writes a canonical root/state JSON document atomically to local `data/{object_name}`
-        and uploads to GCS with E.1 Layer 1 `no-cache, no-store, must-revalidate, max-age=0`.
+        Writes a canonical root/state JSON document atomically to scoped local disk
+        and uploads to GCS under `SIRIX_GCS_PREFIX` (when configured) with
+        E.1 Layer 1 `no-cache, no-store, must-revalidate, max-age=0`.
         """
         clean_key = object_name.strip("/")
-        local_target = (self.local_data_dir / clean_key).resolve()
+        remote_key = self._prefix_key(clean_key)
+        local_target = (self._scoped_local_dir / clean_key).resolve()
         self._write_json_atomically(local_target, payload)
 
         bucket = self._get_gcs_bucket()
         if bucket is not None:
             try:
-                blob = bucket.blob(clean_key)
+                blob = bucket.blob(remote_key)
                 blob.cache_control = GCS_NO_CACHE_CONTROL
                 blob.upload_from_string(
                     json.dumps(payload, indent=2, ensure_ascii=False),
@@ -298,21 +321,25 @@ class StateStorageAdapter:
                 )
                 blob.cache_control = GCS_NO_CACHE_CONTROL
                 blob.patch()
-                logger.info(f"Uploaded gs://{self.bucket_name}/{clean_key}")
+                logger.info(f"Uploaded gs://{self.bucket_name}/{remote_key}")
             except Exception as exc:
                 logger.warning(
-                    f"GCS root upload warning for gs://{self.bucket_name}/{clean_key} (local copy saved): {exc}"
+                    f"GCS root upload warning for gs://{self.bucket_name}/{remote_key} (local copy saved): {exc}"
                 )
 
     def read_root_json(self, object_name: str) -> Optional[Any]:
         """
-        Reads a canonical root/state JSON document from GCS (preferred) or local `data/`.
+        Reads a canonical root/state JSON document from GCS (preferred) or scoped local disk.
+        When `SIRIX_GCS_PREFIX` is set (e.g. 'staging'), strictly isolates reads inside that
+        prefix and never falls back to unprefixed production state files.
         """
         clean_key = object_name.strip("/")
         basename = Path(clean_key).name
         bucket = self._get_gcs_bucket()
         if bucket is not None:
-            for candidate_key in dict.fromkeys([clean_key, basename]):
+            for candidate_key in dict.fromkeys(
+                [self._prefix_key(clean_key), self._prefix_key(basename)]
+            ):
                 try:
                     blob = bucket.blob(candidate_key)
                     if blob.exists():
@@ -322,9 +349,9 @@ class StateStorageAdapter:
 
         for local_candidate in dict.fromkeys(
             [
-                self.local_data_dir / clean_key,
-                self.local_data_dir / "state" / basename,
-                self.local_data_dir / basename,
+                self._scoped_local_dir / clean_key,
+                self._scoped_local_dir / "state" / basename,
+                self._scoped_local_dir / basename,
             ]
         ):
             if local_candidate.exists() and local_candidate.is_file():
@@ -333,9 +360,9 @@ class StateStorageAdapter:
 
     def read_user_json(self, user_id: str, filename: str) -> Optional[Any]:
         """
-        Reads `users/{user_id}/{filename}` from GCS if configured, falling back
-        to `users/{PRIMARY_SIRIX_USER_ID}/{filename}` for shared EOD telemetry contracts,
-        and then to local `data/users/{user_id}/{filename}` or `data/{filename}`.
+        Reads `[{prefix}/]users/{user_id}/{filename}` from GCS if configured, falling back
+        to `[{prefix}/]users/{PRIMARY_SIRIX_USER_ID}/{filename}` for shared EOD telemetry contracts,
+        and then to scoped local disk.
         """
         bucket = self._get_gcs_bucket()
         if bucket is not None:
@@ -361,7 +388,7 @@ class StateStorageAdapter:
             if primary_local.exists():
                 return json.loads(primary_local.read_text(encoding="utf-8"))
 
-        root_fallback = self.local_data_dir / filename
+        root_fallback = self._scoped_local_dir / filename
         if root_fallback.exists():
             return json.loads(root_fallback.read_text(encoding="utf-8"))
 

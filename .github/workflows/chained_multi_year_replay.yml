@@ -116,6 +116,11 @@ on:
         required: false
         type: string
         default: ''
+      publish_to_staging:
+        description: 'When true (with experiment_mode=true), publishes final 2026 state to isolated GCS staging/ prefix for sirix-platform-staging'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -316,4 +321,5 @@ jobs:
       champion_baseline_epoch_id: ${{ inputs.champion_baseline_epoch_id }}
       champion_baseline_run_id: ${{ inputs.champion_baseline_run_id }}
       is_final_year: true
+      publish_to_staging: ${{ inputs.publish_to_staging }}
     secrets: inherit

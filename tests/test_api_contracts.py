@@ -911,3 +911,113 @@ def test_search_and_deep_dive_return_three_lens_decisions_and_consensus(
     assert dd_data["consensus_lenses"] == ["balanced"]
 
 
+def test_staging_gcs_prefix_strict_isolation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Verifies that SIRIX_GCS_PREFIX='staging' isolates root state and user files
+    strictly under the staging namespace and never reads or mutates unprefixed
+    production state.
+    """
+    monkeypatch.delenv("SIRIX_GCS_BUCKET", raising=False)
+    monkeypatch.delenv("GCS_BUCKET_NAME", raising=False)
+    monkeypatch.delenv("SIRIX_GCS_PREFIX", raising=False)
+
+    prod_adapter = StateStorageAdapter(gcs_bucket_name=None, local_data_dir=tmp_path)
+    prod_adapter.write_root_json("state/virtual_portfolio.json", {"epoch_id": "PROD_ONLY"})
+    prod_adapter.write_user_json(PRIMARY_SIRIX_USER_ID, "preferences.json", {"env": "prod"})
+
+    staging_adapter = StateStorageAdapter(
+        gcs_bucket_name=None,
+        local_data_dir=tmp_path,
+        gcs_prefix="staging",
+    )
+    assert staging_adapter.gcs_prefix == "staging"
+    assert staging_adapter._prefix_key("state/virtual_portfolio.json") == "staging/state/virtual_portfolio.json"
+    assert staging_adapter._object_key(PRIMARY_SIRIX_USER_ID, "preferences.json") == (
+        f"staging/users/{PRIMARY_SIRIX_USER_ID}/preferences.json"
+    )
+
+    # Staging must NOT fall back to production files when staging files do not exist yet
+    assert staging_adapter.read_root_json("state/virtual_portfolio.json") is None
+    assert staging_adapter.read_user_json(PRIMARY_SIRIX_USER_ID, "preferences.json") is None
+
+    # Writing to staging must NOT alter production state
+    staging_adapter.write_root_json("state/virtual_portfolio.json", {"epoch_id": "ALPHA_6Y"})
+    assert staging_adapter.read_root_json("state/virtual_portfolio.json") == {"epoch_id": "ALPHA_6Y"}
+    assert prod_adapter.read_root_json("state/virtual_portfolio.json") == {"epoch_id": "PROD_ONLY"}
+
+    # Invalid path traversal prefix must fail loud
+    with pytest.raises(ValueError, match="Invalid SIRIX_GCS_PREFIX"):
+        StateStorageAdapter(gcs_bucket_name=None, local_data_dir=tmp_path, gcs_prefix="../prod")
+
+
+def test_publish_directory_to_staging_helper_and_safety_interlock(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+    from scripts.publish_to_staging_gcs import publish_directory_to_staging
+
+    monkeypatch.delenv("SIRIX_GCS_BUCKET", raising=False)
+    monkeypatch.delenv("GCS_BUCKET_NAME", raising=False)
+
+    exp_dir = tmp_path / "exp_artifact"
+    (exp_dir / "state").mkdir(parents=True)
+    (exp_dir / "state" / "virtual_portfolio.json").write_text(
+        json.dumps(_sample_v2_desk_virtual_portfolio()), encoding="utf-8"
+    )
+    (exp_dir / "state" / "equity_history.json").write_text(
+        json.dumps(
+            {
+                "points": [
+                    {
+                        "date": "2021-01-04",
+                        "sniper_nav": 100000.0,
+                        "balanced_nav": 100000.0,
+                        "trend_rider_nav": 100000.0,
+                        "benchmark_iwm_norm": 100.0,
+                    },
+                    {
+                        "date": "2026-12-14",
+                        "sniper_nav": 145000.0,
+                        "balanced_nav": 182000.0,
+                        "trend_rider_nav": 210000.0,
+                        "benchmark_iwm_norm": 124.5,
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    out_data_dir = tmp_path / "out_data"
+
+    # Empty prefix MUST be refused to protect Production root
+    with pytest.raises(ValueError, match="non-empty staging prefix"):
+        publish_directory_to_staging(
+            source_dir=exp_dir,
+            bucket_name=None,
+            gcs_prefix="",
+            local_data_dir=out_data_dir,
+        )
+
+    summary = publish_directory_to_staging(
+        source_dir=exp_dir,
+        bucket_name=None,
+        gcs_prefix="staging",
+        local_data_dir=out_data_dir,
+    )
+    assert summary["gcs_prefix"] == "staging"
+    assert summary["date_range"] == "2021-01-04 -> 2026-12-14"
+    assert summary["bars_count"] == 2
+    assert "staging/state/virtual_portfolio.json" in summary["uploaded_keys"]
+    assert "staging/state/equity_history.json" in summary["uploaded_keys"]
+    # Verify files landed ONLY under out_data/staging/state and NOT out_data/state
+    assert (out_data_dir / "staging" / "state" / "virtual_portfolio.json").is_file()
+    assert not (out_data_dir / "state" / "virtual_portfolio.json").exists()
+
+
+
+

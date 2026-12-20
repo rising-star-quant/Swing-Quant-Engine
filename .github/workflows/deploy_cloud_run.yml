@@ -14,12 +14,13 @@ on:
   workflow_dispatch:
     inputs:
       environment:
-        description: 'Target runtime environment for Cloud Run container'
+        description: 'Target runtime environment for Cloud Run container (staging deploys isolated sirix-platform-staging)'
         required: true
         type: choice
         default: production
         options:
           - production
+          - staging
           - sandbox
       min_instances:
         description: 'Minimum Cloud Run instances (0 = Scale-to-Zero free tier, 1 = always warm)'
@@ -36,7 +37,7 @@ on:
         default: false
 
 concurrency:
-  group: sirix-cloud-run-deploy
+  group: sirix-cloud-run-deploy-${{ github.event_name == 'workflow_dispatch' && github.event.inputs.environment || 'production' }}
   cancel-in-progress: false
 
 permissions:
@@ -104,20 +105,21 @@ jobs:
       GCP_PROJECT_ID_VAR: ${{ vars.GCP_PROJECT_ID }}
       GCP_PROJECT_ID_SECRET: ${{ secrets.GCP_PROJECT_ID }}
       GCP_REGION: ${{ vars.GCP_REGION || 'us-central1' }}
-      CLOUD_RUN_SERVICE: ${{ vars.CLOUD_RUN_SERVICE || 'sirix-platform' }}
+      CLOUD_RUN_SERVICE: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'staging') && (vars.CLOUD_RUN_STAGING_SERVICE || 'sirix-platform-staging') || (vars.CLOUD_RUN_SERVICE || 'sirix-platform') }}
       ARTIFACT_REGISTRY_REPO: ${{ vars.ARTIFACT_REGISTRY_REPO || 'sirix-containers' }}
       CLOUD_RUN_RUNTIME_SA: ${{ vars.CLOUD_RUN_RUNTIME_SA }}
       # Runtime environment & secrets injected safely into Cloud Run
       TARGET_ENVIRONMENT: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.environment || 'production' }}
       MIN_INSTANCES: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.min_instances || '0' }}
       SIRIX_GCS_BUCKET: ${{ vars.SIRIX_GCS_BUCKET || vars.GCS_BUCKET_NAME || secrets.SIRIX_GCS_BUCKET || secrets.GCS_BUCKET_NAME || 'sirix-quant-state-prod' }}
+      SIRIX_GCS_PREFIX: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'staging') && 'staging' || '' }}
       SIRIX_CORS_ORIGINS: ${{ vars.SIRIX_CORS_ORIGINS || '' }}
       JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY }}
       INTERNAL_SCHEDULER_TOKEN: ${{ secrets.INTERNAL_SCHEDULER_TOKEN }}
       SIRIX_DEFAULT_PASSWORD: ${{ secrets.SIRIX_DEFAULT_PASSWORD }}
       ADMIN_PASSWORD_HASH: ${{ secrets.ADMIN_PASSWORD_HASH }}
-      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      TELEGRAM_BOT_TOKEN: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'staging') && '' || secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'staging') && '' || secrets.TELEGRAM_CHAT_ID }}
 
     steps:
       - name: Checkout Repository
@@ -234,9 +236,11 @@ jobs:
           # Using --update-env-vars preserves any additional variables/secrets configured directly in Cloud Run.
           ENV_PAIRS=(
             "ENVIRONMENT=${TARGET_ENVIRONMENT}"
+            "TARGET_ENVIRONMENT=${TARGET_ENVIRONMENT}"
             "DRY_RUN=false"
             "SIRIX_GCS_BUCKET=${SIRIX_GCS_BUCKET}"
             "GCS_BUCKET_NAME=${SIRIX_GCS_BUCKET}"
+            "SIRIX_GCS_PREFIX=${SIRIX_GCS_PREFIX}"
             "SIRIX_COOKIE_SECURE=true"
           )
 
@@ -354,11 +358,13 @@ jobs:
             echo "| Field | Value |"
             echo "| :--- | :--- |"
             echo "| **Service** | \`${CLOUD_RUN_SERVICE}\` |"
+            echo "| **Environment** | \`${TARGET_ENVIRONMENT}\` |"
             echo "| **Region** | \`${GCP_REGION}\` |"
             echo "| **Revision** | \`${{ steps.deploy.outputs.revision }}\` |"
             echo "| **Live URL** | ${{ steps.deploy.outputs.service_url }} |"
             echo "| **Image** | \`${{ steps.gcp_meta.outputs.image_tag }}\` |"
             echo "| **GCS Bucket** | \`${SIRIX_GCS_BUCKET}\` |"
+            echo "| **GCS Prefix** | \`${SIRIX_GCS_PREFIX:-<root/prod>}\` |"
             echo "| **Min Instances** | \`${MIN_INSTANCES}\` (Scale-to-Zero when 0) |"
             echo "| **Commit** | \`${GITHUB_SHA}\` |"
           } >> "${GITHUB_STEP_SUMMARY}"
