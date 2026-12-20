@@ -129,6 +129,11 @@ on:
         required: false
         type: boolean
         default: false
+      publish_to_staging:
+        description: 'When true alongside experiment_mode=true and is_final_year=true, publishes final state to isolated staging/ GCS prefix'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -292,6 +297,19 @@ jobs:
           path: data/experiments/${{ inputs.epoch_id }}
           retention-days: 90
           if-no-files-found: error
+
+      - name: Stage 4C — Publish Final 6-Year Experiment State to Staging GCS
+        if: ${{ success() && inputs.experiment_mode && inputs.is_final_year && inputs.publish_to_staging }}
+        env:
+          PYTHONPATH: .
+          SIRIX_GCS_BUCKET: ${{ vars.SIRIX_GCS_BUCKET || vars.GCS_BUCKET_NAME || secrets.SIRIX_GCS_BUCKET || secrets.GCS_BUCKET_NAME || 'sirix-quant-state-prod' }}
+          REPLAY_EPOCH_ID: ${{ inputs.epoch_id }}
+        run: |
+          python scripts/publish_to_staging_gcs.py \
+            --source-dir "data/experiments/${REPLAY_EPOCH_ID}" \
+            --bucket "${SIRIX_GCS_BUCKET}" \
+            --gcs-prefix "staging" \
+            --summary-file "${GITHUB_STEP_SUMMARY}"
 
       - name: Stage 5 — Final Production Cutover Git Commit & Cache Invalidation
         if: ${{ success() && !inputs.experiment_mode && inputs.is_final_year }}

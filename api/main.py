@@ -1170,7 +1170,9 @@ async def healthz(
     return {
         "status": "ok",
         "service": "sirix-telemetry-api",
+        "environment": _resolve_runtime_environment(),
         "storage_mode": storage.storage_mode,
+        "gcs_prefix": storage.gcs_prefix,
         "zero_override_enforced": True,
     }
 
@@ -3143,7 +3145,12 @@ from fastapi.responses import FileResponse, HTMLResponse
 @app.get("/api/health", status_code=200)
 @app.get("/healthz", status_code=200)
 async def sirix_health_check() -> dict[str, str]:
-    return {"status": "ok", "service": "sirix-unified-api"}
+    return {
+        "status": "ok",
+        "service": "sirix-unified-api",
+        "environment": _resolve_runtime_environment(),
+        "gcs_prefix": (os.environ.get("SIRIX_GCS_PREFIX") or "").strip().strip("/"),
+    }
 
 _STATIC_GUI_DIR = Path("/app/static_gui").resolve()
 

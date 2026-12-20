@@ -1,0 +1,119 @@
+name: SIRIX — Publish Alpha-Test Artifact to Staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: 'GitHub Actions Run ID of a completed 6-year Chained Replay run (e.g. 50531199840)'
+        required: true
+        type: string
+      artifact_name:
+        description: 'Optional exact artifact name (leave blank to auto-select the final 2026 chained-state artifact from source_run_id)'
+        required: false
+        type: string
+        default: ''
+      staging_prefix:
+        description: 'Target GCS prefix inside SIRIX_GCS_BUCKET (must be non-empty, default: staging)'
+        required: false
+        type: string
+        default: 'staging'
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+
+concurrency:
+  group: sirix-staging-publish
+  cancel-in-progress: false
+
+jobs:
+  publish-staging:
+    name: Promote 6-Year Alpha-Test Artifact to Staging GCS
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+      SIRIX_GCS_BUCKET: ${{ vars.SIRIX_GCS_BUCKET || vars.GCS_BUCKET_NAME || secrets.SIRIX_GCS_BUCKET || secrets.GCS_BUCKET_NAME || 'sirix-quant-state-prod' }}
+      STAGING_PREFIX: ${{ inputs.staging_prefix || 'staging' }}
+      SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+      REQUESTED_ARTIFACT: ${{ inputs.artifact_name }}
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Validate Staging Prefix Safety Interlock
+        run: |
+          set -euo pipefail
+          CLEAN_PREFIX="$(echo "${STAGING_PREFIX}" | xargs | sed 's:^/*::; s:/*$::')"
+          if [ -z "${CLEAN_PREFIX}" ] || [ "${CLEAN_PREFIX}" = "prod" ] || [ "${CLEAN_PREFIX}" = "production" ]; then
+            echo "::error::Refusing to publish to empty or production prefix ('${CLEAN_PREFIX}')."
+            exit 1
+          fi
+          echo "Verified isolated target prefix: gs://${SIRIX_GCS_BUCKET}/${CLEAN_PREFIX}/state/"
+
+      - name: Resolve Target Artifact Name from Source Run
+        id: resolve_artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ -n "${REQUESTED_ARTIFACT}" ]; then
+            echo "artifact_name=${REQUESTED_ARTIFACT}" >> "${GITHUB_OUTPUT}"
+            echo "Using explicitly specified artifact: ${REQUESTED_ARTIFACT}"
+            exit 0
+          fi
+
+          ARTIFACT_NAME="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${SOURCE_RUN_ID}/artifacts" \
+            --jq '[.artifacts[] | select(.expired == false and (.name | startswith("chained-state-")))] | sort_by(.name) | last | .name // ""')"
+
+          if [ -z "${ARTIFACT_NAME}" ]; then
+            echo "::error::No unexpired chained-state-* artifact found in run ${SOURCE_RUN_ID}. Pass artifact_name explicitly or check run completion."
+            exit 1
+          fi
+          echo "artifact_name=${ARTIFACT_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "Auto-selected final artifact: ${ARTIFACT_NAME}"
+
+      - name: Download Alpha-Test Artifact from Run ${{ inputs.source_run_id }}
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.resolve_artifact.outputs.artifact_name }}
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+          path: /tmp/sirix_staging_artifact
+
+      - name: Authenticate to Google Cloud via Workload Identity Federation (OIDC)
+        if: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Authenticate to Google Cloud via Service Account Key (Fallback)
+        if: ${{ (vars.GCP_WORKLOAD_IDENTITY_PROVIDER == '' || vars.GCP_SERVICE_ACCOUNT == '') && env.GCP_SA_KEY != '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Set Up Python 3.11 & Install GCS Dependencies
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: requirements-api.txt
+
+      - name: Install Minimal Dependencies
+        run: pip install -q -r requirements-api.txt
+
+      - name: Validate & Upload State to Staging GCS Prefix
+        env:
+          PYTHONPATH: .
+        run: |
+          python scripts/publish_to_staging_gcs.py \
+            --source-dir /tmp/sirix_staging_artifact \
+            --bucket "${SIRIX_GCS_BUCKET}" \
+            --gcs-prefix "${STAGING_PREFIX}" \
+            --summary-file "${GITHUB_STEP_SUMMARY}"
