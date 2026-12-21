@@ -1,9 +1,9 @@
 {
-  "last_successful_eod_timestamp": "2026-12-18T01:03:47.101016Z",
-  "last_updated_utc": "2026-12-18T01:03:47.101016Z",
+  "last_successful_eod_timestamp": "2026-12-21T21:23:23.254978Z",
+  "last_updated_utc": "2026-12-21T21:23:23.254978Z",
   "eod_status": "HEALTHY",
-  "trading_date": "2026-12-17",
-  "last_trading_date_processed": "2026-12-17",
+  "trading_date": "2026-12-21",
+  "last_trading_date_processed": "2026-12-21",
   "active_data_provider": "alpaca",
   "alpaca_data_feed": "iex",
   "current_portfolio_heat_pct": 0.0,
@@ -14,5 +14,5 @@
   "passed_tests_count": 0,
   "final_stage_count": 0,
   "opened_count": 0,
-  "closed_count": 2
+  "closed_count": 0
 }

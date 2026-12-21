@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "epoch_id": "EPOCH_PROD_V2_1Y",
   "state_revision_id": "433b8f9b-8321-40f7-92bb-61e139ac2702",
-  "last_updated_utc": "2026-12-18T01:03:47.097029Z",
+  "last_updated_utc": "2026-12-21T21:23:23.242852Z",
   "index_registry": {
     "RUT_2000": {
       "index_id": "RUT_2000",
@@ -74,7 +74,7 @@
       "user_id": "00000000-0000-4000-8000-000000000001",
       "portfolio_name": "SIRIX 🎯 Sniper (EPOCH_PROD_V2_1Y)",
       "lens_id": "sniper",
-      "as_of_date": "2026-12-17",
+      "as_of_date": "2026-12-21",
       "cash_balance": 107878.85,
       "total_equity": 107878.85,
       "peak_equity": 122213.26,
@@ -103,7 +103,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 2372.54,
           "realized_pnl_pct": 0.22281,
-          "realized_r_multiple": 2.375
+          "realized_r_multiple": 2.375,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "27ade62e-6587-4caa-9e03-8acc60d69e37",
@@ -120,7 +122,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -186.92,
           "realized_pnl_pct": -0.01087,
-          "realized_r_multiple": -0.187
+          "realized_r_multiple": -0.187,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "529bcde8-37c3-4936-b5a7-55c97597de4a",
@@ -137,7 +141,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -947.85,
           "realized_pnl_pct": -0.054606,
-          "realized_r_multiple": -0.922
+          "realized_r_multiple": -0.922,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "649f62ec-8c3e-44ed-b725-e3c0ea73aa27",
@@ -154,7 +160,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 268.47,
           "realized_pnl_pct": 0.026442,
-          "realized_r_multiple": 0.271
+          "realized_r_multiple": 0.271,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "fad87266-97e7-43ae-959d-b50cb6ef56f6",
@@ -171,7 +179,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": -303.28,
           "realized_pnl_pct": -0.012299,
-          "realized_r_multiple": -0.512
+          "realized_r_multiple": -0.512,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "cf1c9aef-1116-4ce0-93e0-a2d70a557fbb",
@@ -188,7 +198,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1009.58,
           "realized_pnl_pct": -0.071337,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "b232fd21-d15b-4cf6-9b3e-eb48ea324893",
@@ -205,7 +217,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1009.57,
           "realized_pnl_pct": -0.05058,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "41093e14-ae45-4fce-94c9-a361037614a1",
@@ -222,7 +236,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1010.45,
           "realized_pnl_pct": -0.080804,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "51968830-c893-4e7a-af02-1290d2d5d490",
@@ -239,7 +255,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 2300.14,
           "realized_pnl_pct": 0.366848,
-          "realized_r_multiple": 2.333
+          "realized_r_multiple": 2.333,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "426d5a31-f43f-4447-a8b8-341943cb36a8",
@@ -256,7 +274,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 556.67,
           "realized_pnl_pct": 0.07669,
-          "realized_r_multiple": 0.548
+          "realized_r_multiple": 0.548,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "9330a571-309a-4512-aaa0-4550aa07f0f8",
@@ -273,7 +293,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 2300.68,
           "realized_pnl_pct": 0.177858,
-          "realized_r_multiple": 2.333
+          "realized_r_multiple": 2.333,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "e3a2b96d-afea-49ca-8575-9684e319ea5e",
@@ -290,7 +312,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -233.79,
           "realized_pnl_pct": -0.012623,
-          "realized_r_multiple": -0.234
+          "realized_r_multiple": -0.234,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "247da6a1-45ed-46d8-9d7b-ebc91c341abf",
@@ -307,7 +331,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 2396.13,
           "realized_pnl_pct": 0.101627,
-          "realized_r_multiple": 2.333
+          "realized_r_multiple": 2.333,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "47b6892f-7ceb-402a-a48e-62c337eba8a3",
@@ -324,7 +350,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 2368.56,
           "realized_pnl_pct": 0.097684,
-          "realized_r_multiple": 2.333
+          "realized_r_multiple": 2.333,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "506a1310-2666-419d-a077-cb0a2d30933d",
@@ -341,7 +369,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 2480.92,
           "realized_pnl_pct": 0.138745,
-          "realized_r_multiple": 2.333
+          "realized_r_multiple": 2.333,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "b6a9102c-0a04-47e2-b855-604531b97448",
@@ -358,7 +388,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 1405.95,
           "realized_pnl_pct": 0.07669,
-          "realized_r_multiple": 1.322
+          "realized_r_multiple": 1.322,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "a5a7b751-46b8-4dc2-bb9c-cf409e07a0de",
@@ -375,7 +407,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 707.6,
           "realized_pnl_pct": 0.028367,
-          "realized_r_multiple": 0.672
+          "realized_r_multiple": 0.672,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "27a8d79f-8674-40d0-8c00-7e93ef498162",
@@ -392,7 +426,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 4209.03,
           "realized_pnl_pct": 0.375928,
-          "realized_r_multiple": 3.756
+          "realized_r_multiple": 3.756,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "06deb5c3-8874-43cf-b94d-8af0ba797de9",
@@ -409,7 +445,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -810.0,
           "realized_pnl_pct": -0.028721,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "4a90d09f-94b1-4984-9c5e-e03be13f066c",
@@ -426,7 +464,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 684.57,
           "realized_pnl_pct": 0.028715,
-          "realized_r_multiple": 0.616
+          "realized_r_multiple": 0.616,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "c1e97f2a-4d6e-4080-933e-eda24ee5a794",
@@ -443,7 +483,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1152.88,
           "realized_pnl_pct": -0.046805,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "1d2e814d-c5f8-418f-ab9c-2db78aa6e8e8",
@@ -460,7 +502,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 2665.84,
           "realized_pnl_pct": 0.097328,
-          "realized_r_multiple": 2.334
+          "realized_r_multiple": 2.334,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "62a39493-c0ee-40b9-8c84-45a159569f10",
@@ -477,7 +521,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -471.47,
           "realized_pnl_pct": -0.038694,
-          "realized_r_multiple": -0.422
+          "realized_r_multiple": -0.422,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "07d83370-2302-4ed0-8ec7-72466d045fc0",
@@ -494,7 +540,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1125.18,
           "realized_pnl_pct": -0.041145,
-          "realized_r_multiple": -0.953
+          "realized_r_multiple": -0.953,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "254031d3-73cf-48c4-b8d2-4ba113405811",
@@ -511,7 +559,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": -540.8,
           "realized_pnl_pct": -0.02,
-          "realized_r_multiple": -0.475
+          "realized_r_multiple": -0.475,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "f7aadfee-5e7a-4dfa-af93-181e63b991a0",
@@ -528,7 +578,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1163.78,
           "realized_pnl_pct": -0.047958,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "01f412f1-3cf9-481f-b5c1-38643f8f78f2",
@@ -545,7 +597,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 1495.52,
           "realized_pnl_pct": 0.05184,
-          "realized_r_multiple": 2.333
+          "realized_r_multiple": 2.333,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "094bdb14-7688-4ac3-b480-a4ee0c4af594",
@@ -562,7 +616,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1153.68,
           "realized_pnl_pct": -0.047804,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "8bd4e16b-072d-4fed-a16e-3a56b9a1fda4",
@@ -579,7 +635,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1161.82,
           "realized_pnl_pct": -0.041424,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "c4aa4640-5d87-40df-8d78-69e57a8b2d48",
@@ -596,7 +654,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1134.74,
           "realized_pnl_pct": -0.071497,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "1974ebdb-7bda-4ca2-8a9e-7dcbe9a08343",
@@ -613,7 +673,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1138.95,
           "realized_pnl_pct": -0.045138,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "96303e32-2751-411d-917f-3623d2d4665a",
@@ -630,7 +692,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -744.53,
           "realized_pnl_pct": -0.025605,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "608b2071-5444-49c7-a1aa-74283e9f72d1",
@@ -647,7 +711,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1161.88,
           "realized_pnl_pct": -0.065661,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "1342afc9-50d4-49e7-b150-ff78f40bfa27",
@@ -664,7 +730,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 93.55,
           "realized_pnl_pct": 0.010522,
-          "realized_r_multiple": 0.169
+          "realized_r_multiple": 0.169,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "7f465c1f-e185-4eef-bb67-f1c76bb9157f",
@@ -681,7 +749,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": -71.87,
           "realized_pnl_pct": -0.023175,
-          "realized_r_multiple": -0.235
+          "realized_r_multiple": -0.235,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "48fe03a5-bcff-4cce-9adf-85f461113365",
@@ -698,7 +768,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 137.23,
           "realized_pnl_pct": 0.010575,
-          "realized_r_multiple": 0.25
+          "realized_r_multiple": 0.25,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "8419b294-cd6b-4851-8b86-17abc8dd354c",
@@ -715,7 +787,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -547.92,
           "realized_pnl_pct": -0.050852,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "d80944b4-3c38-440d-8e99-7d79cf467eb1",
@@ -732,7 +806,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -299.17,
           "realized_pnl_pct": -0.04488,
-          "realized_r_multiple": -0.545
+          "realized_r_multiple": -0.545,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "bf0a67c1-67e3-476d-8963-d90ee13da167",
@@ -749,7 +825,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 1280.18,
           "realized_pnl_pct": 0.184146,
-          "realized_r_multiple": 2.333
+          "realized_r_multiple": 2.333,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "348f8731-8ea5-433e-b103-f57aeb16544f",
@@ -766,7 +844,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 56.71,
           "realized_pnl_pct": 0.010437,
-          "realized_r_multiple": 0.109
+          "realized_r_multiple": 0.109,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "1103caa2-8303-40af-904c-25561f6a1eee",
@@ -783,7 +863,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -575.46,
           "realized_pnl_pct": -0.087121,
-          "realized_r_multiple": -1.046
+          "realized_r_multiple": -1.046,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "7ed154bb-914e-4af2-9f45-5a2c57efb9d5",
@@ -800,7 +882,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -545.89,
           "realized_pnl_pct": -0.050362,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "abd150ad-31d5-4ac6-8fae-a0a6a6f0711b",
@@ -817,7 +901,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 169.63,
           "realized_pnl_pct": 0.033675,
-          "realized_r_multiple": 0.317
+          "realized_r_multiple": 0.317,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "5ac7bc4a-eddc-4bbe-9e7c-466074bbdfd4",
@@ -834,7 +920,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -547.01,
           "realized_pnl_pct": -0.060665,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "74d00907-3c2a-4a0c-926a-7977bc91a8c2",
@@ -851,7 +939,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 1261.09,
           "realized_pnl_pct": 0.080101,
-          "realized_r_multiple": 2.333
+          "realized_r_multiple": 2.333,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "105f3096-5388-4b4c-86f2-81f83f40a70a",
@@ -868,7 +958,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 1268.79,
           "realized_pnl_pct": 0.077745,
-          "realized_r_multiple": 2.333
+          "realized_r_multiple": 2.333,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "1bf46af2-d81b-4fd9-ab7c-ad8742c229cb",
@@ -885,7 +977,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 1287.01,
           "realized_pnl_pct": 0.106651,
-          "realized_r_multiple": 2.333
+          "realized_r_multiple": 2.333,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "ee842370-e10f-4162-ba96-61547b7a0904",
@@ -902,7 +996,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 2620.97,
           "realized_pnl_pct": 0.214057,
-          "realized_r_multiple": 2.333
+          "realized_r_multiple": 2.333,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "22154735-efac-4820-8e1a-46648945cc27",
@@ -919,7 +1015,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1150.2,
           "realized_pnl_pct": -0.094296,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "c451ddc3-d3da-4863-8b0c-ff3ab8fa11fd",
@@ -936,7 +1034,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -2492.43,
           "realized_pnl_pct": -0.099221,
-          "realized_r_multiple": -2.175
+          "realized_r_multiple": -2.175,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "1e8b038b-0968-4ad7-96a2-69a2f2659795",
@@ -953,7 +1053,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 2738.56,
           "realized_pnl_pct": 0.209534,
-          "realized_r_multiple": 2.391
+          "realized_r_multiple": 2.391,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "1dcab91f-f3e7-4916-adf9-04a3038c92b9",
@@ -970,7 +1072,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 187.11,
           "realized_pnl_pct": 0.012966,
-          "realized_r_multiple": 0.341
+          "realized_r_multiple": 0.341,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "68d17445-825b-415a-947d-2bb23c0a2f9f",
@@ -987,7 +1091,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 2664.14,
           "realized_pnl_pct": 0.273575,
-          "realized_r_multiple": 2.333
+          "realized_r_multiple": 2.333,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "1daede50-bbd6-4d17-bb7d-6b4f69a7975c",
@@ -1004,7 +1110,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 3093.3,
           "realized_pnl_pct": 0.189016,
-          "realized_r_multiple": 2.666
+          "realized_r_multiple": 2.666,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "870d36bc-176b-49f0-b67b-8164e4935378",
@@ -1021,7 +1129,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -295.64,
           "realized_pnl_pct": -0.021234,
-          "realized_r_multiple": -0.253
+          "realized_r_multiple": -0.253,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "2491aa54-96fe-488b-8e96-0c62f22fddcd",
@@ -1038,7 +1148,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1308.3,
           "realized_pnl_pct": -0.122745,
-          "realized_r_multiple": -1.071
+          "realized_r_multiple": -1.071,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "902a720d-8502-4ba2-aae3-7686d712380b",
@@ -1055,7 +1167,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1186.64,
           "realized_pnl_pct": -0.066892,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "d8990a15-5c2f-4de0-a941-08c3734af2d9",
@@ -1072,7 +1186,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 1105.95,
           "realized_pnl_pct": 0.039703,
-          "realized_r_multiple": 1.046
+          "realized_r_multiple": 1.046,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "df1f2399-f9a8-4f54-a4f7-73ebaaddeb94",
@@ -1089,7 +1205,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1270.02,
           "realized_pnl_pct": -0.061957,
-          "realized_r_multiple": -1.078
+          "realized_r_multiple": -1.078,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "b0a6e38d-2578-4f12-b941-8a0cf71153c6",
@@ -1106,7 +1224,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1210.65,
           "realized_pnl_pct": -0.073899,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "389c0e01-27fd-4b61-904f-c0a5a7b55a1e",
@@ -1123,7 +1243,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1186.72,
           "realized_pnl_pct": -0.042964,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "125e5089-a315-42ee-838d-c1592f2d186b",
@@ -1140,7 +1262,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -668.25,
           "realized_pnl_pct": -0.036981,
-          "realized_r_multiple": -0.576
+          "realized_r_multiple": -0.576,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "8dd65ec8-371c-4c2d-acb6-236e3c28cfb9",
@@ -1157,7 +1281,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 2397.95,
           "realized_pnl_pct": 0.254643,
-          "realized_r_multiple": 2.052
+          "realized_r_multiple": 2.052,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "20013ee5-3e6a-4127-bb0e-e02b40e5e3af",
@@ -1174,7 +1300,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1700.0,
           "realized_pnl_pct": -0.115354,
-          "realized_r_multiple": -1.444
+          "realized_r_multiple": -1.444,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "9dc00f87-e0f7-4816-887c-9a27c251f3e4",
@@ -1191,7 +1319,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 682.89,
           "realized_pnl_pct": 0.026331,
-          "realized_r_multiple": 0.587
+          "realized_r_multiple": 0.587,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "f199369b-4840-4ee5-9dbd-a97303876971",
@@ -1208,7 +1338,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -880.87,
           "realized_pnl_pct": -0.042003,
-          "realized_r_multiple": -0.753
+          "realized_r_multiple": -0.753,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "5f50c786-97ce-451a-a45c-55dbfa5292cd",
@@ -1225,7 +1357,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -843.79,
           "realized_pnl_pct": -0.046218,
-          "realized_r_multiple": -0.724
+          "realized_r_multiple": -0.724,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "08662ef7-444e-41b7-9c79-735382453ade",
@@ -1242,7 +1376,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1256.1,
           "realized_pnl_pct": -0.127351,
-          "realized_r_multiple": -1.093
+          "realized_r_multiple": -1.093,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "fdabb3b2-c289-47d5-9331-d95d0579a811",
@@ -1259,7 +1395,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -563.6,
           "realized_pnl_pct": -0.06348,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "bb027091-9222-4428-9f83-be7800bebf26",
@@ -1276,7 +1414,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -127.94,
           "realized_pnl_pct": -0.012829,
-          "realized_r_multiple": -0.226
+          "realized_r_multiple": -0.226,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "0c1e6c79-4c6e-498b-92d4-15b30f523094",
@@ -1293,7 +1433,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -383.99,
           "realized_pnl_pct": -0.0569,
-          "realized_r_multiple": -0.681
+          "realized_r_multiple": -0.681,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "cf59a421-e303-434a-bb3b-e6daa45747ea",
@@ -1310,7 +1452,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -564.74,
           "realized_pnl_pct": -0.076255,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "222b066d-8119-4a8a-80e4-a00548cb7b2f",
@@ -1327,7 +1471,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -565.32,
           "realized_pnl_pct": -0.056086,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "6006e205-0f12-483b-9be3-d1f83d523810",
@@ -1344,7 +1490,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -552.47,
           "realized_pnl_pct": -0.110835,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "814a4a42-bc06-4726-b74d-85043918f58a",
@@ -1361,7 +1509,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 1283.97,
           "realized_pnl_pct": 0.106352,
-          "realized_r_multiple": 2.333
+          "realized_r_multiple": 2.333,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "938074d2-fb92-4228-81e2-7df60f2d701b",
@@ -1378,7 +1528,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -541.33,
           "realized_pnl_pct": -0.033335,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "0815ae71-1136-460c-bf4f-151dc12ee923",
@@ -1395,7 +1547,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1116.72,
           "realized_pnl_pct": -0.097781,
-          "realized_r_multiple": -2.025
+          "realized_r_multiple": -2.025,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "b5f02973-6837-4a13-aeb9-f0e14eb94008",
@@ -1412,7 +1566,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -523.9,
           "realized_pnl_pct": -0.030262,
-          "realized_r_multiple": -0.952
+          "realized_r_multiple": -0.952,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "44ec7bb9-3055-47a1-91f4-e4142584a386",
@@ -1429,7 +1585,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 770.64,
           "realized_pnl_pct": 0.060182,
-          "realized_r_multiple": 1.421
+          "realized_r_multiple": 1.421,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "70eb6d19-1d4d-46df-8ceb-9557746bff2a",
@@ -1446,7 +1604,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -460.83,
           "realized_pnl_pct": -0.080907,
-          "realized_r_multiple": -0.899
+          "realized_r_multiple": -0.899,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "3496255c-91a8-4329-85b9-fe41bcae1691",
@@ -1463,7 +1623,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -633.27,
           "realized_pnl_pct": -0.090172,
-          "realized_r_multiple": -1.204
+          "realized_r_multiple": -1.204,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "e74ab6da-6152-4f06-8bc4-7ce57a5ecfa0",
@@ -1480,7 +1642,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 1273.57,
           "realized_pnl_pct": 0.106305,
-          "realized_r_multiple": 2.333
+          "realized_r_multiple": 2.333,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "2914d935-e337-48a9-8ebb-ae86a163ccf2",
@@ -1497,7 +1661,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -552.49,
           "realized_pnl_pct": -0.097773,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "5fd32801-d9b0-4844-9c5f-9cf72b77ae47",
@@ -1514,7 +1680,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 818.71,
           "realized_pnl_pct": 0.030097,
-          "realized_r_multiple": 1.545
+          "realized_r_multiple": 1.545,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "dc2a35c6-bc2e-4028-ae3f-5242478f6644",
@@ -1531,7 +1699,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 1273.87,
           "realized_pnl_pct": 0.224831,
-          "realized_r_multiple": 2.333
+          "realized_r_multiple": 2.333,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "57f65b77-1018-4ab5-ab0c-13fadce4a117",
@@ -1548,7 +1718,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 1291.68,
           "realized_pnl_pct": 0.249215,
-          "realized_r_multiple": 2.333
+          "realized_r_multiple": 2.333,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "878854e8-0693-45e1-82f1-ee540079feea",
@@ -1565,7 +1737,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -566.46,
           "realized_pnl_pct": -0.100162,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "7b851f7b-6668-4231-aa1b-fb970a9f902f",
@@ -1582,7 +1756,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -274.49,
           "realized_pnl_pct": -0.041191,
-          "realized_r_multiple": -0.496
+          "realized_r_multiple": -0.496,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "f2a083a2-29d5-4dce-aa98-ff0505d106a9",
@@ -1599,7 +1775,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -539.13,
           "realized_pnl_pct": -0.07593,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "d30aec57-253f-4481-90ce-ff997eb440b3",
@@ -1616,7 +1794,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -469.21,
           "realized_pnl_pct": -0.045169,
-          "realized_r_multiple": -0.85
+          "realized_r_multiple": -0.85,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "14173011-c939-42b5-8cd3-8b1e46edb395",
@@ -1633,7 +1813,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -613.39,
           "realized_pnl_pct": -0.099701,
-          "realized_r_multiple": -1.095
+          "realized_r_multiple": -1.095,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "a4c0f73d-f49c-48f2-9f17-e1e09067fe69",
@@ -1650,7 +1832,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -544.21,
           "realized_pnl_pct": -0.031769,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "f8c3c3ad-a9bb-4bf7-b1aa-ff4a8ac59501",
@@ -1667,7 +1851,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -550.56,
           "realized_pnl_pct": -0.098421,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "f48bfad5-338e-48ae-be18-e4ef5ca5d483",
@@ -1684,7 +1870,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -114.06,
           "realized_pnl_pct": -0.006912,
-          "realized_r_multiple": -0.206
+          "realized_r_multiple": -0.206,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "fa08c97c-c270-438c-b33d-38ebc4d51d09",
@@ -1701,7 +1889,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -61.86,
           "realized_pnl_pct": -0.010236,
-          "realized_r_multiple": -0.113
+          "realized_r_multiple": -0.113,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "df52340a-5f15-453e-aee5-486146dadfe0",
@@ -1718,7 +1908,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -548.21,
           "realized_pnl_pct": -0.112755,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "7b371c80-ba49-4c85-a41b-f7ef11e8624a",
@@ -1735,7 +1927,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 253.58,
           "realized_pnl_pct": 0.01869,
-          "realized_r_multiple": 0.463
+          "realized_r_multiple": 0.463,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "63127fe2-5b1c-40f3-a352-44cd63a57f51",
@@ -1752,7 +1946,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -635.36,
           "realized_pnl_pct": -0.0652,
-          "realized_r_multiple": -1.164
+          "realized_r_multiple": -1.164,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "5684189e-af26-455c-9f03-6ed4bcfa93e3",
@@ -1769,7 +1965,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -546.74,
           "realized_pnl_pct": -0.073396,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "20ca87e5-796c-4a38-9a74-2066b9d577cd",
@@ -1786,7 +1984,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 845.97,
           "realized_pnl_pct": 0.104131,
-          "realized_r_multiple": 1.546
+          "realized_r_multiple": 1.546,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "e25f464c-57a8-496a-bc9c-ce29b15db3a1",
@@ -1803,7 +2003,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 1273.9,
           "realized_pnl_pct": 0.143857,
-          "realized_r_multiple": 2.333
+          "realized_r_multiple": 2.333,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "38d1b02a-d61f-4162-9383-1c6294d85085",
@@ -1820,7 +2022,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1035.86,
           "realized_pnl_pct": -0.092858,
-          "realized_r_multiple": -1.884
+          "realized_r_multiple": -1.884,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "9d83ea4b-8027-4c24-a97e-0c77385f2198",
@@ -1837,7 +2041,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 508.56,
           "realized_pnl_pct": 0.030727,
-          "realized_r_multiple": 0.943
+          "realized_r_multiple": 0.943,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "7737b35c-077d-41d0-a240-0cd653cb6ded",
@@ -1854,7 +2060,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 399.0,
           "realized_pnl_pct": 0.050715,
-          "realized_r_multiple": 0.738
+          "realized_r_multiple": 0.738,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "49da262a-ed5e-417d-9411-4589a56c0597",
@@ -1871,7 +2079,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -534.92,
           "realized_pnl_pct": -0.056903,
-          "realized_r_multiple": -0.968
+          "realized_r_multiple": -0.968,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "0aa37dd7-8fb0-49b1-8e39-2323689221f5",
@@ -1888,7 +2098,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -173.5,
           "realized_pnl_pct": -0.020982,
-          "realized_r_multiple": -0.317
+          "realized_r_multiple": -0.317,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "34e1d83c-e48e-46b4-a465-6df587b100a0",
@@ -1905,7 +2117,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 1282.05,
           "realized_pnl_pct": 0.251998,
-          "realized_r_multiple": 2.334
+          "realized_r_multiple": 2.334,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "deea13e4-9703-4b77-abc4-df9e09f5c4f6",
@@ -1922,7 +2136,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -547.23,
           "realized_pnl_pct": -0.073468,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "2a1ead11-ce98-4b3d-b12f-a4f03e45a934",
@@ -1939,7 +2155,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -550.76,
           "realized_pnl_pct": -0.101992,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "b150b69a-a1e2-4f72-8287-2a62e40e3dc0",
@@ -1956,7 +2174,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -248.85,
           "realized_pnl_pct": -0.02263,
-          "realized_r_multiple": -0.454
+          "realized_r_multiple": -0.454,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "a4e7555c-f772-47e9-8be6-02b972dea346",
@@ -1973,7 +2193,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -14.1,
           "realized_pnl_pct": -0.002462,
-          "realized_r_multiple": -0.026
+          "realized_r_multiple": -0.026,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "5aa611c1-1291-404c-9648-570e4c050ef1",
@@ -1990,7 +2212,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": -287.3,
           "realized_pnl_pct": -0.034652,
-          "realized_r_multiple": -0.524
+          "realized_r_multiple": -0.524,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "04bb46c3-4ed4-41a3-b99a-4e7cdd9a19d8",
@@ -2007,7 +2231,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -549.57,
           "realized_pnl_pct": -0.083318,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "4e3f2b8e-01b6-4d50-bfe2-1f7e8db7ff84",
@@ -2024,7 +2250,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -540.03,
           "realized_pnl_pct": -0.064769,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "b8f8f0dd-7f5f-4a1d-98a4-96a98d06f1d0",
@@ -2041,7 +2269,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -539.78,
           "realized_pnl_pct": -0.074476,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "bda330e1-9990-4ce4-8f41-7fc25f0f58c2",
@@ -2058,7 +2288,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -531.17,
           "realized_pnl_pct": -0.031185,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "8185f3dd-b72b-4479-aacd-0a41074de7d9",
@@ -2075,7 +2307,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 1235.81,
           "realized_pnl_pct": 0.142101,
-          "realized_r_multiple": 2.333
+          "realized_r_multiple": 2.333,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "0486cd31-76a4-496e-9ba0-11128fe1f8f0",
@@ -2092,7 +2326,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -533.42,
           "realized_pnl_pct": -0.032061,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "624895bf-eb02-47ce-bfc5-f5f95bc2b0cc",
@@ -2109,7 +2345,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -134.87,
           "realized_pnl_pct": -0.008445,
-          "realized_r_multiple": -0.255
+          "realized_r_multiple": -0.255,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "d0564263-6d46-4b35-9e7c-9c46e9f964ef",
@@ -2126,7 +2364,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 577.28,
           "realized_pnl_pct": 0.038264,
-          "realized_r_multiple": 1.089
+          "realized_r_multiple": 1.089,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "f25a8f1c-5c98-4dc9-9b5f-9edaa7ebdc0a",
@@ -2143,7 +2383,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 299.62,
           "realized_pnl_pct": 0.03631,
-          "realized_r_multiple": 0.553
+          "realized_r_multiple": 0.553,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "2dc1eafe-a355-4ed9-9518-905de7dcdf90",
@@ -2160,7 +2402,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -273.44,
           "realized_pnl_pct": -0.024689,
-          "realized_r_multiple": -0.508
+          "realized_r_multiple": -0.508,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "5a3ea72b-68fa-4d83-a976-2cd3219821cb",
@@ -2177,7 +2421,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 52.16,
           "realized_pnl_pct": 0.003087,
-          "realized_r_multiple": 0.097
+          "realized_r_multiple": 0.097,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "fb5ad1e3-77e4-4de9-8e8c-b2d65696db1b",
@@ -2194,7 +2440,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -535.78,
           "realized_pnl_pct": -0.036822,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "af40fc57-c426-40ca-bf7d-6df1d26ab475",
@@ -2211,7 +2459,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -283.2,
           "realized_pnl_pct": -0.051337,
-          "realized_r_multiple": -0.529
+          "realized_r_multiple": -0.529,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "53fee3fa-3f7f-4212-ae63-91e50c79f20f",
@@ -2228,7 +2478,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -539.33,
           "realized_pnl_pct": -0.046696,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "499215d9-073a-4af8-b868-b4fc969b9c25",
@@ -2245,7 +2497,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -23.13,
           "realized_pnl_pct": -0.002514,
-          "realized_r_multiple": -0.043
+          "realized_r_multiple": -0.043,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "728d4b52-3281-4759-b85d-0cc0bd72f74f",
@@ -2262,7 +2516,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 186.04,
           "realized_pnl_pct": 0.014426,
-          "realized_r_multiple": 0.346
+          "realized_r_multiple": 0.346,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "faf6ad81-b0f2-46c9-b180-46f5c2e7136c",
@@ -2279,7 +2535,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 373.92,
           "realized_pnl_pct": 0.037783,
-          "realized_r_multiple": 0.697
+          "realized_r_multiple": 0.697,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "ad5ffaf8-20c2-4606-843c-9c5314593787",
@@ -2296,18 +2554,28 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 1045.44,
           "realized_pnl_pct": 0.096414,
-          "realized_r_multiple": 1.945
+          "realized_r_multiple": 1.945,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         }
-      ]
+      ],
+      "cumulative_cash_yield_dollars": 0.0,
+      "last_cash_yield_date": null,
+      "active_throttle_scalar": 0.5,
+      "rolling_peak_equity": 107878.85,
+      "equity_history_tail": [
+        107878.85
+      ],
+      "days_spent_throttled": 1
     },
     "00000000-0000-4000-8000-000000000101": {
       "portfolio_id": "00000000-0000-4000-8000-000000000101",
       "user_id": "00000000-0000-4000-8000-000000000001",
       "portfolio_name": "SIRIX ⚖️ Balanced (EPOCH_PROD_V2_1Y)",
       "lens_id": "balanced",
-      "as_of_date": "2026-12-17",
+      "as_of_date": "2026-12-21",
       "cash_balance": 107827.37,
-      "total_equity": 127371.77,
+      "total_equity": 127877.87,
       "peak_equity": 141439.54,
       "max_risk_per_trade_pct": 0.01,
       "max_portfolio_heat_pct": 0.06,
@@ -2328,14 +2596,15 @@
           "shares": 72,
           "entry_atr": 4.3643,
           "initial_stop_price": 111.9614,
-          "trailing_stop_price": 111.9614,
-          "highest_close_since_entry": 125.25,
+          "trailing_stop_price": 117.1428,
+          "highest_close_since_entry": 131.5,
           "take_profit_price": 140.3294,
-          "current_price": 125.25,
-          "bars_held": 10,
+          "current_price": 131.5,
+          "bars_held": 11,
           "max_holding_bars": 14,
           "initial_risk_dollars": 628.46,
-          "meta_conviction_scalar": 1.1716
+          "meta_conviction_scalar": 1.1716,
+          "throttle_risk_scalar": 1.0
         },
         "XERS": {
           "position_id": "60142b09-0248-4816-a4b3-4d50f9a6ba40",
@@ -2347,14 +2616,15 @@
           "shares": 510,
           "entry_atr": 0.6222,
           "initial_stop_price": 17.5806,
-          "trailing_stop_price": 18.5242,
-          "highest_close_since_entry": 20.64,
+          "trailing_stop_price": 19.1361,
+          "highest_close_since_entry": 20.75,
           "take_profit_price": 21.6249,
-          "current_price": 20.64,
-          "bars_held": 10,
+          "current_price": 20.75,
+          "bars_held": 11,
           "max_holding_bars": 14,
           "initial_risk_dollars": 634.64,
-          "meta_conviction_scalar": 1.1091
+          "meta_conviction_scalar": 1.1091,
+          "throttle_risk_scalar": 1.0
         }
       },
       "closed_trades_audit": [
@@ -2373,7 +2643,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -155.43,
           "realized_pnl_pct": -0.019442,
-          "realized_r_multiple": -0.155
+          "realized_r_multiple": -0.155,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "9c66d39e-07e1-4afb-97d9-69b193cfa80f",
@@ -2390,7 +2662,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -624.84,
           "realized_pnl_pct": -0.048472,
-          "realized_r_multiple": -0.625
+          "realized_r_multiple": -0.625,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "f95cde6e-2592-487c-bccd-b8fff222acbf",
@@ -2407,7 +2681,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -445.41,
           "realized_pnl_pct": -0.058369,
-          "realized_r_multiple": -0.448
+          "realized_r_multiple": -0.448,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "a66f570d-bfee-44df-bd0c-4f7603712a1a",
@@ -2424,7 +2700,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 1842.88,
           "realized_pnl_pct": 0.122919,
-          "realized_r_multiple": 2.25
+          "realized_r_multiple": 2.25,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "33875b55-9781-4879-a6fb-0b9aeeb22409",
@@ -2441,7 +2719,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 36.8,
           "realized_pnl_pct": 0.002456,
-          "realized_r_multiple": 0.063
+          "realized_r_multiple": 0.063,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "2c7d49c3-f7a4-42b8-970a-2b3f5db3d093",
@@ -2458,7 +2738,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 372.28,
           "realized_pnl_pct": 0.025039,
-          "realized_r_multiple": 0.782
+          "realized_r_multiple": 0.782,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "f38b54d1-96cb-4b64-a19e-ce0af2b4394a",
@@ -2475,7 +2757,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 2239.68,
           "realized_pnl_pct": 0.471663,
-          "realized_r_multiple": 2.25
+          "realized_r_multiple": 2.25,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "993d3206-f6e3-4407-af64-571f178264cb",
@@ -2492,7 +2776,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -703.14,
           "realized_pnl_pct": -0.045733,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "d73305b9-326b-4d8b-b5eb-19455bce3ee8",
@@ -2509,7 +2795,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -684.48,
           "realized_pnl_pct": -0.049065,
-          "realized_r_multiple": -0.683
+          "realized_r_multiple": -0.683,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "eb24bdf2-aa7d-4c86-b0da-f1b5de6a8089",
@@ -2526,7 +2814,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 156.0,
           "realized_pnl_pct": 0.010179,
-          "realized_r_multiple": 0.175
+          "realized_r_multiple": 0.175,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "93e32e07-2ecf-45d5-b053-a1d4b0ce0c59",
@@ -2543,7 +2833,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 1936.4,
           "realized_pnl_pct": 0.1256,
-          "realized_r_multiple": 2.25
+          "realized_r_multiple": 2.25,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "960b2c35-1eab-4333-a722-c57d9e292a25",
@@ -2560,7 +2852,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 1543.18,
           "realized_pnl_pct": 0.157318,
-          "realized_r_multiple": 1.548
+          "realized_r_multiple": 1.548,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "d113060a-b727-4cff-bb4d-f1e3fde2ac96",
@@ -2577,7 +2871,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 11021.78,
           "realized_pnl_pct": 2.18401,
-          "realized_r_multiple": 10.153
+          "realized_r_multiple": 10.153,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "cf3b5ef8-1765-471e-886d-deb8bacd38ef",
@@ -2594,7 +2890,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 1085.58,
           "realized_pnl_pct": 0.084332,
-          "realized_r_multiple": 1.066
+          "realized_r_multiple": 1.066,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "4142870e-ffb5-4d1e-9c15-0ba25fd67c8a",
@@ -2611,7 +2909,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -2452.24,
           "realized_pnl_pct": -0.353003,
-          "realized_r_multiple": -2.074
+          "realized_r_multiple": -2.074,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "12e7732b-74c0-43c8-981f-76379c59b86b",
@@ -2628,7 +2928,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 356.0,
           "realized_pnl_pct": 0.029904,
-          "realized_r_multiple": 0.347
+          "realized_r_multiple": 0.347,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "f20eb9aa-7a8f-4fba-a9b6-a38aa62c9d07",
@@ -2645,7 +2947,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1175.12,
           "realized_pnl_pct": -0.108652,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "97e467f9-eb59-42bf-a660-02678602fd29",
@@ -2662,7 +2966,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 3677.8,
           "realized_pnl_pct": 0.438581,
-          "realized_r_multiple": 3.521
+          "realized_r_multiple": 3.521,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "aec89c38-0439-4209-b409-67f53dddd0f5",
@@ -2679,7 +2985,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -838.45,
           "realized_pnl_pct": -0.047619,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "d62064aa-ccd9-4027-8290-2531a446c842",
@@ -2696,7 +3004,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1170.47,
           "realized_pnl_pct": -0.075906,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "91b9d2b0-47f4-4c6f-beca-96df48d3af1d",
@@ -2713,7 +3023,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 431.81,
           "realized_pnl_pct": 0.027525,
-          "realized_r_multiple": 0.497
+          "realized_r_multiple": 0.497,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "db878909-5db3-43cb-9ff4-1e76f6782662",
@@ -2730,7 +3042,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 1301.26,
           "realized_pnl_pct": 0.07469,
-          "realized_r_multiple": 2.25
+          "realized_r_multiple": 2.25,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "813d93e8-7e7b-4c9c-ace6-15a919b272cb",
@@ -2747,7 +3061,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 2414.24,
           "realized_pnl_pct": 0.137751,
-          "realized_r_multiple": 2.477
+          "realized_r_multiple": 2.477,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "35fd7185-eafc-4c14-8c59-ec7ca667c019",
@@ -2764,7 +3080,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 614.57,
           "realized_pnl_pct": 0.038035,
-          "realized_r_multiple": 0.612
+          "realized_r_multiple": 0.612,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "7f17a19a-728d-4c75-805c-8baa49103ad4",
@@ -2781,7 +3099,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -666.67,
           "realized_pnl_pct": -0.038295,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "81b10719-4e3e-463d-ad8b-94859c0ea21a",
@@ -2798,7 +3118,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 1701.4,
           "realized_pnl_pct": 0.095234,
-          "realized_r_multiple": 2.25
+          "realized_r_multiple": 2.25,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "b70a558d-cea2-420d-9f75-1cfbb3454c3c",
@@ -2815,7 +3137,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 2673.39,
           "realized_pnl_pct": 0.15201,
-          "realized_r_multiple": 2.25
+          "realized_r_multiple": 2.25,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "6ab00ac0-a398-47d7-bd53-0461ea495edc",
@@ -2832,7 +3156,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": -135.49,
           "realized_pnl_pct": -0.007756,
-          "realized_r_multiple": -0.137
+          "realized_r_multiple": -0.137,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "639010c6-cafc-43d7-b3a3-2e9cd9be9c2c",
@@ -2849,7 +3175,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 83.49,
           "realized_pnl_pct": 0.008937,
-          "realized_r_multiple": 0.073
+          "realized_r_multiple": 0.073,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "f07eb186-2858-44a3-a8c1-bb9b251cecc9",
@@ -2866,7 +3194,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 2718.4,
           "realized_pnl_pct": 0.206418,
-          "realized_r_multiple": 2.25
+          "realized_r_multiple": 2.25,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "98b7f27a-da00-410d-a63a-b2090a83e43c",
@@ -2883,7 +3213,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 1559.61,
           "realized_pnl_pct": 0.086466,
-          "realized_r_multiple": 1.502
+          "realized_r_multiple": 1.502,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "abb3be6f-b0f6-41f9-aa4b-de72005f50b9",
@@ -2900,7 +3232,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1252.64,
           "realized_pnl_pct": -0.087548,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "e6929f05-0198-4deb-b739-e6d75a40dc0a",
@@ -2917,7 +3251,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -230.86,
           "realized_pnl_pct": -0.01271,
-          "realized_r_multiple": -0.429
+          "realized_r_multiple": -0.429,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "d5a6e3bb-ced8-4f09-ae44-92d6125ce8de",
@@ -2934,7 +3270,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -456.92,
           "realized_pnl_pct": -0.024459,
-          "realized_r_multiple": -0.471
+          "realized_r_multiple": -0.471,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "5138f678-25f3-4705-aece-443373851468",
@@ -2951,7 +3289,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1200.41,
           "realized_pnl_pct": -0.16843,
-          "realized_r_multiple": -0.942
+          "realized_r_multiple": -0.942,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "66a0a3fd-8dbc-4127-8830-7dffa3f9c3d6",
@@ -2968,7 +3308,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -521.32,
           "realized_pnl_pct": -0.027918,
-          "realized_r_multiple": -0.495
+          "realized_r_multiple": -0.495,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "dce51820-444e-4641-9e16-64e77df19c13",
@@ -2985,7 +3327,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1247.48,
           "realized_pnl_pct": -0.067802,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "d3df999e-46ee-473c-91c4-8e772cc26fd9",
@@ -3002,7 +3346,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 3055.36,
           "realized_pnl_pct": 0.237743,
-          "realized_r_multiple": 2.45
+          "realized_r_multiple": 2.45,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "c6739a53-5773-4dcd-9cbd-5f7ba1f0c944",
@@ -3019,7 +3365,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 2789.73,
           "realized_pnl_pct": 0.236759,
-          "realized_r_multiple": 2.25
+          "realized_r_multiple": 2.25,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "c4369e1e-b0be-4ea7-9c3f-b3cdf398fb1e",
@@ -3036,7 +3384,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 575.82,
           "realized_pnl_pct": 0.050562,
-          "realized_r_multiple": 0.461
+          "realized_r_multiple": 0.461,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "c477689c-6924-4e12-8354-160dff10c181",
@@ -3053,7 +3403,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": -385.79,
           "realized_pnl_pct": -0.041112,
-          "realized_r_multiple": -0.321
+          "realized_r_multiple": -0.321,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "024a105a-1184-40b7-a988-45c43d363110",
@@ -3070,7 +3422,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 1213.8,
           "realized_pnl_pct": 0.064737,
-          "realized_r_multiple": 1.045
+          "realized_r_multiple": 1.045,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "e95a7a7d-a3eb-4538-b738-9f172bb0c721",
@@ -3087,7 +3441,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1306.67,
           "realized_pnl_pct": -0.105799,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "bf99b0e0-cd9e-4ef4-832a-db9fe1c64cad",
@@ -3104,7 +3460,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1292.94,
           "realized_pnl_pct": -0.080887,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "7abbc682-ab0f-4485-b655-a072b26537b5",
@@ -3121,7 +3479,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1293.49,
           "realized_pnl_pct": -0.107253,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "29ddc5e9-e0e7-4200-bcae-73fe5febe19b",
@@ -3138,7 +3498,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 1908.97,
           "realized_pnl_pct": 0.099958,
-          "realized_r_multiple": 2.25
+          "realized_r_multiple": 2.25,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "542d7843-bbae-4f47-ae0c-4973192bd89a",
@@ -3155,7 +3517,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 2811.72,
           "realized_pnl_pct": 0.211386,
-          "realized_r_multiple": 2.25
+          "realized_r_multiple": 2.25,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "372ac118-47ac-45e2-8067-a63441551256",
@@ -3172,7 +3536,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 2618.45,
           "realized_pnl_pct": 0.13332,
-          "realized_r_multiple": 2.25
+          "realized_r_multiple": 2.25,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "b41c77f6-34ac-4fae-bb07-e938cdc60259",
@@ -3189,7 +3555,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1184.66,
           "realized_pnl_pct": -0.060976,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "84d248e4-4bde-46a9-9728-1de287845e24",
@@ -3206,7 +3574,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 1079.44,
           "realized_pnl_pct": 0.090345,
-          "realized_r_multiple": 0.85
+          "realized_r_multiple": 0.85,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "794e6157-64ce-4874-8847-4b16adad85ee",
@@ -3223,7 +3593,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -2002.55,
           "realized_pnl_pct": -0.099221,
-          "realized_r_multiple": -1.632
+          "realized_r_multiple": -1.632,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "04967d20-d290-451a-b34b-f572bc7001d7",
@@ -3240,7 +3612,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1280.62,
           "realized_pnl_pct": -0.13112,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "d4d7ebe1-3e68-462c-8799-2a34be73c88c",
@@ -3257,7 +3631,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 3006.1,
           "realized_pnl_pct": 0.262862,
-          "realized_r_multiple": 2.25
+          "realized_r_multiple": 2.25,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "2ec0f4a4-1286-4f26-96ad-6ffeb04c6b84",
@@ -3274,7 +3650,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 3030.62,
           "realized_pnl_pct": 0.35174,
-          "realized_r_multiple": 2.25
+          "realized_r_multiple": 2.25,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "b2f5cb31-91c9-4e39-937e-bef4eb483eff",
@@ -3291,7 +3669,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 3028.47,
           "realized_pnl_pct": 0.209169,
-          "realized_r_multiple": 2.25
+          "realized_r_multiple": 2.25,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "951076b8-803e-4b23-bba8-891391371b43",
@@ -3308,7 +3688,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1009.27,
           "realized_pnl_pct": -0.103883,
-          "realized_r_multiple": -0.751
+          "realized_r_multiple": -0.751,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "b3c43efe-a0fd-4b0f-bcc7-237d6014e489",
@@ -3325,7 +3707,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1398.07,
           "realized_pnl_pct": -0.084174,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "e0f4f0d2-598a-44d4-82e3-5f4222d96e2c",
@@ -3342,7 +3726,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1591.8,
           "realized_pnl_pct": -0.121367,
-          "realized_r_multiple": -1.132
+          "realized_r_multiple": -1.132,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "34588a58-2739-46fc-9b66-3a8597a72603",
@@ -3359,7 +3745,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1365.26,
           "realized_pnl_pct": -0.076656,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "eb9ce559-1f7d-4302-a527-d240ef06cf09",
@@ -3376,7 +3764,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1356.68,
           "realized_pnl_pct": -0.100917,
-          "realized_r_multiple": -0.969
+          "realized_r_multiple": -0.969,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "eb6b6a6b-4b68-4d45-a94c-d3bbf2ea2c00",
@@ -3393,7 +3783,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1390.01,
           "realized_pnl_pct": -0.098532,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "2b0c7b91-6af7-4aa3-8623-3e2cfc415d21",
@@ -3410,7 +3802,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 147.16,
           "realized_pnl_pct": 0.007417,
-          "realized_r_multiple": 0.147
+          "realized_r_multiple": 0.147,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "f4c04971-c943-4ed5-b57d-c15212ce91a9",
@@ -3427,7 +3821,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1372.05,
           "realized_pnl_pct": -0.078307,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "a0d267cb-7f5b-4c83-b7d7-0671aa7388d2",
@@ -3444,7 +3840,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -952.81,
           "realized_pnl_pct": -0.04759,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "a9021aae-e57d-4eea-8931-0b59c10bdd85",
@@ -3461,7 +3859,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -470.76,
           "realized_pnl_pct": -0.051773,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "dd03458d-f076-41b4-9295-cd83b5a7a847",
@@ -3478,7 +3878,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -640.5,
           "realized_pnl_pct": -0.108442,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "5c332203-3ebe-4111-b1ca-79ea49bc7baa",
@@ -3495,7 +3897,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 16.03,
           "realized_pnl_pct": 0.253709,
-          "realized_r_multiple": 2.248
+          "realized_r_multiple": 2.248,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "42e7d911-90dc-469b-955d-41568d498d57",
@@ -3512,7 +3916,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -634.05,
           "realized_pnl_pct": -0.08464,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "6356c5f2-2d03-4c4e-a96a-a3bca75c1951",
@@ -3529,7 +3935,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 574.6,
           "realized_pnl_pct": 0.028803,
-          "realized_r_multiple": 0.481
+          "realized_r_multiple": 0.481,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "6feebd89-b6dc-411d-ba67-553c2bf2464a",
@@ -3546,7 +3954,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -3.29,
           "realized_pnl_pct": -0.08516,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "806340fb-359f-4727-9709-874446d09823",
@@ -3563,7 +3973,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -91.56,
           "realized_pnl_pct": -0.019733,
-          "realized_r_multiple": -0.163
+          "realized_r_multiple": -0.163,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "225e4ef7-55b8-45a1-b964-2334557461a1",
@@ -3580,7 +3992,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -649.42,
           "realized_pnl_pct": -0.125884,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "ea4dbc3d-ebd2-4897-8d3a-6ad381713867",
@@ -3597,7 +4011,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -646.14,
           "realized_pnl_pct": -0.080038,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "54d0394f-4bde-4192-a262-67ba62c65673",
@@ -3614,7 +4030,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": -702.96,
           "realized_pnl_pct": -0.040503,
-          "realized_r_multiple": -0.544
+          "realized_r_multiple": -0.544,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "dbd63059-ee5e-4ebc-ab0a-057b5e22e86b",
@@ -3631,7 +4049,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 87.1,
           "realized_pnl_pct": 0.008657,
-          "realized_r_multiple": 0.142
+          "realized_r_multiple": 0.142,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "272260d9-297e-44c1-a548-2189598179d8",
@@ -3648,7 +4068,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 1422.71,
           "realized_pnl_pct": 0.301735,
-          "realized_r_multiple": 2.25
+          "realized_r_multiple": 2.25,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "76c2f812-c82d-4caf-95df-643f388f6ee4",
@@ -3665,7 +4087,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -642.46,
           "realized_pnl_pct": -0.123004,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "5ebac3bf-b166-46e1-97bf-39ee13fab4d8",
@@ -3682,7 +4106,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 1423.85,
           "realized_pnl_pct": 0.136678,
-          "realized_r_multiple": 2.25
+          "realized_r_multiple": 2.25,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "28207982-210b-447c-a48b-dc3126d17efc",
@@ -3699,7 +4125,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 912.28,
           "realized_pnl_pct": 0.213184,
-          "realized_r_multiple": 1.443
+          "realized_r_multiple": 1.443,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "7592883c-6254-4cd0-83fd-793f8a037c04",
@@ -3716,7 +4144,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 169.62,
           "realized_pnl_pct": 0.015253,
-          "realized_r_multiple": 0.27
+          "realized_r_multiple": 0.27,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "e2f693f2-cb02-405d-8d7e-227ae5e0127b",
@@ -3733,7 +4163,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 1478.28,
           "realized_pnl_pct": 0.105394,
-          "realized_r_multiple": 2.324
+          "realized_r_multiple": 2.324,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "cad872e5-67c0-47b2-b36a-139f78afd3c2",
@@ -3750,7 +4182,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 1011.6,
           "realized_pnl_pct": 0.175872,
-          "realized_r_multiple": 1.599
+          "realized_r_multiple": 1.599,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "1608646e-4d37-4d59-9614-d4a3efb9531c",
@@ -3767,7 +4201,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 1465.69,
           "realized_pnl_pct": 0.293319,
-          "realized_r_multiple": 2.25
+          "realized_r_multiple": 2.25,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "d0622576-992d-4d80-a1e2-e00b6e483f4c",
@@ -3784,7 +4220,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1345.93,
           "realized_pnl_pct": -0.13355,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "70ee2d5c-167d-4093-971e-c19487b8e492",
@@ -3801,7 +4239,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -657.5,
           "realized_pnl_pct": -0.121361,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "78cd8ba7-2181-4eae-b540-f2eeedf5ff2b",
@@ -3818,7 +4258,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1246.2,
           "realized_pnl_pct": -0.062239,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "36b661f2-4e61-48b0-a6f0-5e835f12758f",
@@ -3835,7 +4277,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1034.48,
           "realized_pnl_pct": -0.051443,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "9735cba9-92ae-4a1f-922d-9881bcac91dc",
@@ -3852,7 +4296,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -246.59,
           "realized_pnl_pct": -0.101235,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "2cb203a9-4756-4cc5-8e46-9addadbf1eb3",
@@ -3869,7 +4315,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": -147.06,
           "realized_pnl_pct": -0.014367,
-          "realized_r_multiple": -0.11
+          "realized_r_multiple": -0.11,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "89ac5dbc-1cad-4a60-ba0b-51f34104deb7",
@@ -3886,7 +4334,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 321.75,
           "realized_pnl_pct": 0.024848,
-          "realized_r_multiple": 0.241
+          "realized_r_multiple": 0.241,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "8573e830-b2be-461f-87d9-7ee5a2f25afa",
@@ -3903,7 +4353,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -312.94,
           "realized_pnl_pct": -0.077414,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "ad0ab968-28a7-4e4d-baae-9cd2e53f74ed",
@@ -3920,7 +4372,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -647.81,
           "realized_pnl_pct": -0.094851,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "fa60aff7-ed7e-45a9-84c8-8580abc1d484",
@@ -3937,7 +4391,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": -204.45,
           "realized_pnl_pct": -0.03839,
-          "realized_r_multiple": -0.318
+          "realized_r_multiple": -0.318,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "b017e344-ffc9-4520-b2aa-466fd6af992f",
@@ -3954,7 +4410,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": -1.74,
           "realized_pnl_pct": -0.000163,
-          "realized_r_multiple": -0.003
+          "realized_r_multiple": -0.003,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "fa740672-6be9-4474-a67c-b5e541ee4a18",
@@ -3971,7 +4429,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 0.75,
           "realized_pnl_pct": 0.071429,
-          "realized_r_multiple": 0.949
+          "realized_r_multiple": 0.949,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "9f9d8a57-e72f-4f1c-905c-c87e7731c4c4",
@@ -3988,7 +4448,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 161.73,
           "realized_pnl_pct": 0.021843,
-          "realized_r_multiple": 0.25
+          "realized_r_multiple": 0.25,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "1e591f88-581f-4b8c-bbb8-7f4dbd9df257",
@@ -4005,7 +4467,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 705.87,
           "realized_pnl_pct": 0.089568,
-          "realized_r_multiple": 1.09
+          "realized_r_multiple": 1.09,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "39d164e5-fe09-4508-9fbc-f2799db38685",
@@ -4022,7 +4486,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -909.02,
           "realized_pnl_pct": -0.092858,
-          "realized_r_multiple": -1.413
+          "realized_r_multiple": -1.413,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "19fbae48-7337-4881-9628-0b1478633dd9",
@@ -4039,7 +4505,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 703.72,
           "realized_pnl_pct": 0.047469,
-          "realized_r_multiple": 1.092
+          "realized_r_multiple": 1.092,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "c884d74c-18b0-446d-b802-4615360c1cfa",
@@ -4056,7 +4524,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 2462.28,
           "realized_pnl_pct": 0.20314,
-          "realized_r_multiple": 3.804
+          "realized_r_multiple": 3.804,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "0eb26891-171b-48d7-83bc-8d1e98c76124",
@@ -4073,7 +4543,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -673.11,
           "realized_pnl_pct": -0.081327,
-          "realized_r_multiple": -1.038
+          "realized_r_multiple": -1.038,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "62d5ee9d-2b05-4d4f-a53a-68fb9fac2b9e",
@@ -4090,7 +4562,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": -382.23,
           "realized_pnl_pct": -0.044733,
-          "realized_r_multiple": -0.59
+          "realized_r_multiple": -0.59,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "8bb1b240-9c5a-4cde-8d93-fc0aefee27b0",
@@ -4107,7 +4581,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 456.5,
           "realized_pnl_pct": 0.066882,
-          "realized_r_multiple": 0.706
+          "realized_r_multiple": 0.706,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "9ddd36a2-a2af-4d39-b79f-253f4e0d5110",
@@ -4124,7 +4600,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 1174.7,
           "realized_pnl_pct": 0.16074,
-          "realized_r_multiple": 1.819
+          "realized_r_multiple": 1.819,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "869c47e6-60d0-4992-a887-de758fafb4d3",
@@ -4141,7 +4619,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -337.1,
           "realized_pnl_pct": -0.065039,
-          "realized_r_multiple": -0.516
+          "realized_r_multiple": -0.516,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "58956461-25cd-4d45-883e-7e6492330519",
@@ -4158,7 +4638,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 72.45,
           "realized_pnl_pct": 0.015371,
-          "realized_r_multiple": 0.111
+          "realized_r_multiple": 0.111,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "490336da-b5ec-4ad2-8a06-7aedd4d5052a",
@@ -4175,7 +4657,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 91.2,
           "realized_pnl_pct": 0.012303,
-          "realized_r_multiple": 0.14
+          "realized_r_multiple": 0.14,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "1a46c4ad-2f46-41cc-b531-6cd0c4bdd9f6",
@@ -4192,7 +4676,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1337.02,
           "realized_pnl_pct": -0.111096,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "66309b2c-eb2e-413d-adaf-995962a47954",
@@ -4209,7 +4695,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -662.21,
           "realized_pnl_pct": -0.06072,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "508bdab2-cea5-46bd-9b2a-6da34c307f3b",
@@ -4226,7 +4714,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": -647.03,
           "realized_pnl_pct": -0.049846,
-          "realized_r_multiple": -0.489
+          "realized_r_multiple": -0.489,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "30374293-a88c-4bcc-8038-8fb3f09fe5b1",
@@ -4243,7 +4733,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -646.5,
           "realized_pnl_pct": -0.086359,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "7d705d2f-d4f3-4b0b-82ec-b81faa5bb97d",
@@ -4260,7 +4752,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -642.6,
           "realized_pnl_pct": -0.099301,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "f8e0224b-6e23-478b-9946-ca821f762400",
@@ -4277,7 +4771,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -637.68,
           "realized_pnl_pct": -0.04158,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "3401bccb-2b75-4694-a387-1c3bcffb549b",
@@ -4294,7 +4790,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -640.11,
           "realized_pnl_pct": -0.042747,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "4d50df9c-6fbe-4e18-ad6a-295f7bf3ad37",
@@ -4311,7 +4809,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -634.9,
           "realized_pnl_pct": -0.041184,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "2f337008-d5e2-4696-9c21-0a107346d896",
@@ -4328,7 +4828,9 @@
           "exit_reason": "UPPER_BARRIER_TP",
           "realized_pnl_dollars": 1428.2,
           "realized_pnl_pct": 0.182705,
-          "realized_r_multiple": 2.25
+          "realized_r_multiple": 2.25,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "f1b4bd61-f1e4-4942-b26d-b8c10ceef23f",
@@ -4345,7 +4847,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -456.6,
           "realized_pnl_pct": -0.031813,
-          "realized_r_multiple": -0.719
+          "realized_r_multiple": -0.719,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "9b394326-11be-45b9-8881-3d49e7014d44",
@@ -4362,7 +4866,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -637.18,
           "realized_pnl_pct": -0.090361,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "30b421fb-9a74-42fa-b675-6f8e2276004d",
@@ -4379,7 +4885,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 290.72,
           "realized_pnl_pct": 0.021465,
-          "realized_r_multiple": 0.458
+          "realized_r_multiple": 0.458,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "4294dfa0-b88f-441e-8dae-ee31669cbe9a",
@@ -4396,7 +4904,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": -187.6,
           "realized_pnl_pct": -0.022143,
-          "realized_r_multiple": -0.293
+          "realized_r_multiple": -0.293,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "0d6ea285-dda0-4819-b49f-8667cde78201",
@@ -4413,7 +4923,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": -65.33,
           "realized_pnl_pct": -0.007817,
-          "realized_r_multiple": -0.102
+          "realized_r_multiple": -0.102,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "d26dea96-172c-43b3-ac77-5e33e70febe2",
@@ -4430,7 +4942,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 214.5,
           "realized_pnl_pct": 0.021691,
-          "realized_r_multiple": 0.335
+          "realized_r_multiple": 0.335,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "f700a585-c709-4168-be90-7b2c6e5563aa",
@@ -4447,7 +4961,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 520.8,
           "realized_pnl_pct": 0.035227,
-          "realized_r_multiple": 0.83
+          "realized_r_multiple": 0.83,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "b4878bc8-79b8-4077-8714-5e28fa79ea31",
@@ -4464,7 +4980,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -635.0,
           "realized_pnl_pct": -0.049096,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "eda354de-16b9-447d-9d53-0265553903f8",
@@ -4481,7 +4999,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -561.17,
           "realized_pnl_pct": -0.114882,
-          "realized_r_multiple": -0.888
+          "realized_r_multiple": -0.888,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "3f08885c-0576-4f08-b4e8-2180803c375e",
@@ -4498,7 +5018,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -141.26,
           "realized_pnl_pct": -0.012349,
-          "realized_r_multiple": -0.222
+          "realized_r_multiple": -0.222,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "a282f707-c705-4757-a3c0-38a2c65a80db",
@@ -4515,7 +5037,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -313.88,
           "realized_pnl_pct": -0.038579,
-          "realized_r_multiple": -0.495
+          "realized_r_multiple": -0.495,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "3af7efd5-9559-467b-aa25-039fece40b74",
@@ -4532,7 +5056,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 102.79,
           "realized_pnl_pct": 0.01141,
-          "realized_r_multiple": 0.162
+          "realized_r_multiple": 0.162,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "a52630e5-d758-479d-8835-a2f46e711f8c",
@@ -4549,18 +5075,28 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 433.3,
           "realized_pnl_pct": 0.0495,
-          "realized_r_multiple": 0.685
+          "realized_r_multiple": 0.685,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         }
-      ]
+      ],
+      "cumulative_cash_yield_dollars": 0.0,
+      "last_cash_yield_date": null,
+      "active_throttle_scalar": 0.5,
+      "rolling_peak_equity": 127877.87,
+      "equity_history_tail": [
+        127877.87
+      ],
+      "days_spent_throttled": 1
     },
     "00000000-0000-4000-8000-000000000203": {
       "portfolio_id": "00000000-0000-4000-8000-000000000203",
       "user_id": "00000000-0000-4000-8000-000000000001",
       "portfolio_name": "SIRIX 🌊 Trend Rider (EPOCH_PROD_V2_1Y)",
       "lens_id": "trend_rider",
-      "as_of_date": "2026-12-17",
+      "as_of_date": "2026-12-21",
       "cash_balance": 91940.75,
-      "total_equity": 117578.19,
+      "total_equity": 117574.35,
       "peak_equity": 133058.33,
       "max_risk_per_trade_pct": 0.01,
       "max_portfolio_heat_pct": 0.06,
@@ -4581,14 +5117,15 @@
           "shares": 21,
           "entry_atr": 10.5406,
           "initial_stop_price": 216.0285,
-          "trailing_stop_price": 238.239,
-          "highest_close_since_entry": 270.49,
+          "trailing_stop_price": 239.03,
+          "highest_close_since_entry": 275.01,
           "take_profit_price": null,
-          "current_price": 262.065,
-          "bars_held": 38,
+          "current_price": 275.01,
+          "bars_held": 39,
           "max_holding_bars": 60,
           "initial_risk_dollars": 553.38,
-          "meta_conviction_scalar": 0.9566
+          "meta_conviction_scalar": 0.9566,
+          "throttle_risk_scalar": 1.0
         },
         "EXPO": {
           "position_id": "71b959f6-7e68-4d24-bf50-f14f2511801c",
@@ -4603,11 +5140,12 @@
           "trailing_stop_price": 88.2261,
           "highest_close_since_entry": 94.01,
           "take_profit_price": null,
-          "current_price": 93.015,
-          "bars_held": 36,
+          "current_price": 93.155,
+          "bars_held": 37,
           "max_holding_bars": 60,
           "initial_risk_dollars": 590.37,
-          "meta_conviction_scalar": 1.0126
+          "meta_conviction_scalar": 1.0126,
+          "throttle_risk_scalar": 1.0
         },
         "NVRI": {
           "position_id": "228dcdd9-d63d-4a18-8cc9-2c6fa813f240",
@@ -4619,14 +5157,15 @@
           "shares": 247,
           "entry_atr": 0.9585,
           "initial_stop_price": 22.5487,
-          "trailing_stop_price": 22.6014,
+          "trailing_stop_price": 22.7459,
           "highest_close_since_entry": 25.2,
           "take_profit_price": null,
-          "current_price": 23.84,
-          "bars_held": 31,
+          "current_price": 23.72,
+          "bars_held": 32,
           "max_holding_bars": 60,
           "initial_risk_dollars": 591.89,
-          "meta_conviction_scalar": 1.1084
+          "meta_conviction_scalar": 1.1084,
+          "throttle_risk_scalar": 1.0
         },
         "KRSA": {
           "position_id": "712aa3d0-235b-42e7-bdf2-df9dc3894350",
@@ -4641,11 +5180,12 @@
           "trailing_stop_price": 35.9343,
           "highest_close_since_entry": 45.3,
           "take_profit_price": null,
-          "current_price": 42.93,
-          "bars_held": 16,
+          "current_price": 39.92,
+          "bars_held": 17,
           "max_holding_bars": 60,
           "initial_risk_dollars": 592.21,
-          "meta_conviction_scalar": 1.25
+          "meta_conviction_scalar": 1.25,
+          "throttle_risk_scalar": 1.0
         }
       },
       "closed_trades_audit": [
@@ -4664,7 +5204,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -0.24,
           "realized_pnl_pct": -0.018067,
-          "realized_r_multiple": -0.407
+          "realized_r_multiple": -0.407,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "e26b6827-7bb7-457b-a0ef-d8da3ab0f441",
@@ -4681,7 +5223,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -329.94,
           "realized_pnl_pct": -0.051587,
-          "realized_r_multiple": -0.33
+          "realized_r_multiple": -0.33,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "76fdd224-7463-4638-9cca-a195a01c36d6",
@@ -4698,7 +5242,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -276.44,
           "realized_pnl_pct": -0.08748,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "325aeb9b-a7ab-4074-9cdc-bdc345684550",
@@ -4715,7 +5261,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -453.84,
           "realized_pnl_pct": -0.030286,
-          "realized_r_multiple": -0.622
+          "realized_r_multiple": -0.622,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "85c0cf8c-36e2-4d3b-bb7e-b05e9ea75d0b",
@@ -4732,7 +5280,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -770.2,
           "realized_pnl_pct": -0.067286,
-          "realized_r_multiple": -0.749
+          "realized_r_multiple": -0.749,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "af103eba-a070-4df4-b465-e6c46be91e74",
@@ -4749,7 +5299,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 504.81,
           "realized_pnl_pct": 0.127372,
-          "realized_r_multiple": 0.493
+          "realized_r_multiple": 0.493,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "c3788ce0-0b09-4ce8-a800-9f17c19d276b",
@@ -4766,7 +5318,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 3772.64,
           "realized_pnl_pct": 0.259034,
-          "realized_r_multiple": 3.793
+          "realized_r_multiple": 3.793,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "a2afd7b1-0661-4777-9f9b-5602691e3257",
@@ -4783,7 +5337,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 5597.97,
           "realized_pnl_pct": 0.564599,
-          "realized_r_multiple": 5.601
+          "realized_r_multiple": 5.601,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "5e5b53c7-2723-4e9b-a8ac-a3bb13af4797",
@@ -4800,7 +5356,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 3958.63,
           "realized_pnl_pct": 0.288772,
-          "realized_r_multiple": 3.959
+          "realized_r_multiple": 3.959,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "7af2dd84-6e5b-482a-a0e5-b30768301f9e",
@@ -4817,7 +5375,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 2167.78,
           "realized_pnl_pct": 0.14091,
-          "realized_r_multiple": 1.841
+          "realized_r_multiple": 1.841,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "1cbc93b6-7113-4c04-85f2-fc4227f95165",
@@ -4834,7 +5394,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -952.39,
           "realized_pnl_pct": -0.123413,
-          "realized_r_multiple": -0.807
+          "realized_r_multiple": -0.807,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "fefe665b-edf1-4045-8529-4a6ff330c8f0",
@@ -4851,7 +5413,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 1258.47,
           "realized_pnl_pct": 0.170852,
-          "realized_r_multiple": 1.097
+          "realized_r_multiple": 1.097,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "dd052649-6a0c-4acf-a5e0-8bc6efaaa2ee",
@@ -4868,7 +5432,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 1240.62,
           "realized_pnl_pct": 0.07269,
-          "realized_r_multiple": 1.046
+          "realized_r_multiple": 1.046,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "c1d3b3e8-f685-46dc-aa86-4f7af1a25f88",
@@ -4885,7 +5451,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 2111.4,
           "realized_pnl_pct": 0.132646,
-          "realized_r_multiple": 2.32
+          "realized_r_multiple": 2.32,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "333224a0-d8fb-4428-85a9-71f47a1eba5a",
@@ -4902,7 +5470,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 3384.68,
           "realized_pnl_pct": 0.328062,
-          "realized_r_multiple": 3.386
+          "realized_r_multiple": 3.386,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "7beae401-9412-4cb8-ba44-99a11e51c2e7",
@@ -4919,7 +5489,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1115.44,
           "realized_pnl_pct": -0.163297,
-          "realized_r_multiple": -0.976
+          "realized_r_multiple": -0.976,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "52d0c628-8e78-4e83-aacc-17ea059accf6",
@@ -4936,7 +5508,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -598.1,
           "realized_pnl_pct": -0.084752,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "90c47d5b-f28b-4c1f-8b7c-558f199cfd82",
@@ -4953,7 +5527,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 472.73,
           "realized_pnl_pct": 0.105578,
-          "realized_r_multiple": 0.803
+          "realized_r_multiple": 0.803,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "4b4ac728-aaee-4759-ad55-6b1a161df812",
@@ -4970,7 +5546,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -120.06,
           "realized_pnl_pct": -0.018846,
-          "realized_r_multiple": -0.201
+          "realized_r_multiple": -0.201,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "da95e235-d804-4cc0-bd9e-78f6ffb1b804",
@@ -4987,7 +5565,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1.76,
           "realized_pnl_pct": -0.000401,
-          "realized_r_multiple": -0.003
+          "realized_r_multiple": -0.003,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "1cb130c9-6d50-4ad7-a26a-ce02d612503f",
@@ -5004,7 +5584,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -604.72,
           "realized_pnl_pct": -0.138826,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "9ccd3f7c-ee65-4375-94b7-54b904125d2f",
@@ -5021,7 +5603,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 1470.15,
           "realized_pnl_pct": 0.464515,
-          "realized_r_multiple": 2.458
+          "realized_r_multiple": 2.458,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "b861a448-6a8b-4f12-8a60-0d9a8b8e06be",
@@ -5038,7 +5622,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 184.79,
           "realized_pnl_pct": 0.023854,
-          "realized_r_multiple": 0.308
+          "realized_r_multiple": 0.308,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "68ffe419-fdc3-4b5d-9360-d15ecc965f18",
@@ -5055,7 +5641,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -731.4,
           "realized_pnl_pct": -0.07659,
-          "realized_r_multiple": -1.183
+          "realized_r_multiple": -1.183,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "41ca0598-6213-4e01-8fa3-f0ef3b4bce97",
@@ -5072,7 +5660,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -470.53,
           "realized_pnl_pct": -0.049427,
-          "realized_r_multiple": -0.782
+          "realized_r_multiple": -0.782,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "b13f095b-0f1e-4a4d-9e25-6311c5899632",
@@ -5089,7 +5679,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1369.44,
           "realized_pnl_pct": -0.149247,
-          "realized_r_multiple": -2.218
+          "realized_r_multiple": -2.218,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "2c2b2a45-a8b1-42f3-8991-cd1f5e594ae2",
@@ -5106,7 +5698,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 138.57,
           "realized_pnl_pct": 0.04008,
-          "realized_r_multiple": 0.25
+          "realized_r_multiple": 0.25,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "30c087e8-c24d-447d-9df0-a7e13c0ba408",
@@ -5123,7 +5717,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -634.6,
           "realized_pnl_pct": -0.117898,
-          "realized_r_multiple": -1.047
+          "realized_r_multiple": -1.047,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "b9fdd5e4-2a3e-409b-8a42-853ad188fd84",
@@ -5140,7 +5736,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 46.16,
           "realized_pnl_pct": 0.44819,
-          "realized_r_multiple": 4.282
+          "realized_r_multiple": 4.282,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "1d415e49-8992-4433-8d56-386a8c9fc0df",
@@ -5157,7 +5755,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -605.26,
           "realized_pnl_pct": -0.092998,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "65f4a895-6b57-4ffe-91f6-5a78bd4f44ec",
@@ -5174,7 +5774,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -613.07,
           "realized_pnl_pct": -0.112546,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "4b628a82-2078-4803-8548-552ceececccb",
@@ -5191,7 +5793,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 67.29,
           "realized_pnl_pct": 0.266191,
-          "realized_r_multiple": 1.258
+          "realized_r_multiple": 1.258,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "26115b7d-be2c-4479-a199-fa6ca1d6dab7",
@@ -5208,7 +5812,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 1005.03,
           "realized_pnl_pct": 0.23761,
-          "realized_r_multiple": 1.699
+          "realized_r_multiple": 1.699,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "b3321d9e-5dd6-46a4-8723-852b3b2c1f7e",
@@ -5225,7 +5831,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 809.52,
           "realized_pnl_pct": 0.226976,
-          "realized_r_multiple": 1.354
+          "realized_r_multiple": 1.354,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "8d8b440c-f894-4592-9ee7-cafab1450394",
@@ -5242,7 +5850,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -617.76,
           "realized_pnl_pct": -0.134588,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "11de1795-aecf-42c3-8c23-f6c8774892b0",
@@ -5259,7 +5869,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 2146.53,
           "realized_pnl_pct": 0.42376,
-          "realized_r_multiple": 3.586
+          "realized_r_multiple": 3.586,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "30f85fbd-845f-40e6-96da-69f26054227e",
@@ -5276,7 +5888,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 200.26,
           "realized_pnl_pct": 0.048092,
-          "realized_r_multiple": 0.325
+          "realized_r_multiple": 0.325,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "957d07b8-bd8f-4520-925b-daa765ae7a60",
@@ -5293,7 +5907,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -411.73,
           "realized_pnl_pct": -0.115639,
-          "realized_r_multiple": -0.687
+          "realized_r_multiple": -0.687,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "ef78078d-8432-4fd4-be31-8259c8d38509",
@@ -5310,7 +5926,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -603.74,
           "realized_pnl_pct": -0.118564,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "64a22513-69a2-4e02-bae7-294d2d6210aa",
@@ -5327,7 +5945,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 24.15,
           "realized_pnl_pct": 0.002109,
-          "realized_r_multiple": 0.04
+          "realized_r_multiple": 0.04,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "e8a544d3-35f4-441d-aec6-c587f0d00fa2",
@@ -5344,7 +5964,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -1635.84,
           "realized_pnl_pct": -0.178926,
-          "realized_r_multiple": -2.677
+          "realized_r_multiple": -2.677,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "bb873b56-8c4c-47a2-bbe4-be13a6d3eaef",
@@ -5361,7 +5983,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 1009.3,
           "realized_pnl_pct": 0.127924,
-          "realized_r_multiple": 1.685
+          "realized_r_multiple": 1.685,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "261c1537-8adc-4feb-97f0-958b98ca1d56",
@@ -5378,7 +6002,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -604.73,
           "realized_pnl_pct": -0.121876,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "cbef3ccb-2d76-46cb-9a81-8dde2c8a68bb",
@@ -5395,7 +6021,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -607.37,
           "realized_pnl_pct": -0.09798,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "3118bcdb-7218-4095-a7b5-b54e3da22ca2",
@@ -5412,7 +6040,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 212.48,
           "realized_pnl_pct": 0.060882,
-          "realized_r_multiple": 0.364
+          "realized_r_multiple": 0.364,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "e8a2c0c7-e557-4710-86b2-52b652241cae",
@@ -5429,7 +6059,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 150.68,
           "realized_pnl_pct": 0.027622,
-          "realized_r_multiple": 0.25
+          "realized_r_multiple": 0.25,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "1db48394-29bc-411d-84b2-b2a6ca03654a",
@@ -5446,7 +6078,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -405.86,
           "realized_pnl_pct": -0.106272,
-          "realized_r_multiple": -0.675
+          "realized_r_multiple": -0.675,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "fe7eaef3-5db3-4cc3-bac5-5b7a050db6e4",
@@ -5463,7 +6097,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 534.69,
           "realized_pnl_pct": 0.047871,
-          "realized_r_multiple": 0.881
+          "realized_r_multiple": 0.881,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "fa30da54-eac3-4f24-97d2-d8236ef7c283",
@@ -5480,7 +6116,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 849.6,
           "realized_pnl_pct": 0.221219,
-          "realized_r_multiple": 1.489
+          "realized_r_multiple": 1.489,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "9ceda334-7eb7-435f-8ea0-6112b54cafba",
@@ -5497,7 +6135,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -610.25,
           "realized_pnl_pct": -0.091462,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "45bbc1f7-8f6d-472b-ba36-a5978b73f3e5",
@@ -5514,7 +6154,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -107.07,
           "realized_pnl_pct": -0.018714,
-          "realized_r_multiple": -0.173
+          "realized_r_multiple": -0.173,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "f157f498-b9b1-4f1a-abaa-4715b040f89d",
@@ -5531,7 +6173,9 @@
           "exit_reason": "VERTICAL_BARRIER_TIME",
           "realized_pnl_dollars": 1565.05,
           "realized_pnl_pct": 0.295751,
-          "realized_r_multiple": 2.583
+          "realized_r_multiple": 2.583,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "460c9908-7d74-4c9a-81a9-851d83154e19",
@@ -5548,7 +6192,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -597.48,
           "realized_pnl_pct": -0.107948,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "b8efbafc-25f4-4382-9a25-1e1e99e4c5fd",
@@ -5565,7 +6211,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -597.62,
           "realized_pnl_pct": -0.124126,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "f44e353e-6bf5-461d-b1cd-2a48f692bc50",
@@ -5582,7 +6230,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -464.82,
           "realized_pnl_pct": -0.0435,
-          "realized_r_multiple": -0.787
+          "realized_r_multiple": -0.787,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "d68a9a09-466b-430a-b4f8-6894be43068c",
@@ -5599,7 +6249,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -569.63,
           "realized_pnl_pct": -0.112951,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "177510f2-5c60-4f0e-9818-fe255563b438",
@@ -5616,7 +6268,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 102.71,
           "realized_pnl_pct": 0.026384,
-          "realized_r_multiple": 0.769
+          "realized_r_multiple": 0.769,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "6a08d1c4-bd18-4d48-a7e5-5bbae2327fab",
@@ -5633,7 +6287,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -599.26,
           "realized_pnl_pct": -0.077827,
-          "realized_r_multiple": -1.0
+          "realized_r_multiple": -1.0,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "f47c520e-7125-457f-9857-43610f6947ad",
@@ -5650,7 +6306,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -393.01,
           "realized_pnl_pct": -0.039588,
-          "realized_r_multiple": -0.7
+          "realized_r_multiple": -0.7,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "bc6505ba-6b01-4041-9b70-ebf397f43490",
@@ -5667,7 +6325,9 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": 218.81,
           "realized_pnl_pct": 0.023531,
-          "realized_r_multiple": 0.402
+          "realized_r_multiple": 0.402,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         },
         {
           "trade_id": "214bf487-88e9-4605-bb90-a5c5e1582ad9",
@@ -5684,9 +6344,19 @@
           "exit_reason": "LOWER_BARRIER_SL",
           "realized_pnl_dollars": -90.39,
           "realized_pnl_pct": -0.041204,
-          "realized_r_multiple": -0.436
+          "realized_r_multiple": -0.436,
+          "initial_risk_dollars": null,
+          "throttle_risk_scalar": null
         }
-      ]
+      ],
+      "cumulative_cash_yield_dollars": 0.0,
+      "last_cash_yield_date": null,
+      "active_throttle_scalar": 0.5,
+      "rolling_peak_equity": 117574.35,
+      "equity_history_tail": [
+        117574.35
+      ],
+      "days_spent_throttled": 1
     }
   }
 }
