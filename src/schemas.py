@@ -230,6 +230,33 @@ def get_style_policy(
 # =============================================================================
 
 
+EXPERIMENT_ETF_ASSET_CLASS_WHITELIST: Tuple[str, ...] = (
+    "GLD",
+    "SLV",
+    "USO",
+    "DBC",
+    "DBB",
+    "COPX",
+    "XLE",
+    "XLV",
+    "XLU",
+    "XLF",
+    "XLP",
+    "TLT",
+    "UUP",
+    "EEM",
+)
+
+EXPERIMENT_ETF_PRUNED_WHITELIST: Tuple[str, ...] = (
+    "DBC",
+    "USO",
+    "COPX",
+    "SLV",
+    "XLF",
+    "XLU",
+)
+
+
 class IndexTier(str, Enum):
     """Market-capitalization / liquidity tier classification for index universes."""
 
@@ -273,6 +300,21 @@ class IndexConfigSchema(BaseModel):
     is_active: bool = Field(
         default=True,
         description="Whether the daily EOD pipeline actively screens this index",
+    )
+    exempt_from_macro_regime_gate: bool = Field(
+        default=False,
+        description=(
+            "When True (e.g., for an isolated counter-cyclical ETF/commodity asset-class bucket in staging "
+            "experiments), bypasses the equity-index SMA_50/Choppiness macro regime veto while preserving "
+            "all symbol-level trend, volume, RS, and 500d Meta-Labeling EV gates."
+        ),
+    )
+    is_asset_class_whitelist: bool = Field(
+        default=False,
+        description=(
+            "When True, resolves constituents strictly from static_tickers / active_asset_class_whitelist "
+            "without single-stock index scraping."
+        ),
     )
 
     # --- Liquidity & Microstructure Gates ---

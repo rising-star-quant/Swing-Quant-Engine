@@ -568,6 +568,7 @@ class QuantPipelineOrchestrator:
             max_window_bars=self.settings.effective_parquet_max_bars,
             min_required_bars=self.settings.screening_lookback_days,
             excluded_tickers_path=self.settings.base_dir / "config" / "excluded_tickers.txt",
+            whitelisted_symbols=self.settings.active_asset_class_whitelist,
         )
         self.screening_engine = PrimaryScreeningEngine(settings=self.settings)
         self.backtest_engine = MetaLabelingBacktestEngine(settings=self.settings)
@@ -578,6 +579,8 @@ class QuantPipelineOrchestrator:
             cache_path=self.settings.earnings_calendar_cache_path,
         )
         self.cloud_exporter = SirixCloudExporter(market_repo=self.market_repo)
+        self._replay_precomputed_indicators: Dict[Tuple[str, str], Optional[Dict[str, Any]]] = {}
+        self._replay_full_bench_cache: Dict[str, pd.DataFrame] = {}
 
     @property
     def active_universe_cache_path(self) -> Path:
@@ -1471,6 +1474,7 @@ class QuantPipelineOrchestrator:
         skip_live_quotes: bool = False,
         entry_price_override_map: Optional[Dict[str, float]] = None,
         apply_slippage: Optional[bool] = None,
+        fast_intermediate_replay: bool = False,
     ) -> Dict[str, Any]:
         """
         Standalone Stage 3 (`--stage evaluate` / `QUANT_EVALUATION_AND_PERSIST`):
@@ -1484,7 +1488,8 @@ class QuantPipelineOrchestrator:
         kill_switch_active = user_prefs.guardrails.kill_switch_active
 
         state, active_indices = self._load_initialized_state(target_date)
-        self._hydrate_market_repo_from_parquet_window()
+        if not skip_live_quotes:
+            self._hydrate_market_repo_from_parquet_window()
 
         tenant_holding_sets: List[Set[str]] = [
             {t.strip().upper() for t in ledger.open_positions.keys()}
@@ -1497,12 +1502,22 @@ class QuantPipelineOrchestrator:
         if synced_constituents_map is None:
             cached_tiers = self.ingestion_pipeline._load_active_universe_cache()
             if cached_tiers is not None:
-                synced_constituents_map = cached_tiers
+                synced_constituents_map = dict(cached_tiers)
             else:
                 synced_constituents_map = {
                     idx_id: self.provider.fetch_index_constituents(cfg)
                     for idx_id, cfg in active_indices.items()
                 }
+        else:
+            synced_constituents_map = dict(synced_constituents_map)
+
+        for idx_id, cfg in active_indices.items():
+            if (
+                getattr(cfg, "is_asset_class_whitelist", False)
+                and cfg.static_tickers
+                and not synced_constituents_map.get(idx_id)
+            ):
+                synced_constituents_map[idx_id] = list(cfg.static_tickers)
 
         benchmark_frames: Dict[str, pd.DataFrame] = {}
         for idx_id, cfg in active_indices.items():
@@ -1521,6 +1536,11 @@ class QuantPipelineOrchestrator:
             getattr(self.settings, "alpaca_data_feed", "iex") or "iex"
         ).strip().lower()
 
+        use_precomputed_replay = bool(
+            skip_live_quotes and isinstance(self.market_repo, ParquetMarketDataRepository)
+        )
+        record_rejected_audits = not fast_intermediate_replay
+
         primary_signals_by_index: Dict[str, List[DirectionalSignalSchema]] = {}
         macro_metrics_by_index: Dict[str, Dict[str, float]] = {}
         approved_signals: List[MetaLabeledSignalSchema] = []
@@ -1529,46 +1549,76 @@ class QuantPipelineOrchestrator:
         passed_tests_tickers: Set[str] = set()
         audit_records: Dict[str, TickerAuditRecordSchema] = {}
 
-        for idx_id, idx_cfg in active_indices.items():
+        ordered_active_indices = sorted(
+            active_indices.items(),
+            key=lambda kv: bool(getattr(kv[1], "is_asset_class_whitelist", False)),
+        )
+        equity_index_ids: Set[str] = {
+            idx_id
+            for idx_id, idx_cfg in ordered_active_indices
+            if not getattr(idx_cfg, "is_asset_class_whitelist", False)
+        }
+        vetoed_equity_index_ids: Set[str] = set()
+
+        for idx_id, idx_cfg in ordered_active_indices:
             bench_symbol = idx_cfg.benchmark_ticker.strip().upper()
             bench_df = benchmark_frames.get(bench_symbol)
             constituent_tickers = synced_constituents_map.get(idx_id, [])
+
+            if (
+                getattr(idx_cfg, "is_asset_class_whitelist", False)
+                and bool(getattr(self.settings, "etf_sleeve_bear_regime_only", False))
+            ):
+                equity_bear_veto_active = bool(equity_index_ids) and (
+                    vetoed_equity_index_ids == equity_index_ids
+                )
+                if not equity_bear_veto_active:
+                    self.logger.debug(
+                        f"[Stage 4: QUANT_EVALUATION] ETF_SLEEVE_BEAR_ONLY_SKIP ({idx_id} on {target_date}): "
+                        f"Equity macro-regime gate is open ({len(vetoed_equity_index_ids)}/{len(equity_index_ids)} vetoed); "
+                        "skipping ETF entries."
+                    )
+                    primary_signals_by_index[idx_id] = []
+                    continue
 
             if bench_df is None or bench_df.empty:
                 self.logger.warning(
                     f"Benchmark '{bench_symbol}' unavailable for index '{idx_id}'; skipping screening."
                 )
-                as_of_ts = pd.Timestamp(target_date)
-                for raw_ticker in constituent_tickers:
-                    ticker = raw_ticker.strip().upper()
-                    t_df = self.market_repo.load_ohlcv(
-                        ticker,
-                        lookback_days=self.settings.backtest_lookback_days,
-                        as_of_date=target_date,
-                    )
-                    metrics = PrimaryScreeningEngine._extract_audit_metrics(
-                        None, t_df, as_of_ts
-                    )
-                    is_held = ticker in universally_held_tickers
-                    audit_records[ticker] = PrimaryScreeningEngine._build_audit_record(
-                        as_of_date=target_date,
-                        ticker=ticker,
-                        index_id=idx_id,
-                        data_provider=active_data_provider,
-                        metrics=metrics,
-                        primary_score=0.0,
-                        decision_status=(
-                            "REJECTED_ALREADY_HELD" if is_held else "REJECTED_LIQUIDITY_GATE"
-                        ),
-                        rejection_reason=(
-                            "Ticker already held across active portfolio positions"
-                            if is_held
-                            else f"Benchmark '{bench_symbol}' unavailable for index '{idx_id}'"
-                        ),
-                    )
+                if record_rejected_audits:
+                    as_of_ts = pd.Timestamp(target_date)
+                    for raw_ticker in constituent_tickers:
+                        ticker = raw_ticker.strip().upper()
+                        t_df = self.market_repo.load_ohlcv(
+                            ticker,
+                            lookback_days=self.settings.backtest_lookback_days,
+                            as_of_date=target_date,
+                        )
+                        metrics = PrimaryScreeningEngine._extract_audit_metrics(
+                            None, t_df, as_of_ts
+                        )
+                        is_held = ticker in universally_held_tickers
+                        audit_records[ticker] = PrimaryScreeningEngine._build_audit_record(
+                            as_of_date=target_date,
+                            ticker=ticker,
+                            index_id=idx_id,
+                            data_provider=active_data_provider,
+                            metrics=metrics,
+                            primary_score=0.0,
+                            decision_status=(
+                                "REJECTED_ALREADY_HELD" if is_held else "REJECTED_LIQUIDITY_GATE"
+                            ),
+                            rejection_reason=(
+                                "Ticker already held across active portfolio positions"
+                                if is_held
+                                else f"Benchmark '{bench_symbol}' unavailable for index '{idx_id}'"
+                            ),
+                        )
                 continue
 
-            if self.settings.enable_macro_regime_gate:
+            if self.settings.enable_macro_regime_gate and not getattr(
+                idx_cfg, "exempt_from_macro_regime_gate", False
+            ):
                 regime_ok, regime_reason, regime_metrics = FeatureEngineer.evaluate_macro_regime_gate(
                     benchmark_df=bench_df,
                     as_of_date=target_date,
@@ -1577,6 +1627,8 @@ class QuantPipelineOrchestrator:
                 )
                 macro_metrics_by_index[idx_id.upper()] = regime_metrics
                 if not regime_ok:
+                    if not getattr(idx_cfg, "is_asset_class_whitelist", False):
+                        vetoed_equity_index_ids.add(idx_id)
                     self.logger.info(
                         f"[Stage 4: QUANT_EVALUATION] MACRO_REGIME_VETO ({idx_id}/{bench_symbol} "
                         f"on {target_date}): {regime_reason}. Skipping new entries; open positions still reconcile."
@@ -1593,26 +1645,51 @@ class QuantPipelineOrchestrator:
                 macro_metrics_by_index[idx_id.upper()] = regime_metrics
 
             ohlcv_index_map: Dict[str, pd.DataFrame] = {}
-            spread_query_tickers: List[str] = []
-            for raw_ticker in constituent_tickers:
-                ticker = raw_ticker.strip().upper()
-                t_df = self.market_repo.load_ohlcv(
-                    ticker,
-                    lookback_days=self.settings.backtest_lookback_days,
-                    as_of_date=target_date,
-                )
-                if t_df is not None and not t_df.empty:
-                    ohlcv_index_map[ticker] = t_df
-                    if ticker not in universally_held_tickers:
-                        spread_query_tickers.append(ticker)
-                else:
-                    ohlcv_index_map[ticker] = pd.DataFrame()
+            idx_precomputed: Optional[Dict[str, Optional[Dict[str, Any]]]] = None
+            spread_map: Dict[str, float] = {}
 
-            spread_map = (
-                self.provider.fetch_current_quotes_spread_proxy(spread_query_tickers)
-                if (spread_query_tickers and not skip_live_quotes)
-                else {}
-            )
+            if use_precomputed_replay:
+                if bench_symbol not in self._replay_full_bench_cache:
+                    full_b = self.market_repo.load_ohlcv(bench_symbol)
+                    self._replay_full_bench_cache[bench_symbol] = (
+                        full_b if full_b is not None else bench_df
+                    )
+                full_bench_df = self._replay_full_bench_cache[bench_symbol]
+                idx_precomputed = {}
+                for raw_ticker in constituent_tickers:
+                    ticker = raw_ticker.strip().upper()
+                    cache_key = (bench_symbol, ticker)
+                    if cache_key not in self._replay_precomputed_indicators:
+                        full_t = self.market_repo.load_ohlcv(ticker)
+                        self._replay_precomputed_indicators[cache_key] = (
+                            PrimaryScreeningEngine.build_precomputed_indicator_arrays(
+                                full_t, full_bench_df
+                            )
+                            if full_t is not None and not full_t.empty
+                            else None
+                        )
+                    idx_precomputed[ticker] = self._replay_precomputed_indicators[cache_key]
+            else:
+                spread_query_tickers: List[str] = []
+                for raw_ticker in constituent_tickers:
+                    ticker = raw_ticker.strip().upper()
+                    t_df = self.market_repo.load_ohlcv(
+                        ticker,
+                        lookback_days=self.settings.backtest_lookback_days,
+                        as_of_date=target_date,
+                    )
+                    if t_df is not None and not t_df.empty:
+                        ohlcv_index_map[ticker] = t_df
+                        if ticker not in universally_held_tickers:
+                            spread_query_tickers.append(ticker)
+                    else:
+                        ohlcv_index_map[ticker] = pd.DataFrame()
+
+                spread_map = (
+                    self.provider.fetch_current_quotes_spread_proxy(spread_query_tickers)
+                    if (spread_query_tickers and not skip_live_quotes)
+                    else {}
+                )
 
             shortlisted_primary = self.screening_engine.screen_index_universe(
                 ohlcv_map=ohlcv_index_map,
@@ -1624,10 +1701,12 @@ class QuantPipelineOrchestrator:
                 top_n=self.settings.top_n_candidates_per_index,
                 data_provider=active_data_provider,
                 audit_records=audit_records,
+                precomputed_indicator_arrays=idx_precomputed,
+                record_rejected_audits=record_rejected_audits,
             )
             evaluated_tickers.update(
                 getattr(self.screening_engine, "last_screen_evaluated_tickers", None)
-                or set(spread_query_tickers)
+                or set()
             )
             passed_tests_tickers.update(
                 getattr(self.screening_engine, "last_screen_passed_tickers", None)
@@ -1637,6 +1716,12 @@ class QuantPipelineOrchestrator:
 
             for prim_sig in shortlisted_primary:
                 asset_df = ohlcv_index_map.get(prim_sig.ticker)
+                if asset_df is None or asset_df.empty:
+                    asset_df = self.market_repo.load_ohlcv(
+                        prim_sig.ticker,
+                        lookback_days=self.settings.backtest_lookback_days,
+                        as_of_date=target_date,
+                    )
                 if asset_df is None or asset_df.empty:
                     continue
 
@@ -1668,6 +1753,8 @@ class QuantPipelineOrchestrator:
         ] = []
 
         # Lever 3 / Phase 4: Point-in-Time Real Earnings Blackout Guard (Per-Lens Enforcement)
+        # Exempts whitelisted ETF/commodity instruments which do not report corporate earnings.
+        whitelist = getattr(self.settings, "active_asset_class_whitelist", frozenset())
         blackout_tickers: Set[str] = set()
         if (
             getattr(self.settings, "enable_earnings_blackout_guard", False)
@@ -1691,6 +1778,8 @@ class QuantPipelineOrchestrator:
             if any_lens_uses_blackout:
                 for sig in approved_signals:
                     tk = sig.primary_signal.ticker
+                    if tk in whitelist:
+                        continue
                     is_blk, next_ed, days_until = (
                         self.earnings_calendar.check_earnings_blackout(
                             tk,
@@ -1825,7 +1914,8 @@ class QuantPipelineOrchestrator:
         )
         audit_csv_path = audit_state_dir / audit_csv_filename
         audit_records_list = list(audit_records.values())
-        save_screening_audit_csv(records=audit_records_list, output_path=audit_csv_path)
+        if not fast_intermediate_replay:
+            save_screening_audit_csv(records=audit_records_list, output_path=audit_csv_path)
 
         status_counts: Dict[str, int] = {}
         for rec in audit_records_list:
@@ -1855,22 +1945,28 @@ class QuantPipelineOrchestrator:
         }
 
         if not effective_dry_run:
-            self._persist_production_state_and_heartbeat(
-                state=state,
-                target_date=target_date,
-                active_data_provider=active_data_provider,
-                alpaca_data_feed=alpaca_feed_tier,
-                funnel_metrics=funnel_metrics,
-            )
-            for ledger, _, _ in per_tenant_actions:
-                self.cloud_exporter.export_all(
-                    ledger=ledger,
-                    user_id=PRIMARY_SIRIX_USER_ID,
-                    approved_signals=approved_signals,
-                    vetoed_signals=vetoed_signals,
-                    as_of_date=target_date,
-                    lens_id=ledger.lens_id,
+            if fast_intermediate_replay:
+                try:
+                    self.state_repo.save_state(state, sync_to_disk=False)
+                except TypeError:
+                    self.state_repo.save_state(state)
+            else:
+                self._persist_production_state_and_heartbeat(
+                    state=state,
+                    target_date=target_date,
+                    active_data_provider=active_data_provider,
+                    alpaca_data_feed=alpaca_feed_tier,
+                    funnel_metrics=funnel_metrics,
                 )
+                for ledger, _, _ in per_tenant_actions:
+                    self.cloud_exporter.export_all(
+                        ledger=ledger,
+                        user_id=PRIMARY_SIRIX_USER_ID,
+                        approved_signals=approved_signals,
+                        vetoed_signals=vetoed_signals,
+                        as_of_date=target_date,
+                        lens_id=ledger.lens_id,
+                    )
         else:
             self.logger.info(
                 "[Stage 5: ATOMIC_STATE_PERSISTENCE] [DRY-RUN] Skipped persistent "
@@ -2112,6 +2208,7 @@ class QuantPipelineOrchestrator:
         preloaded_constituents_map: Optional[Dict[str, List[str]]] = None,
         entry_price_override_map: Optional[Dict[str, float]] = None,
         apply_slippage: Optional[bool] = None,
+        fast_intermediate_replay: bool = False,
     ) -> Dict[str, Any]:
         """
         Executes the daily EOD quantitative execution cycle:
@@ -2215,6 +2312,7 @@ class QuantPipelineOrchestrator:
                 skip_live_quotes=skip_ingestion,
                 entry_price_override_map=entry_price_override_map,
                 apply_slippage=apply_slippage,
+                fast_intermediate_replay=fast_intermediate_replay,
             )
 
             # -----------------------------------------------------------------

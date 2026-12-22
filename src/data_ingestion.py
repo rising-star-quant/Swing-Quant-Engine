@@ -254,11 +254,15 @@ def classify_excluded_instrument(
     symbol: Optional[str] = None, name: Optional[str] = None, asset_class: Optional[str] = None,
     security_type: Optional[str] = None, exchange: Optional[str] = None,
     attributes: Optional[Sequence[Any]] = None, require_operating_company_name: bool = False,
+    whitelisted_symbols: Optional[Any] = None,
 ) -> Optional[str]:
     clean_symbol_raw = _clean_optional_metadata_str(symbol)
     normalized_symbol = ""
     if clean_symbol_raw:
         normalized_symbol = YFinanceMarketDataProvider._normalize_symbol(clean_symbol_raw)
+    if normalized_symbol and whitelisted_symbols:
+        if normalized_symbol in whitelisted_symbols:
+            return None
     if attributes is not None:
         attr_iterable: Sequence[Any] = ((attributes,) if isinstance(attributes, (str, bytes))
             else (attributes if isinstance(attributes, Sequence) else tuple(attributes)))
@@ -349,10 +353,12 @@ def is_excluded_non_equity_instrument(
     symbol: Optional[str] = None, name: Optional[str] = None, asset_class: Optional[str] = None,
     security_type: Optional[str] = None, exchange: Optional[str] = None,
     attributes: Optional[Sequence[Any]] = None, require_operating_company_name: bool = False,
+    whitelisted_symbols: Optional[Any] = None,
 ) -> bool:
     return (classify_excluded_instrument( symbol=symbol, name=name, asset_class=asset_class,
         security_type=security_type, exchange=exchange, attributes=attributes,
-        require_operating_company_name=require_operating_company_name, ) is not None)
+        require_operating_company_name=require_operating_company_name,
+        whitelisted_symbols=whitelisted_symbols) is not None)
 class YFinanceMarketDataProvider(MarketDataProvider):
     provider_name: str = "yfinance"
     WIKIPEDIA_SP500_URL = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
@@ -374,21 +380,23 @@ class YFinanceMarketDataProvider(MarketDataProvider):
     def classify_excluded_instrument(cls, symbol: Optional[str] = None, name: Optional[str] = None,
         asset_class: Optional[str] = None, security_type: Optional[str] = None,
         exchange: Optional[str] = None, attributes: Optional[Sequence[Any]] = None,
-        require_operating_company_name: bool = False) -> Optional[str]:
+        require_operating_company_name: bool = False, whitelisted_symbols: Optional[Any] = None) -> Optional[str]:
         return classify_excluded_instrument(
             symbol=symbol, name=name, asset_class=asset_class, security_type=security_type,
             exchange=exchange, attributes=attributes,
-            require_operating_company_name=require_operating_company_name)
+            require_operating_company_name=require_operating_company_name,
+            whitelisted_symbols=whitelisted_symbols)
     @classmethod
     def is_excluded_non_equity_instrument(
         cls, symbol: Optional[str] = None, name: Optional[str] = None,
         asset_class: Optional[str] = None, security_type: Optional[str] = None,
         exchange: Optional[str] = None, attributes: Optional[Sequence[Any]] = None,
-        require_operating_company_name: bool = False) -> bool:
+        require_operating_company_name: bool = False, whitelisted_symbols: Optional[Any] = None) -> bool:
         return is_excluded_non_equity_instrument(
             symbol=symbol, name=name, asset_class=asset_class, security_type=security_type,
             exchange=exchange, attributes=attributes,
-            require_operating_company_name=require_operating_company_name)
+            require_operating_company_name=require_operating_company_name,
+            whitelisted_symbols=whitelisted_symbols)
     @classmethod
     def _normalize_symbol(cls, symbol: str) -> str:
         cleaned = symbol.strip().lstrip("$").upper()
@@ -549,6 +557,10 @@ class YFinanceMarketDataProvider(MarketDataProvider):
         index_id = index_config.index_id.strip().upper()
         return index_id in ("RUT_2000", "RUT", "IWM") or index_config.tier == IndexTier.SMALL_CAP
     def fetch_index_constituents(self, index_config: IndexConfigSchema) -> List[str]:
+        if getattr(index_config, "is_asset_class_whitelist", False) and index_config.static_tickers:
+            return self._deduplicate_preserving_order(
+                [self._normalize_symbol(t) for t in index_config.static_tickers if t and str(t).strip()]
+            )
         index_id = index_config.index_id.strip().upper()
         if self._is_iwm_small_cap_index(index_config):
             holdings = self.fetch_iwm_holdings_from_stockanalysis(
@@ -1065,22 +1077,33 @@ class DataIngestionPipeline:
         denylist_path = self.settings.base_dir / "config" / "excluded_tickers.txt"
         if not denylist_path.is_file():
             return set()
+        whitelist = getattr(self.settings, "active_asset_class_whitelist", frozenset())
         excluded: Set[str] = set()
         try:
             for raw_line in denylist_path.read_text(encoding="utf-8").splitlines():
                 token = raw_line.split("#", 1)[0].strip().upper()
                 if token:
-                    excluded.add(token.replace(".", "-").replace("/", "-"))
+                    norm = token.replace(".", "-").replace("/", "-")
+                    if norm not in whitelist:
+                        excluded.add(norm)
         except OSError as exc:
             logger.warning(f"Unable to read ticker exclusion denylist '{denylist_path}': {exc}")
         return excluded
     def _load_active_universe_cache(self) -> Optional[Dict[str, List[str]]]:
-        cache_path = self.settings.base_dir / "data" / "cache" / "active_universe.json"
+        repo_root = Path(__file__).resolve().parent.parent
+        configured_cache = getattr(self.settings, "active_universe_cache_path", None)
+        if configured_cache is not None and self.settings.base_dir.resolve() == repo_root:
+            cache_path = Path(configured_cache)
+        else:
+            cache_path = self.settings.base_dir / "data" / "cache" / "active_universe.json"
         if not cache_path.is_file():
             return None
+        whitelist = getattr(self.settings, "active_asset_class_whitelist", frozenset())
         try:
             raw_payload = json.loads(cache_path.read_text(encoding="utf-8"))
-            normalized = SmartSlidingWindowOrchestrator.normalize_universe_tiers(raw_payload)
+            normalized = SmartSlidingWindowOrchestrator.normalize_universe_tiers(
+                raw_payload, whitelisted_symbols=whitelist
+            )
             if any(normalized.values()):
                 return normalized
         except Exception as exc:
@@ -1092,6 +1115,7 @@ class DataIngestionPipeline:
     ) -> Dict[str, List[str]]:
         if not active_indices:
             return {}
+        whitelist = getattr(self.settings, "active_asset_class_whitelist", frozenset())
         denylist_excluded = self._load_excluded_tickers_denylist()
         normalized_excluded = {
             t.strip().upper().replace(".", "-").replace("/", "-") for t in excluded_tickers
@@ -1102,7 +1126,9 @@ class DataIngestionPipeline:
             cfg.benchmark_ticker.strip().upper() for cfg in active_indices.values() if cfg.is_active
         }
         cached_universe = (
-            SmartSlidingWindowOrchestrator.normalize_universe_tiers(precomputed_universe)
+            SmartSlidingWindowOrchestrator.normalize_universe_tiers(
+                precomputed_universe, whitelisted_symbols=whitelist
+            )
             if precomputed_universe is not None else self._load_active_universe_cache())
         index_to_candidate_tickers: Dict[str, List[str]] = {}
         all_required_tickers: Set[str] = set(benchmark_tickers)
@@ -1111,6 +1137,8 @@ class DataIngestionPipeline:
                 continue
             if cached_universe is not None and cached_universe.get(idx_id):
                 raw_constituents = list(cached_universe[idx_id])
+            elif getattr(cfg, "is_asset_class_whitelist", False) and cfg.static_tickers:
+                raw_constituents = list(cfg.static_tickers)
             else:
                 raw_constituents = self.provider.fetch_index_constituents(cfg)
             filtered_constituents = [
@@ -1118,7 +1146,8 @@ class DataIngestionPipeline:
                 if t.strip()
                 and t.strip().upper().replace(".", "-").replace("/", "-") not in normalized_excluded
                 and not is_excluded_non_equity_instrument(
-                symbol=t.strip().upper().replace(".", "-").replace("/", "-") )]
+                symbol=t.strip().upper().replace(".", "-").replace("/", "-"),
+                whitelisted_symbols=whitelist)]
             deduped_constituents = list(dict.fromkeys(filtered_constituents))
             if not deduped_constituents:
                 error_msg = (f"CRITICAL: Active index '{idx_id}' returned 0 eligible constituents "
@@ -1151,6 +1180,7 @@ class DataIngestionPipeline:
                 tickers=cold_start_tickers, start_date=full_start, end_date=as_of_date)
             for ticker, df in full_frames.items():
                 if (ticker not in benchmark_tickers and ticker not in excluded_tickers
+                    and ticker not in whitelist
                     and is_low_volatility_non_equity_ohlcv(
                     df, min_atr_to_close_ratio=MIN_ATR_TO_CLOSE_RATIO )):
                     low_volatility_excluded.add(ticker)
@@ -1171,7 +1201,8 @@ class DataIngestionPipeline:
             for ticker, df in delta_frames.items():
                 try:
                     self._upsert_to_repository(ticker, df)
-                    if ticker not in benchmark_tickers and ticker not in excluded_tickers:
+                    if (ticker not in benchmark_tickers and ticker not in excluded_tickers
+                        and ticker not in whitelist):
                         cached_eval_df = self._load_cached_ohlcv_window(
                             ticker=ticker, max_bars=30, as_of_date=as_of_date)
                         if is_low_volatility_non_equity_ohlcv(
@@ -1193,6 +1224,7 @@ class DataIngestionPipeline:
                     tickers=split_recovery_queue, start_date=full_start, end_date=as_of_date)
                 for ticker, clean_df in recovered_frames.items():
                     if (ticker not in benchmark_tickers and ticker not in excluded_tickers
+                        and ticker not in whitelist
                         and is_low_volatility_non_equity_ohlcv(
                         clean_df, min_atr_to_close_ratio=MIN_ATR_TO_CLOSE_RATIO )):
                         low_volatility_excluded.add(ticker)
@@ -1865,7 +1897,8 @@ class SmartSlidingWindowOrchestrator:
         cache_path: Path = Path("data/cache/market_data_window.parquet"),
         universe_path: Optional[Path] = None, max_window_bars: int = 500,
         min_required_bars: int = 250, reconciliation_tolerance: float = 1e-4,
-        excluded_tickers_path: Optional[Path] = Path("config/excluded_tickers.txt")) -> None:
+        excluded_tickers_path: Optional[Path] = Path("config/excluded_tickers.txt"),
+        whitelisted_symbols: Optional[Any] = None) -> None:
         self.provider = provider
         self.cache_path = cache_path
         self.universe_path = (universe_path if universe_path is not None
@@ -1874,17 +1907,25 @@ class SmartSlidingWindowOrchestrator:
         self.min_required_bars = min_required_bars
         self.reconciliation_tolerance = reconciliation_tolerance
         self.excluded_tickers_path = excluded_tickers_path
+        self.whitelisted_symbols = frozenset(
+            str(s).strip().upper().replace(".", "-").replace("/", "-")
+            for s in (whitelisted_symbols or ()) if str(s).strip()
+        )
         self.cache_path.parent.mkdir(parents=True, exist_ok=True)
         self.universe_path.parent.mkdir(parents=True, exist_ok=True)
     @staticmethod
     def filter_candidate_universe(
-        constituent_tickers: List[str], active_portfolio_tickers: Set[str]) -> List[str]:
+        constituent_tickers: List[str], active_portfolio_tickers: Set[str],
+        whitelisted_symbols: Optional[Any] = None) -> List[str]:
         held_upper = {t.upper() for t in active_portfolio_tickers}
         return [t for t in constituent_tickers if t.upper() not in held_upper
             and not is_excluded_non_equity_instrument(
-            symbol=t.strip().upper().replace(".", "-").replace("/", "-") )]
+            symbol=t.strip().upper().replace(".", "-").replace("/", "-"),
+            whitelisted_symbols=whitelisted_symbols)]
     @staticmethod
-    def normalize_universe_tiers(raw_payload: Any) -> Dict[str, List[str]]:
+    def normalize_universe_tiers(
+        raw_payload: Any, whitelisted_symbols: Optional[Any] = None,
+    ) -> Dict[str, List[str]]:
         tiers: Dict[str, List[str]] = {"SP_400": [], "RUT_2000": []}
         if not isinstance(raw_payload, dict) or not raw_payload:
             return tiers
@@ -1897,30 +1938,41 @@ class SmartSlidingWindowOrchestrator:
                 key_upper = str(raw_key).strip().upper()
                 target_tier = (
                     "SP_400" if key_upper in ("SP_400", "LIQUID_MID", "MID", "MDY") else (
-                    "RUT_2000" if key_upper in ("RUT_2000", "LIQUID_SMALL", "RUT", "IWM") else None)
+                    "RUT_2000" if key_upper in ("RUT_2000", "LIQUID_SMALL", "RUT", "IWM") else (
+                    "MACRO_ETF" if key_upper == "MACRO_ETF" else None))
                 )
                 if target_tier is None:
                     continue
+                if target_tier not in tiers:
+                    tiers[target_tier] = []
                 for sym in raw_list:
                     if isinstance(sym, str) and sym.strip():
                         clean_sym = sym.strip().upper().replace(".", "-").replace("/", "-")
-                        if not is_excluded_non_equity_instrument(symbol=clean_sym):
+                        if not is_excluded_non_equity_instrument(
+                            symbol=clean_sym, whitelisted_symbols=whitelisted_symbols
+                        ):
                             tiers[target_tier].append(clean_sym)
         else:
             for raw_sym, raw_tier in source_dict.items():
                 if not isinstance(raw_sym, str) or not isinstance(raw_tier, str):
                     continue
                 clean_sym = raw_sym.strip().upper().replace(".", "-").replace("/", "-")
-                if is_excluded_non_equity_instrument(symbol=clean_sym):
+                if is_excluded_non_equity_instrument(
+                    symbol=clean_sym, whitelisted_symbols=whitelisted_symbols
+                ):
                     continue
                 tier_upper = raw_tier.strip().upper()
                 if tier_upper in ("SP_400", "LIQUID_MID", "MID", "MDY"):
                     tiers["SP_400"].append(clean_sym)
                 elif tier_upper in ("RUT_2000", "LIQUID_SMALL", "RUT", "IWM"):
                     tiers["RUT_2000"].append(clean_sym)
+                elif tier_upper == "MACRO_ETF":
+                    tiers.setdefault("MACRO_ETF", []).append(clean_sym)
         tiers["SP_400"] = list(dict.fromkeys(tiers["SP_400"]))
         sp400_set = set(tiers["SP_400"])
         tiers["RUT_2000"] = [t for t in dict.fromkeys(tiers["RUT_2000"]) if t not in sp400_set]
+        if "MACRO_ETF" in tiers:
+            tiers["MACRO_ETF"] = list(dict.fromkeys(tiers["MACRO_ETF"]))
         return tiers
     def _load_excluded_tickers_denylist(self) -> Set[str]:
         if self.excluded_tickers_path is None or not self.excluded_tickers_path.is_file():
@@ -1930,7 +1982,9 @@ class SmartSlidingWindowOrchestrator:
             for raw_line in self.excluded_tickers_path.read_text(encoding="utf-8").splitlines():
                 token = raw_line.split("#", 1)[0].strip().upper()
                 if token:
-                    excluded.add(token.replace(".", "-").replace("/", "-"))
+                    norm = token.replace(".", "-").replace("/", "-")
+                    if norm not in self.whitelisted_symbols:
+                        excluded.add(norm)
         except OSError as exc:
             logger.warning(f"Unable to read excluded tickers file '{self.excluded_tickers_path}': {exc}")
         return excluded
@@ -1968,11 +2022,14 @@ class SmartSlidingWindowOrchestrator:
         else:
             raw_universe = {"SP_400": self.provider.fetch_index_constituents("SP_400"),
                 "RUT_2000": self.provider.fetch_index_constituents("RUT_2000")}
-        normalized_tiers = self.normalize_universe_tiers(raw_universe)
+        normalized_tiers = self.normalize_universe_tiers(
+            raw_universe, whitelisted_symbols=self.whitelisted_symbols
+        )
         for tier_id in ("SP_400", "RUT_2000"):
             normalized_tiers[tier_id] = [
                 sym for sym in normalized_tiers.get(tier_id, []) if sym not in combined_excluded
-                and not is_excluded_non_equity_instrument(symbol=sym)]
+                and not is_excluded_non_equity_instrument(
+                    symbol=sym, whitelisted_symbols=self.whitelisted_symbols)]
         self._atomic_write_json_file(target_path, normalized_tiers)
         logger.info("telemetry_event")
         return normalized_tiers
@@ -1988,11 +2045,14 @@ class SmartSlidingWindowOrchestrator:
                 mtime_age_hours = (time.time() - target_path.stat().st_mtime) / 3600.0
                 if mtime_age_hours <= max_staleness_hours:
                     payload = json.loads(target_path.read_text(encoding="utf-8"))
-                    tiers = self.normalize_universe_tiers(payload)
-                    for tier_id in ("SP_400", "RUT_2000"):
+                    tiers = self.normalize_universe_tiers(
+                        payload, whitelisted_symbols=self.whitelisted_symbols
+                    )
+                    for tier_id in list(tiers.keys()):
                         tiers[tier_id] = [
                             sym for sym in tiers.get(tier_id, []) if sym not in denylist
-                            and not is_excluded_non_equity_instrument(symbol=sym)]
+                            and not is_excluded_non_equity_instrument(
+                                symbol=sym, whitelisted_symbols=self.whitelisted_symbols)]
                     if any(tiers.values()):
                         return tiers
             except Exception as exc:
@@ -2005,7 +2065,9 @@ class SmartSlidingWindowOrchestrator:
         eval_date = as_of_date or date.today()
         denylist = self._load_excluded_tickers_denylist()
         if universe_map is not None:
-            tiers = self.normalize_universe_tiers(universe_map)
+            tiers = self.normalize_universe_tiers(
+                universe_map, whitelisted_symbols=self.whitelisted_symbols
+            )
             if not any(tiers.values()):
                 tiers = self.load_or_refresh_universe(excluded_tickers=denylist)
         else:
@@ -2021,7 +2083,8 @@ class SmartSlidingWindowOrchestrator:
             for sym in tier_list:
                 clean_sym = sym.strip().upper().replace(".", "-").replace("/", "-")
                 if (clean_sym and clean_sym not in denylist
-                    and not is_excluded_non_equity_instrument(symbol=clean_sym)):
+                    and not is_excluded_non_equity_instrument(
+                        symbol=clean_sym, whitelisted_symbols=self.whitelisted_symbols)):
                     required_symbols.add(clean_sym)
         sorted_universe = sorted(required_symbols)
         cached_df = self._load_cached_window(eval_date)

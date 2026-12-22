@@ -1,0 +1,12 @@
+{
+  "state_revision_id": "epoch_6_20261203T030358Z",
+  "epoch_id": 6,
+  "epoch_alias": "Remove eft",
+  "last_updated_utc": "2026-12-03T03:03:58.568280Z",
+  "cash_balance": 100000.0,
+  "total_equity": 100000.0,
+  "portfolio_heat_pct": 0.0,
+  "open_positions_count": 0,
+  "kill_switch_status": "ARMED_READY",
+  "kill_switch_active": false
+}

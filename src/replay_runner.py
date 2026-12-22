@@ -1131,6 +1131,19 @@ class HistoricalReplayRunner:
             cached_universe = None
 
         if cached_universe:
+            cached_universe = dict(cached_universe)
+            try:
+                idx_reg = self.orchestrator.state_repo.load_index_registry()
+                for idx_id, cfg in idx_reg.items():
+                    if (
+                        cfg.is_active
+                        and getattr(cfg, "is_asset_class_whitelist", False)
+                        and cfg.static_tickers
+                    ):
+                        cached_universe[idx_id] = list(cfg.static_tickers)
+            except Exception:
+                pass
+
             all_tickers = sorted(
                 {
                     str(t).strip().upper()
@@ -1220,7 +1233,7 @@ class HistoricalReplayRunner:
         """Best-effort hydration of SPY OHLCV so replay scorecards always report real SPY return."""
         try:
             latest_spy = self.orchestrator.market_repo.get_latest_cached_date("SPY")
-            needs_spy = latest_spy is None or latest_spy < end_date or latest_spy > end_date
+            needs_spy = latest_spy is None or latest_spy < end_date
             if not needs_spy and start_date is not None:
                 sdf = self.orchestrator.market_repo.load_ohlcv(
                     "SPY", lookback_days=3500, as_of_date=end_date
@@ -1276,6 +1289,7 @@ class HistoricalReplayRunner:
         execution_fill_mode: str = "next_day_open",
         apply_execution_slippage: bool = True,
         champion_baseline_dir: Optional[Path] = None,
+        max_days_per_run: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         Executes the full chronological historical EOD replay from `start_date` to `end_date`.
@@ -1479,16 +1493,28 @@ class HistoricalReplayRunner:
         days_executed = 0
         latest_state = self.orchestrator.state_repo.load_state()
 
+        paused_at_checkpoint = False
         for offset, trading_day in enumerate(remaining_days, start=1):
             day_index = completed_before + offset
+            is_final_day = offset == len(remaining_days)
+            is_batch_stop = (
+                max_days_per_run is not None
+                and max_days_per_run > 0
+                and offset >= max_days_per_run
+                and not is_final_day
+            )
+            use_fast_intermediate = bool(
+                experiment_mode and prewarm_cache and not is_final_day and not is_batch_stop
+            )
             next_day_open_map: Optional[Dict[str, float]] = None
-            if fill_mode == "next_day_open" and offset < len(remaining_days):
+            if fill_mode == "next_day_open" and not is_final_day:
                 next_trading_day = remaining_days[offset]
                 next_day_open_map = next_day_open_index.get(next_trading_day)
 
             def _run_day(
                 d: date = trading_day,
                 fill_map: Optional[Dict[str, float]] = next_day_open_map,
+                fast_step: bool = use_fast_intermediate,
             ) -> Any:
                 kwargs: Dict[str, Any] = {
                     "as_of_date": d,
@@ -1498,6 +1524,8 @@ class HistoricalReplayRunner:
                     "skip_ingestion": prewarm_cache,
                     "preloaded_constituents_map": preloaded_universe,
                 }
+                if fast_step:
+                    kwargs["fast_intermediate_replay"] = True
                 if fill_map is not None:
                     kwargs["entry_price_override_map"] = fill_map
                 if apply_execution_slippage:
@@ -1506,9 +1534,13 @@ class HistoricalReplayRunner:
                     return self.orchestrator.run_daily_cycle(**kwargs)
                 except TypeError:
                     # Fallback for test fakes with minimal run_daily_cycle signature
-                    kwargs.pop("entry_price_override_map", None)
-                    kwargs.pop("apply_slippage", None)
-                    return self.orchestrator.run_daily_cycle(**kwargs)
+                    kwargs.pop("fast_intermediate_replay", None)
+                    try:
+                        return self.orchestrator.run_daily_cycle(**kwargs)
+                    except TypeError:
+                        kwargs.pop("entry_price_override_map", None)
+                        kwargs.pop("apply_slippage", None)
+                        return self.orchestrator.run_daily_cycle(**kwargs)
 
             cycle_result = execute_with_rate_limit_retry(
                 _run_day,
@@ -1532,29 +1564,61 @@ class HistoricalReplayRunner:
                 mdy_base=mdy_base,
                 spy_base=spy_base,
             )
-            self._persist_checkpoint(
-                state=latest_state,
-                epoch_id=epoch_id,
-                trading_day=trading_day,
-                equity_points=equity_points,
-                cycle_result=cycle_result if isinstance(cycle_result, dict) else {},
-                sync_to_gcs=sync_to_gcs,
-            )
+            should_checkpoint = (not use_fast_intermediate) or (offset % 150 == 0)
+            if should_checkpoint:
+                if use_fast_intermediate:
+                    self.orchestrator.state_repo.save_state(latest_state)
+                self._persist_checkpoint(
+                    state=latest_state,
+                    epoch_id=epoch_id,
+                    trading_day=trading_day,
+                    equity_points=equity_points,
+                    cycle_result=cycle_result if isinstance(cycle_result, dict) else {},
+                    sync_to_gcs=sync_to_gcs,
+                )
 
-            progress_line = format_replay_progress_line(
-                day_index=day_index,
-                total_days=total_days,
-                trading_day=trading_day,
-                state=latest_state,
-            )
-            print(progress_line, flush=True)
-            logger.info(progress_line)
+            if should_checkpoint or not experiment_mode or offset % 50 == 0:
+                progress_line = format_replay_progress_line(
+                    day_index=day_index,
+                    total_days=total_days,
+                    trading_day=trading_day,
+                    state=latest_state,
+                )
+                print(progress_line, flush=True)
+                logger.info(progress_line)
 
             days_executed += 1
-            gc.collect()
+            if not use_fast_intermediate or offset % 150 == 0:
+                gc.collect()
 
-            if inter_day_sleep_sec > 0 and offset < len(remaining_days):
+            if is_batch_stop:
+                paused_at_checkpoint = True
+                logger.info(
+                    "Reached max_days_per_run=%d at %s (%d/%d days); clean checkpoint flushed for resume.",
+                    max_days_per_run,
+                    trading_day.isoformat(),
+                    day_index,
+                    total_days,
+                )
+                break
+
+            if inter_day_sleep_sec > 0 and not is_final_day:
                 self.sleep_fn(inter_day_sleep_sec)
+
+        if paused_at_checkpoint:
+            return {
+                "status": "PAUSED_CHECKPOINT",
+                "mode": "EXPERIMENT_SANDBOX" if experiment_mode else "PRODUCTION_CUTOVER",
+                "epoch_id": epoch_id,
+                "start_date": trading_days[0].isoformat(),
+                "end_date": trading_days[-1].isoformat(),
+                "total_trading_days": total_days,
+                "days_executed": days_executed,
+                "days_completed_total": completed_before + days_executed,
+                "resume_mode": resume_mode,
+                "experiment_mode": experiment_mode,
+                "equity_points_count": len(equity_points),
+            }
 
         scorecard_json_path: Optional[str] = None
         scorecard_md_path: Optional[str] = None

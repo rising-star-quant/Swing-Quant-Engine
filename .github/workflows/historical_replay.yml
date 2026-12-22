@@ -62,10 +62,10 @@ on:
         type: boolean
         default: true
       enable_cash_yield:
-        description: 'Cash Yield Stacking (default OFF): Accrue PIT 13-week T-Bill (^IRX, t-1) interest on idle cash (SGOV parking)'
+        description: 'Production V3 Default (ON): Accrue PIT 13-week T-Bill (^IRX, t-1) interest on idle cash (SGOV parking)'
         required: false
         type: boolean
-        default: false
+        default: true
       throttle_mode:
         description: 'Dynamic Drawdown Throttle mode: LEGACY_HWM (baseline), ROLLING_PEAK (60d), SOFT_TIERED, or DISABLED'
         required: false
