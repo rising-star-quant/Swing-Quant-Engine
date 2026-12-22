@@ -118,7 +118,7 @@ def test_default_settings_preserve_legacy_hwm_and_disable_recovery_release() -> 
     assert s.rolling_peak_lookback_bars == 60
     assert s.enable_recovery_release is False
     assert s.recovery_trade_window == 15
-    assert s.enable_cash_yield is False
+    assert s.enable_cash_yield is True
 
     # Case-insensitive normalization
     cfg = SystemSettings(throttle_mode="rolling_peak")  # type: ignore[arg-type]

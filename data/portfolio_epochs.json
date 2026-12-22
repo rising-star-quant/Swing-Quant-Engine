@@ -1,7 +1,7 @@
 {
-  "active_epoch_id": 6,
-  "active_epoch_alias": "Remove eft",
-  "state_revision_id": "epoch_6_20261203T030358Z",
+  "active_epoch_id": 7,
+  "active_epoch_alias": "EPOCH_PROD_V3_C2_YIELD_2026",
+  "state_revision_id": "epoch_7_20261222T133107Z",
   "epochs": [
     {
       "epoch_id": 1,
@@ -62,10 +62,21 @@
       "epoch_id": 6,
       "epoch_alias": "Remove eft",
       "reset_timestamp_utc": "2026-12-03T03:03:58.568280Z",
-      "closing_equity_before_reset": 99673.84,
+      "closing_equity_before_reset": 127371.77,
       "starting_equity": 100000.0,
       "positions_liquidated_count": 2,
       "triggered_by": "GITHUB_ACTIONS_MANUAL",
+      "closed_at_utc": "2026-12-22T13:31:07.643842Z",
+      "epoch_return_pct": 27.3718
+    },
+    {
+      "epoch_id": 7,
+      "epoch_alias": "EPOCH_PROD_V3_C2_YIELD_2026",
+      "reset_timestamp_utc": "2026-12-22T13:31:07.643842Z",
+      "closing_equity_before_reset": 127371.77,
+      "starting_equity": 100000.0,
+      "positions_liquidated_count": 6,
+      "triggered_by": "PRODUCTION_V3_C2_YIELD_PROMOTION",
       "closed_at_utc": null,
       "epoch_return_pct": 0.0
     }

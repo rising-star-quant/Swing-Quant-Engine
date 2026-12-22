@@ -476,18 +476,16 @@ def test_final_summary_uses_realized_r_multiple_from_closed_trades() -> None:
 
 
 def test_prewarm_skips_network_ingestion_when_parquet_cache_is_already_warm(tmp_path: Path) -> None:
+    from src.schemas import EXPERIMENT_ETF_PRUNED_WHITELIST
+
     settings = _build_test_settings(tmp_path)
     state_repo = JsonPortfolioStateRepository(settings=settings)
+    warm_symbols = ("IWM", "MDY", "AAA", "BBB", *EXPERIMENT_ETF_PRUNED_WHITELIST)
     market_repo = _FakeMarketRepo(
-        {
-            "IWM": {date(2026, 12, 11): 220.0},
-            "MDY": {date(2026, 12, 11): 550.0},
-            "AAA": {date(2026, 12, 11): 50.0},
-            "BBB": {date(2026, 12, 11): 60.0},
-        }
+        {sym: {date(2026, 12, 11): 50.0} for sym in warm_symbols}
     )
     market_repo.get_latest_cached_date = lambda t: (  # type: ignore[attr-defined]
-        date(2026, 12, 11) if t.upper() in ("IWM", "MDY", "AAA", "BBB") else None
+        date(2026, 12, 11) if t.upper() in warm_symbols else None
     )
     orch = _FakeOrchestrator(state_repo=state_repo, market_repo=market_repo)
     orch.ingestion_pipeline = type(  # type: ignore[attr-defined]
@@ -504,7 +502,11 @@ def test_prewarm_skips_network_ingestion_when_parquet_cache_is_already_warm(tmp_
         sleep_fn=lambda _: None,
     )
     universe = runner._prewarm_ohlcv_window(end_date=date(2026, 12, 11))
-    assert universe == {"RUT_2000": ["AAA"], "SP_400": ["BBB"]}
+    assert universe == {
+        "RUT_2000": ["AAA"],
+        "SP_400": ["BBB"],
+        "MACRO_ETF": list(EXPERIMENT_ETF_PRUNED_WHITELIST),
+    }
     assert orch.prewarm_dates == []
 
 

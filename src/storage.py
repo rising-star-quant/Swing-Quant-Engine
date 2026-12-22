@@ -157,6 +157,7 @@ class ParquetMarketDataRepository(MarketDataRepository):
         self.settings: SystemSettings = settings or get_settings()
         self.parquet_dir: Path = self.settings.parquet_data_dir
         self.parquet_dir.mkdir(parents=True, exist_ok=True)
+        self._memory_cache: Dict[str, Tuple[int, pd.DataFrame]] = {}
 
     def _sanitize_ticker(self, ticker: str) -> str:
         clean = ticker.strip().upper()
@@ -285,10 +286,37 @@ class ParquetMarketDataRepository(MarketDataRepository):
         normalized_df = self._validate_and_normalize_ohlcv(clean_ticker, df)
         max_window = self.settings.effective_parquet_max_bars
         if len(normalized_df) > max_window:
-            normalized_df = normalized_df.tail(max_window)
+            normalized_df = normalized_df.tail(max_window).copy()
 
         file_path = self._get_file_path(clean_ticker)
         self._write_parquet_atomically(file_path, normalized_df)
+        try:
+            self._memory_cache[clean_ticker] = (file_path.stat().st_mtime_ns, normalized_df)
+        except OSError:
+            self._memory_cache.pop(clean_ticker, None)
+
+    def _load_validated_full_frame(self, clean_ticker: str, file_path: Path) -> pd.DataFrame:
+        try:
+            mtime_ns = file_path.stat().st_mtime_ns
+        except OSError as exc:
+            self._memory_cache.pop(clean_ticker, None)
+            raise StorageError(f"Unable to stat Parquet file '{file_path}': {exc}") from exc
+
+        cached = self._memory_cache.get(clean_ticker)
+        if cached is not None and cached[0] == mtime_ns:
+            return cached[1]
+
+        try:
+            loaded_df = pd.read_parquet(file_path, engine="pyarrow")
+        except Exception as exc:
+            self._memory_cache.pop(clean_ticker, None)
+            raise StorageError(
+                f"Failed to read cached Parquet file for '{clean_ticker}' at {file_path}: {exc}"
+            ) from exc
+
+        validated_df = self._validate_and_normalize_ohlcv(clean_ticker, loaded_df)
+        self._memory_cache[clean_ticker] = (mtime_ns, validated_df)
+        return validated_df
 
     def load_ohlcv(
         self,
@@ -305,6 +333,7 @@ class ParquetMarketDataRepository(MarketDataRepository):
         clean_ticker = self._sanitize_ticker(ticker)
         file_path = self._get_file_path(clean_ticker)
         if not file_path.exists():
+            self._memory_cache.pop(clean_ticker, None)
             return None
 
         if lookback_days is not None and lookback_days <= 0:
@@ -312,36 +341,36 @@ class ParquetMarketDataRepository(MarketDataRepository):
         if max_bars is not None and max_bars <= 0:
             raise StorageError(f"max_bars must be a positive integer, got {max_bars}.")
 
-        try:
-            loaded_df = pd.read_parquet(file_path, engine="pyarrow")
-        except Exception as exc:
-            raise StorageError(
-                f"Failed to read cached Parquet file for '{clean_ticker}' at {file_path}: {exc}"
-            ) from exc
-
-        validated_df = self._validate_and_normalize_ohlcv(clean_ticker, loaded_df)
-        if as_of_date is not None:
+        validated_df = self._load_validated_full_frame(clean_ticker, file_path)
+        end_pos = len(validated_df)
+        if as_of_date is not None and end_pos > 0:
             cutoff_ts = pd.Timestamp(as_of_date).normalize()
-            validated_df = validated_df.loc[validated_df.index <= cutoff_ts].copy()
+            end_pos = int(validated_df.index.searchsorted(cutoff_ts, side="right"))
 
         effective_limit: Optional[int] = (
             max_bars if max_bars is not None else lookback_days
         )
-        if effective_limit is not None:
-            return validated_df.tail(effective_limit).copy()
-        return validated_df
+        start_pos = max(0, end_pos - effective_limit) if effective_limit is not None else 0
+        return validated_df.iloc[start_pos:end_pos].copy()
 
     def get_latest_cached_date(self, ticker: str) -> Optional[date]:
         """Returns the most recent cached trading date for `ticker`, or None if uncached."""
-        df = self.load_ohlcv(ticker)
-        if df is None or df.empty:
+        clean_ticker = self._sanitize_ticker(ticker)
+        file_path = self._get_file_path(clean_ticker)
+        if not file_path.exists():
+            self._memory_cache.pop(clean_ticker, None)
+            return None
+        df = self._load_validated_full_frame(clean_ticker, file_path)
+        if df.empty:
             return None
         latest_ts: pd.Timestamp = df.index[-1]
         return latest_ts.date()
 
     def purge_ticker_history(self, ticker: str) -> None:
         """Deletes the cached Parquet file for `ticker` if it exists."""
-        file_path = self._get_file_path(ticker)
+        clean_ticker = self._sanitize_ticker(ticker)
+        self._memory_cache.pop(clean_ticker, None)
+        file_path = self._get_file_path(clean_ticker)
         try:
             if file_path.exists():
                 file_path.unlink()
@@ -411,6 +440,10 @@ class ParquetMarketDataRepository(MarketDataRepository):
         trimmed_df = combined_df.tail(window_limit).copy()
         file_path = self._get_file_path(clean_ticker)
         self._write_parquet_atomically(file_path, trimmed_df)
+        try:
+            self._memory_cache[clean_ticker] = (file_path.stat().st_mtime_ns, trimmed_df)
+        except OSError:
+            self._memory_cache.pop(clean_ticker, None)
         return trimmed_df
 
     def upsert_ohlcv_with_split_guard(
@@ -456,6 +489,9 @@ class JsonPortfolioStateRepository(PortfolioStateRepository):
             else self.settings.index_registry_path
         )
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        self._cached_state: Optional[MultiTenantStateStoreSchema] = None
+        self._cached_mtime_ns: Optional[int] = None
+        self._dirty_in_memory: bool = False
 
     def load_index_registry(self) -> Dict[str, IndexConfigSchema]:
         """Loads and validates the index registry configuration."""
@@ -468,7 +504,12 @@ class JsonPortfolioStateRepository(PortfolioStateRepository):
         populated with `load_index_registry()` and an empty `tenant_portfolios={}` dict,
         persists it atomically, and returns it.
         """
+        if self._dirty_in_memory and self._cached_state is not None:
+            return self._cached_state
+
         if not self.state_path.exists():
+            self._cached_state = None
+            self._cached_mtime_ns = None
             try:
                 registry = load_index_registry(self.index_registry_path)
             except Exception as exc:
@@ -484,6 +525,13 @@ class JsonPortfolioStateRepository(PortfolioStateRepository):
             return initial_state
 
         try:
+            current_mtime_ns = self.state_path.stat().st_mtime_ns
+            if (
+                self._cached_state is not None
+                and self._cached_mtime_ns is not None
+                and current_mtime_ns == self._cached_mtime_ns
+            ):
+                return self._cached_state
             raw_text = self.state_path.read_text(encoding="utf-8")
         except OSError as exc:
             raise StorageError(
@@ -491,7 +539,10 @@ class JsonPortfolioStateRepository(PortfolioStateRepository):
             ) from exc
 
         try:
-            return MultiTenantStateStoreSchema.model_validate_json(raw_text)
+            parsed = MultiTenantStateStoreSchema.model_validate_json(raw_text)
+            self._cached_state = parsed
+            self._cached_mtime_ns = current_mtime_ns
+            return parsed
         except (ValidationError, json.JSONDecodeError, ValueError) as exc:
             # Check if file is a legacy/seed single-tenant VirtualPortfolioLedgerSchema
             try:
@@ -557,11 +608,24 @@ class JsonPortfolioStateRepository(PortfolioStateRepository):
             return (self.settings.base_dir / "data" / "state").resolve()
         return None
 
-    def save_state(self, state: MultiTenantStateStoreSchema) -> None:
+    def save_state(
+        self,
+        state: MultiTenantStateStoreSchema,
+        *,
+        sync_to_disk: bool = True,
+    ) -> None:
         """
         Re-validates `state` to enforce cross-tenant isolation and Portfolio Heat invariants,
         updates `last_updated_utc`, and writes atomically using NamedTemporaryFile + fsync + os.replace.
+        When `sync_to_disk=False` (intermediate replay step), updates in-memory state until checkpoint flush.
         """
+        now_utc = datetime.now(timezone.utc)
+        state.last_updated_utc = now_utc
+        if not sync_to_disk:
+            self._cached_state = state
+            self._dirty_in_memory = True
+            return
+
         try:
             validated_state = MultiTenantStateStoreSchema.model_validate(state.model_dump())
         except ValidationError as exc:
@@ -569,12 +633,16 @@ class JsonPortfolioStateRepository(PortfolioStateRepository):
                 f"Refusing to persist corrupted or cross-tenant breaching state: {exc}"
             ) from exc
 
-        now_utc = datetime.now(timezone.utc)
-        state.last_updated_utc = now_utc
         validated_state.last_updated_utc = now_utc
 
         json_payload = validated_state.model_dump_json(indent=2)
         self._write_text_atomically(self.state_path, json_payload)
+        self._dirty_in_memory = False
+        self._cached_state = validated_state
+        try:
+            self._cached_mtime_ns = self.state_path.stat().st_mtime_ns
+        except OSError:
+            self._cached_mtime_ns = None
 
         mirrored_dir = self._resolve_mirrored_state_dir()
         if mirrored_dir is not None:

@@ -695,3 +695,317 @@ def test_parquet_repository_load_ohlcv_max_bars_and_delta_sync_universe_ohlcv(
     assert len(gkos_after_delta) == 5
     assert gkos_after_delta.index[-1].date() == t1
 
+
+def test_etf_asset_class_whitelist_production_v3_defaults_and_opt_out(
+    tmp_path: Path,
+) -> None:
+    from src.schemas import EXPERIMENT_ETF_ASSET_CLASS_WHITELIST, EXPERIMENT_ETF_PRUNED_WHITELIST
+
+    # 1. Production V3 default: pruned 6-ETF C2 sleeve enabled with 2 dedicated slots
+    prod_settings = get_settings().model_copy(update={"base_dir": tmp_path})
+    assert prod_settings.enable_etf_asset_class_whitelist is True
+    assert prod_settings.active_asset_class_whitelist == frozenset(EXPERIMENT_ETF_PRUNED_WHITELIST)
+    assert prod_settings.etf_sleeve_dedicated_slots == 2
+    assert prod_settings.etf_sleeve_bear_regime_only is False
+
+    cfg_dir = tmp_path / "config"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    (cfg_dir / "excluded_tickers.txt").write_text(
+        "DBC\nUSO\nCOPX\nSLV\nXLF\nXLU\nGLD\nTLT\nUUP\nSPY\nOLD_DEAD\n",
+        encoding="utf-8",
+    )
+
+    prod_pipeline = DataIngestionPipeline(settings=prod_settings)
+    prod_denylist = prod_pipeline._load_excluded_tickers_denylist()
+    # The 6 promoted C2 ETFs are exempted; dropped/non-whitelisted ETFs remain strictly excluded
+    for sym in EXPERIMENT_ETF_PRUNED_WHITELIST:
+        assert sym not in prod_denylist
+    assert {"GLD", "TLT", "UUP", "SPY", "OLD_DEAD"} <= prod_denylist
+
+    # 2. Explicitly disabling whitelist re-excludes all ETFs identically to baseline
+    disabled_settings = prod_settings.model_copy(
+        update={"enable_etf_asset_class_whitelist": False}
+    )
+    assert disabled_settings.active_asset_class_whitelist == frozenset()
+    disabled_pipeline = DataIngestionPipeline(settings=disabled_settings)
+    disabled_denylist = disabled_pipeline._load_excluded_tickers_denylist()
+    assert {"DBC", "USO", "COPX", "SLV", "XLF", "XLU", "GLD", "TLT", "UUP", "SPY", "OLD_DEAD"} <= disabled_denylist
+    assert classify_excluded_instrument(symbol="XLF", name="Financial Select Sector SPDR Fund", exchange="ARCA") == "ETF"
+    assert is_excluded_non_equity_instrument(symbol="GLD", name="SPDR Gold Trust", exchange="ARCA") is True
+
+    # 3. Custom 14-ticker staging override still works cleanly when configured
+    exp_settings = prod_settings.model_copy(
+        update={
+            "environment": "staging",
+            "enable_etf_asset_class_whitelist": True,
+            "etf_asset_class_whitelist": EXPERIMENT_ETF_ASSET_CLASS_WHITELIST,
+        }
+    )
+    wl = exp_settings.active_asset_class_whitelist
+    assert len(wl) == 14
+    assert wl == frozenset(EXPERIMENT_ETF_ASSET_CLASS_WHITELIST)
+
+    exp_pipeline = DataIngestionPipeline(settings=exp_settings)
+    exp_denylist = exp_pipeline._load_excluded_tickers_denylist()
+    for sym in EXPERIMENT_ETF_ASSET_CLASS_WHITELIST:
+        assert sym not in exp_denylist
+        assert (
+            classify_excluded_instrument(
+                symbol=sym,
+                name="SPDR Commodity ETF Trust",
+                exchange="ARCA",
+                security_type="ETF",
+                whitelisted_symbols=wl,
+            )
+            is None
+        )
+        assert (
+            is_excluded_non_equity_instrument(
+                symbol=sym,
+                name="SPDR Commodity ETF Trust",
+                exchange="ARCA",
+                security_type="ETF",
+                whitelisted_symbols=wl,
+            )
+            is False
+        )
+    # Non-whitelisted ETFs and dead tickers remain strictly excluded
+    assert "SPY" in exp_denylist
+    assert "OLD_DEAD" in exp_denylist
+    assert classify_excluded_instrument(symbol="SPY", whitelisted_symbols=wl) == "ETF"
+    assert (
+        classify_excluded_instrument(
+            symbol="ARKK", name="ARK Innovation ETF", exchange="ARCA", whitelisted_symbols=wl
+        )
+        == "ETF"
+    )
+
+
+def test_whitelisted_etf_exempt_from_low_atr_hygiene_but_still_enforces_ohlcv_liquidity(
+    tmp_path: Path,
+) -> None:
+    from src.schemas import EXPERIMENT_ETF_ASSET_CLASS_WHITELIST
+
+    exp_settings = get_settings().model_copy(
+        update={
+            "base_dir": tmp_path,
+            "environment": "staging",
+            "enable_etf_asset_class_whitelist": True,
+            "etf_asset_class_whitelist": EXPERIMENT_ETF_ASSET_CLASS_WHITELIST,
+        }
+    )
+    engine = PrimaryScreeningEngine(settings=exp_settings)
+    macro_cfg = IndexConfigSchema(
+        index_id="MACRO_ETF",
+        display_name="Macro Commodity & Sector ETFs",
+        benchmark_ticker="SPY",
+        tier=IndexTier.MID_CAP,
+        min_price=5.0,
+        min_adv_30d=500_000.0,
+        max_relative_spread=0.006,
+        volume_surge_multiplier=1.2,
+        k_stop_atr=1.75,
+        k_profit_atr=3.5,
+        max_holding_bars=14,
+        exempt_from_macro_regime_gate=True,
+        is_asset_class_whitelist=True,
+        static_tickers=list(EXPERIMENT_ETF_ASSET_CLASS_WHITELIST),
+    )
+
+    dates = pd.date_range(start="2024-01-02", periods=260, freq="B")
+    as_of = dates[-1].date()
+
+    # Flat benchmark SPY so RS > 0 for uptrending ETFs
+    bench_close = np.linspace(450.0, 455.0, len(dates))
+    bench_df = pd.DataFrame(
+        {
+            "Open": bench_close,
+            "High": bench_close * 1.005,
+            "Low": bench_close * 0.995,
+            "Close": bench_close,
+            "Volume": np.full(len(dates), 50_000_000.0),
+        },
+        index=dates,
+    )
+
+    def _make_uptrend_df(
+        *,
+        start_px: float,
+        end_px: float,
+        hl_spread_pct: float,
+        base_vol: float,
+        surge_vol: float,
+        n_bars: int = 260,
+    ) -> pd.DataFrame:
+        idx = dates[-n_bars:]
+        closes = np.linspace(start_px, end_px, n_bars)
+        vols = np.full(n_bars, base_vol)
+        vols[-1] = surge_vol
+        return pd.DataFrame(
+            {
+                "Open": closes * (1.0 - hl_spread_pct * 0.2),
+                "High": closes * (1.0 + hl_spread_pct),
+                "Low": closes * (1.0 - hl_spread_pct),
+                "Close": closes,
+                "Volume": vols,
+            },
+            index=idx,
+        )
+
+    # UUP: low ATR/Close (~0.30% < 0.50% MMF threshold) -> MUST PASS because whitelisted
+    uup_df = _make_uptrend_df(
+        start_px=26.0, end_px=30.0, hl_spread_pct=0.0015, base_vol=1_200_000.0, surge_vol=2_400_000.0
+    )
+    # DBB: low ADV_30 (150k < 500k) -> MUST STILL BE REJECTED by liquidity gate
+    dbb_df = _make_uptrend_df(
+        start_px=18.0, end_px=24.0, hl_spread_pct=0.01, base_vol=150_000.0, surge_vol=300_000.0
+    )
+    # SLV: short history (80 bars < 120 MIN_REQUIRED_BARS) -> MUST STILL BE REJECTED by continuity gate
+    slv_short_df = _make_uptrend_df(
+        start_px=20.0, end_px=28.0, hl_spread_pct=0.01, base_vol=2_000_000.0, surge_vol=4_000_000.0, n_bars=80
+    )
+    # GLD: healthy uptrend, high liquidity -> MUST PASS and match precomputed fast-path identically
+    gld_df = _make_uptrend_df(
+        start_px=190.0, end_px=240.0, hl_spread_pct=0.008, base_vol=6_000_000.0, surge_vol=12_000_000.0
+    )
+
+    ohlcv_map = {"UUP": uup_df, "DBB": dbb_df, "SLV": slv_short_df, "GLD": gld_df}
+    audits_direct: Dict[str, object] = {}
+    signals_direct = engine.screen_index_universe(
+        ohlcv_map=ohlcv_map,
+        benchmark_df=bench_df,
+        index_cfg=macro_cfg,
+        as_of_date=as_of,
+        audit_records=audits_direct,
+    )
+    passed_tickers = {s.ticker for s in signals_direct}
+    assert passed_tickers == {"UUP", "GLD"}
+    assert audits_direct["DBB"].decision_status == "REJECTED_LIQUIDITY_GATE"
+    assert audits_direct["SLV"].decision_status == "REJECTED_LIQUIDITY_GATE"
+
+    # Parity check: precomputed indicator arrays must produce bit-identical signals and scores
+    precomputed = {
+        tk: PrimaryScreeningEngine.build_precomputed_indicator_arrays(df, bench_df)
+        for tk, df in ohlcv_map.items()
+    }
+    audits_fast: Dict[str, object] = {}
+    signals_fast = engine.screen_index_universe(
+        ohlcv_map={},
+        benchmark_df=bench_df,
+        index_cfg=macro_cfg,
+        as_of_date=as_of,
+        audit_records=audits_fast,
+        precomputed_indicator_arrays=precomputed,
+    )
+    assert [(s.ticker, s.primary_score, s.close_price, s.atr_14) for s in signals_fast] == [
+        (s.ticker, s.primary_score, s.close_price, s.atr_14) for s in signals_direct
+    ]
+    assert set(audits_fast.keys()) == set(audits_direct.keys())
+    for tk in audits_direct:
+        assert audits_fast[tk].decision_status == audits_direct[tk].decision_status
+
+
+def test_dedicated_etf_sleeve_isolates_slots_and_heat_without_displacing_equities(
+    tmp_path: Path,
+) -> None:
+    from src.quant_engine import TenantPortfolioReconciler
+    from src.schemas import (
+        DirectionalSignalSchema,
+        EXPERIMENT_ETF_PRUNED_WHITELIST,
+        MetaLabeledSignalSchema,
+        VirtualPortfolioLedgerSchema,
+        get_style_policy,
+    )
+
+    prod_settings = get_settings()
+    assert prod_settings.etf_sleeve_bear_regime_only is False
+    assert prod_settings.etf_sleeve_dedicated_slots == 2
+    assert prod_settings.active_asset_class_whitelist == frozenset(EXPERIMENT_ETF_PRUNED_WHITELIST)
+
+    c2_settings = get_settings().model_copy(
+        update={
+            "base_dir": tmp_path,
+            "environment": "staging",
+            "enable_etf_asset_class_whitelist": True,
+            "etf_asset_class_whitelist": EXPERIMENT_ETF_PRUNED_WHITELIST,
+            "etf_sleeve_dedicated_slots": 2,
+            "enable_drawdown_risk_throttle": False,
+        }
+    )
+    reconciler = TenantPortfolioReconciler(settings=c2_settings)
+    policy = get_style_policy("sniper")  # max_open_positions=4, max_portfolio_heat=5%
+    as_of = date(2024, 9, 13)
+
+    ledger = VirtualPortfolioLedgerSchema(
+        user_id="00000000-0000-4000-8000-000000000001",
+        portfolio_name="Sniper C2 Test",
+        lens_id="sniper",
+        as_of_date=as_of,
+        cash_balance=100_000.0,
+        total_equity=100_000.0,
+        peak_equity=100_000.0,
+        max_risk_per_trade_pct=0.01,
+        max_portfolio_heat_pct=policy.max_portfolio_heat_fraction,
+        max_concurrent_positions=policy.max_open_positions,
+        max_position_notional_pct=0.15,
+        subscribed_indices=["RUT_2000", "SP_400", "MACRO_ETF"],
+    )
+
+    def _mk_sig(ticker: str, index_id: str, ev: float) -> MetaLabeledSignalSchema:
+        prim = DirectionalSignalSchema(
+            as_of_date=as_of,
+            ticker=ticker,
+            index_id=index_id,
+            close_price=100.0,
+            atr_14=5.0,
+            adv_30d=2_000_000.0,
+            estimated_relative_spread=0.001,
+            vol_adj_momentum=2.0,
+            volume_zscore=1.8,
+            norm_relative_strength=0.90,
+            primary_score=92.0,
+        )
+        return MetaLabeledSignalSchema(
+            primary_signal=prim,
+            backtest_lookback_days=500,
+            historical_sample_size=20,
+            historical_win_rate=0.60,
+            avg_win_r_multiple=2.0,
+            avg_loss_r_multiple=1.0,
+            round_trip_cost_r_multiple=0.05,
+            historical_ev_r_multiple=ev,
+            meta_probability=0.70,
+            meta_conviction_scalar=1.0,
+            is_approved=True,
+            initial_stop_price=92.5,
+            take_profit_price=117.5,
+            max_holding_bars=10,
+        )
+
+    # 3 ETF signals with HIGHER EV than 4 equity signals:
+    # Equities MUST still receive all 4 equity slots, while ETFs receive exactly 2 dedicated slots (3rd ETF rejected).
+    signals = [
+        _mk_sig("DBC", "MACRO_ETF", ev=2.50),
+        _mk_sig("USO", "MACRO_ETF", ev=2.40),
+        _mk_sig("COPX", "MACRO_ETF", ev=2.30),
+        _mk_sig("EQ1", "SP_400", ev=1.00),
+        _mk_sig("EQ2", "SP_400", ev=0.95),
+        _mk_sig("EQ3", "RUT_2000", ev=0.90),
+        _mk_sig("EQ4", "RUT_2000", ev=0.85),
+    ]
+    opened = reconciler.allocate_new_signals(
+        ledger=ledger,
+        approved_signals=signals,
+        as_of_date=as_of,
+        style_policy=policy,
+        apply_slippage=False,
+    )
+    opened_tickers = [p.ticker for p in opened]
+    assert set(opened_tickers) == {"EQ1", "EQ2", "EQ3", "EQ4", "DBC", "USO"}
+    assert "COPX" not in ledger.open_positions
+    # Equities were allocated before ETFs
+    assert opened_tickers[:4] == ["EQ1", "EQ2", "EQ3", "EQ4"]
+    assert opened_tickers[4:] == ["DBC", "USO"]
+
+
+

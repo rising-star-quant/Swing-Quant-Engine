@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date
 import logging
 import math
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from uuid import UUID
 
 import numpy as np
@@ -452,6 +452,71 @@ class PrimaryScreeningEngine:
             rejection_reason=rejection_reason,
         )
 
+    @staticmethod
+    def build_precomputed_indicator_arrays(
+        asset_df: pd.DataFrame,
+        benchmark_df: pd.DataFrame,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Precomputes strictly causal indicator series once for `(asset_df, benchmark_df)`
+        as contiguous float64 NumPy arrays indexed by sorted DatetimeIndex for O(log N)
+        point-in-time historical replay lookups (100% mathematically equivalent to slicing
+        `<= as_of_date` on every replay day).
+        """
+        if asset_df is None or asset_df.empty:
+            return None
+        enriched = FeatureEngineer.compute_indicators(asset_df, benchmark_df)
+        if enriched.empty:
+            return None
+        return {
+            "dates": enriched.index,
+            "Close": enriched["Close"].to_numpy(dtype=float),
+            "ATR_14": enriched["ATR_14"].to_numpy(dtype=float),
+            "ADV_30": enriched["ADV_30"].to_numpy(dtype=float),
+            "SMA_20": enriched["SMA_20"].to_numpy(dtype=float),
+            "SMA_50": enriched["SMA_50"].to_numpy(dtype=float),
+            "SMA_200": enriched["SMA_200"].to_numpy(dtype=float),
+            "RSI_14": enriched["RSI_14"].to_numpy(dtype=float),
+            "VOL_SURGE_RATIO": enriched["VOL_SURGE_RATIO"].to_numpy(dtype=float),
+            "V_zscore": enriched["V_zscore"].to_numpy(dtype=float),
+            "M_vol_adj": enriched["M_vol_adj"].to_numpy(dtype=float),
+            "RS_norm": enriched["RS_norm"].to_numpy(dtype=float),
+        }
+
+    @classmethod
+    def _metrics_from_scalars(
+        cls,
+        *,
+        close_p: float,
+        sma_20: float,
+        sma_50: float,
+        sma_200: float,
+        rsi_14: float,
+        atr_14: float,
+        adv_30: float,
+        vol_surge: float,
+        v_zscore: float,
+        m_vol_adj: float,
+        rs_norm: float,
+    ) -> Dict[str, float]:
+        c_clean = max(0.0, cls._safe_float(close_p, 0.0))
+        a_clean = max(0.0, cls._safe_float(atr_14, 0.0))
+        atr_pct = round((a_clean / c_clean) * 100.0, 4) if c_clean > 0.0 else 0.0
+        return {
+            "close_price": c_clean,
+            "sma_20": max(0.0, cls._safe_float(sma_20, 0.0)),
+            "sma_50": max(0.0, cls._safe_float(sma_50, 0.0)),
+            "sma_200": max(0.0, cls._safe_float(sma_200, 0.0)),
+            "rsi_14": min(100.0, max(0.0, cls._safe_float(rsi_14, 0.0))),
+            "atr_14": a_clean,
+            "atr_pct": atr_pct,
+            "adv_30d": max(0.0, cls._safe_float(adv_30, 0.0)),
+            "vol_surge_ratio": max(0.0, cls._safe_float(vol_surge, 0.0)),
+            "volume_zscore": cls._safe_float(v_zscore, 0.0),
+            "vol_adj_momentum": cls._safe_float(m_vol_adj, 0.0),
+            "norm_relative_strength": cls._safe_float(rs_norm, 0.0),
+        }
+
     def screen_index_universe(
         self,
         ohlcv_map: Dict[str, pd.DataFrame],
@@ -463,13 +528,17 @@ class PrimaryScreeningEngine:
         top_n: Optional[int] = None,
         data_provider: str = "unknown",
         audit_records: Optional[Dict[str, TickerAuditRecordSchema]] = None,
+        precomputed_indicator_arrays: Optional[Dict[str, Optional[Dict[str, Any]]]] = None,
+        record_rejected_audits: bool = True,
     ) -> List[DirectionalSignalSchema]:
         """
         Screens all constituent tickers for a single index as of `as_of_date`
         and returns the top-ranked `DirectionalSignalSchema` candidates.
-        Records a granular `TickerAuditRecordSchema` for every ticker inspected.
+        Records a granular `TickerAuditRecordSchema` for every ticker inspected
+        (when `record_rejected_audits=True`).
         """
         excluded = {t.upper() for t in (excluded_tickers or set())}
+        whitelist = getattr(self.settings, "active_asset_class_whitelist", frozenset())
         spreads = spread_map or {}
         max_candidates = (
             top_n if top_n is not None else self.settings.top_n_candidates_per_index
@@ -498,163 +567,299 @@ class PrimaryScreeningEngine:
             audit_records if audit_records is not None else {}
         )
 
-        raw_candidates: List[Dict[str, float | str]] = []
+        raw_candidates: List[Dict[str, float | str | bool | None]] = []
         candidate_metrics_by_ticker: Dict[str, Dict[str, float]] = {}
 
-        for raw_ticker, df in ohlcv_map.items():
+        ticker_iterable = (
+            list(precomputed_indicator_arrays.keys())
+            if (precomputed_indicator_arrays is not None and not ohlcv_map)
+            else list(ohlcv_map.keys())
+        )
+
+        for raw_ticker in ticker_iterable:
             ticker = raw_ticker.strip().upper()
             if ticker == index_cfg.benchmark_ticker.upper():
                 continue
 
+            pre_arr = (
+                precomputed_indicator_arrays.get(ticker)
+                if precomputed_indicator_arrays is not None
+                else None
+            )
+            df = ohlcv_map.get(raw_ticker) if ohlcv_map else None
+
             if ticker in excluded:
-                enriched_held = (
-                    FeatureEngineer.compute_indicators(df, benchmark_df)
-                    if df is not None and not df.empty and len(df) >= 20
-                    else None
-                )
-                metrics_held = self._extract_audit_metrics(
-                    enriched_held, df, as_of_ts
-                )
-                audit_store[ticker] = self._build_audit_record(
-                    as_of_date=as_of_date,
-                    ticker=ticker,
-                    index_id=index_cfg.index_id,
-                    data_provider=data_provider,
-                    metrics=metrics_held,
-                    primary_score=0.0,
-                    decision_status="REJECTED_ALREADY_HELD",
-                    rejection_reason="Ticker already held in open virtual portfolio positions",
-                )
+                if record_rejected_audits:
+                    if pre_arr is not None:
+                        pos_h = int(pre_arr["dates"].searchsorted(as_of_ts, side="right"))
+                        if pos_h > 0:
+                            ih = pos_h - 1
+                            metrics_held = self._metrics_from_scalars(
+                                close_p=pre_arr["Close"][ih],
+                                sma_20=pre_arr["SMA_20"][ih],
+                                sma_50=pre_arr["SMA_50"][ih],
+                                sma_200=pre_arr["SMA_200"][ih],
+                                rsi_14=pre_arr["RSI_14"][ih],
+                                atr_14=pre_arr["ATR_14"][ih],
+                                adv_30=pre_arr["ADV_30"][ih],
+                                vol_surge=pre_arr["VOL_SURGE_RATIO"][ih],
+                                v_zscore=pre_arr["V_zscore"][ih],
+                                m_vol_adj=pre_arr["M_vol_adj"][ih],
+                                rs_norm=pre_arr["RS_norm"][ih],
+                            )
+                        else:
+                            metrics_held = self._extract_audit_metrics(None, None, as_of_ts)
+                    else:
+                        enriched_held = (
+                            FeatureEngineer.compute_indicators(df, benchmark_df)
+                            if df is not None and not df.empty and len(df) >= 20
+                            else None
+                        )
+                        metrics_held = self._extract_audit_metrics(
+                            enriched_held, df, as_of_ts
+                        )
+                    audit_store[ticker] = self._build_audit_record(
+                        as_of_date=as_of_date,
+                        ticker=ticker,
+                        index_id=index_cfg.index_id,
+                        data_provider=data_provider,
+                        metrics=metrics_held,
+                        primary_score=0.0,
+                        decision_status="REJECTED_ALREADY_HELD",
+                        rejection_reason="Ticker already held in open virtual portfolio positions",
+                    )
                 continue
 
-            if df is None or df.empty:
-                metrics_empty = self._extract_audit_metrics(None, df, as_of_ts)
-                audit_store[ticker] = self._build_audit_record(
-                    as_of_date=as_of_date,
-                    ticker=ticker,
-                    index_id=index_cfg.index_id,
-                    data_provider=data_provider,
-                    metrics=metrics_empty,
-                    primary_score=0.0,
-                    decision_status="REJECTED_LIQUIDITY_GATE",
-                    rejection_reason="Missing or empty OHLCV market data history",
-                )
-                continue
+            if pre_arr is not None:
+                pos = int(pre_arr["dates"].searchsorted(as_of_ts, side="right"))
+                if pos == 0:
+                    if record_rejected_audits:
+                        metrics_empty = self._extract_audit_metrics(None, None, as_of_ts)
+                        audit_store[ticker] = self._build_audit_record(
+                            as_of_date=as_of_date,
+                            ticker=ticker,
+                            index_id=index_cfg.index_id,
+                            data_provider=data_provider,
+                            metrics=metrics_empty,
+                            primary_score=0.0,
+                            decision_status="REJECTED_LIQUIDITY_GATE",
+                            rejection_reason="Missing or empty OHLCV market data history",
+                        )
+                    continue
+                if pos < self.MIN_REQUIRED_BARS:
+                    if record_rejected_audits:
+                        ishort = pos - 1
+                        metrics_short = self._metrics_from_scalars(
+                            close_p=pre_arr["Close"][ishort],
+                            sma_20=pre_arr["SMA_20"][ishort],
+                            sma_50=pre_arr["SMA_50"][ishort],
+                            sma_200=pre_arr["SMA_200"][ishort],
+                            rsi_14=pre_arr["RSI_14"][ishort],
+                            atr_14=pre_arr["ATR_14"][ishort],
+                            adv_30=pre_arr["ADV_30"][ishort],
+                            vol_surge=pre_arr["VOL_SURGE_RATIO"][ishort],
+                            v_zscore=pre_arr["V_zscore"][ishort],
+                            m_vol_adj=pre_arr["M_vol_adj"][ishort],
+                            rs_norm=pre_arr["RS_norm"][ishort],
+                        )
+                        audit_store[ticker] = self._build_audit_record(
+                            as_of_date=as_of_date,
+                            ticker=ticker,
+                            index_id=index_cfg.index_id,
+                            data_provider=data_provider,
+                            metrics=metrics_short,
+                            primary_score=0.0,
+                            decision_status="REJECTED_LIQUIDITY_GATE",
+                            rejection_reason=(
+                                f"Insufficient OHLCV history ({pos} bars < "
+                                f"{self.MIN_REQUIRED_BARS} required for SMA_200 warmup)"
+                            ),
+                        )
+                    continue
 
-            eligible_df = df.loc[df.index <= as_of_ts]
-            if len(eligible_df) < self.MIN_REQUIRED_BARS:
-                enriched_short = (
-                    FeatureEngineer.compute_indicators(eligible_df, benchmark_df)
-                    if len(eligible_df) >= 20
-                    else None
-                )
-                metrics_short = self._extract_audit_metrics(
-                    enriched_short, eligible_df, as_of_ts
-                )
-                audit_store[ticker] = self._build_audit_record(
-                    as_of_date=as_of_date,
-                    ticker=ticker,
-                    index_id=index_cfg.index_id,
-                    data_provider=data_provider,
-                    metrics=metrics_short,
-                    primary_score=0.0,
-                    decision_status="REJECTED_LIQUIDITY_GATE",
-                    rejection_reason=(
-                        f"Insufficient OHLCV history ({len(eligible_df)} bars < "
-                        f"{self.MIN_REQUIRED_BARS} required for SMA_200 warmup)"
-                    ),
-                )
-                continue
+                self.last_screen_evaluated_tickers.add(ticker)
+                idx_last = pos - 1
+                close_price = float(pre_arr["Close"][idx_last])
+                raw_atr = pre_arr["ATR_14"][idx_last]
+                atr_14 = float(raw_atr) if not math.isnan(raw_atr) else 0.0
+                raw_adv = pre_arr["ADV_30"][idx_last]
+                adv_30 = float(raw_adv) if not math.isnan(raw_adv) else 0.0
+                raw_s20 = pre_arr["SMA_20"][idx_last]
+                sma_20 = float(raw_s20) if not math.isnan(raw_s20) else 0.0
+                raw_s50 = pre_arr["SMA_50"][idx_last]
+                sma_50 = float(raw_s50) if not math.isnan(raw_s50) else 0.0
+                raw_s200 = pre_arr["SMA_200"][idx_last]
+                sma_200 = float(raw_s200) if not math.isnan(raw_s200) else 0.0
+                raw_vs = pre_arr["VOL_SURGE_RATIO"][idx_last]
+                vol_surge = float(raw_vs) if not math.isnan(raw_vs) else 0.0
+                raw_vz = pre_arr["V_zscore"][idx_last]
+                v_zscore = float(raw_vz) if not math.isnan(raw_vz) else 0.0
+                raw_m = pre_arr["M_vol_adj"][idx_last]
+                m_vol_adj = float(raw_m) if not math.isnan(raw_m) else 0.0
+                raw_rs = pre_arr["RS_norm"][idx_last]
+                rs_norm = float(raw_rs) if not math.isnan(raw_rs) else 0.0
+                raw_rsi = pre_arr["RSI_14"][idx_last]
+                rsi_val = float(raw_rsi) if not math.isnan(raw_rsi) else 50.0
+                enriched = None
+                metrics: Optional[Dict[str, float]] = None
+            else:
+                if df is None or df.empty:
+                    if record_rejected_audits:
+                        metrics_empty = self._extract_audit_metrics(None, df, as_of_ts)
+                        audit_store[ticker] = self._build_audit_record(
+                            as_of_date=as_of_date,
+                            ticker=ticker,
+                            index_id=index_cfg.index_id,
+                            data_provider=data_provider,
+                            metrics=metrics_empty,
+                            primary_score=0.0,
+                            decision_status="REJECTED_LIQUIDITY_GATE",
+                            rejection_reason="Missing or empty OHLCV market data history",
+                        )
+                    continue
 
-            self.last_screen_evaluated_tickers.add(ticker)
+                eligible_df = df.loc[df.index <= as_of_ts]
+                if len(eligible_df) < self.MIN_REQUIRED_BARS:
+                    if record_rejected_audits:
+                        enriched_short = (
+                            FeatureEngineer.compute_indicators(eligible_df, benchmark_df)
+                            if len(eligible_df) >= 20
+                            else None
+                        )
+                        metrics_short = self._extract_audit_metrics(
+                            enriched_short, eligible_df, as_of_ts
+                        )
+                        audit_store[ticker] = self._build_audit_record(
+                            as_of_date=as_of_date,
+                            ticker=ticker,
+                            index_id=index_cfg.index_id,
+                            data_provider=data_provider,
+                            metrics=metrics_short,
+                            primary_score=0.0,
+                            decision_status="REJECTED_LIQUIDITY_GATE",
+                            rejection_reason=(
+                                f"Insufficient OHLCV history ({len(eligible_df)} bars < "
+                                f"{self.MIN_REQUIRED_BARS} required for SMA_200 warmup)"
+                            ),
+                        )
+                    continue
 
-            enriched = FeatureEngineer.compute_indicators(eligible_df, benchmark_df)
-            latest = enriched.iloc[-1]
-            metrics = self._extract_audit_metrics(enriched, eligible_df, as_of_ts)
+                self.last_screen_evaluated_tickers.add(ticker)
 
-            close_price = float(latest["Close"])
-            atr_14 = float(latest["ATR_14"]) if not pd.isna(latest["ATR_14"]) else 0.0
-            adv_30 = float(latest["ADV_30"]) if not pd.isna(latest["ADV_30"]) else 0.0
-            sma_20 = float(latest["SMA_20"]) if not pd.isna(latest["SMA_20"]) else 0.0
-            sma_50 = float(latest["SMA_50"]) if not pd.isna(latest["SMA_50"]) else 0.0
-            sma_200 = (
-                float(latest["SMA_200"]) if not pd.isna(latest["SMA_200"]) else 0.0
-            )
-            vol_surge = (
-                float(latest["VOL_SURGE_RATIO"])
-                if not pd.isna(latest["VOL_SURGE_RATIO"])
-                else 0.0
-            )
-            v_zscore = (
-                float(latest["V_zscore"]) if not pd.isna(latest["V_zscore"]) else 0.0
-            )
-            m_vol_adj = (
-                float(latest["M_vol_adj"]) if not pd.isna(latest["M_vol_adj"]) else 0.0
-            )
-            rs_norm = (
-                float(latest["RS_norm"]) if not pd.isna(latest["RS_norm"]) else 0.0
-            )
+                enriched = FeatureEngineer.compute_indicators(eligible_df, benchmark_df)
+                latest = enriched.iloc[-1]
+                metrics = self._extract_audit_metrics(enriched, eligible_df, as_of_ts)
+
+                close_price = float(latest["Close"])
+                atr_14 = float(latest["ATR_14"]) if not pd.isna(latest["ATR_14"]) else 0.0
+                adv_30 = float(latest["ADV_30"]) if not pd.isna(latest["ADV_30"]) else 0.0
+                sma_20 = float(latest["SMA_20"]) if not pd.isna(latest["SMA_20"]) else 0.0
+                sma_50 = float(latest["SMA_50"]) if not pd.isna(latest["SMA_50"]) else 0.0
+                sma_200 = (
+                    float(latest["SMA_200"]) if not pd.isna(latest["SMA_200"]) else 0.0
+                )
+                vol_surge = (
+                    float(latest["VOL_SURGE_RATIO"])
+                    if not pd.isna(latest["VOL_SURGE_RATIO"])
+                    else 0.0
+                )
+                v_zscore = (
+                    float(latest["V_zscore"]) if not pd.isna(latest["V_zscore"]) else 0.0
+                )
+                m_vol_adj = (
+                    float(latest["M_vol_adj"]) if not pd.isna(latest["M_vol_adj"]) else 0.0
+                )
+                rs_norm = (
+                    float(latest["RS_norm"]) if not pd.isna(latest["RS_norm"]) else 0.0
+                )
+                rsi_val = (
+                    float(latest["RSI_14"])
+                    if "RSI_14" in latest and not pd.isna(latest["RSI_14"])
+                    else 50.0
+                )
+
+            def _get_metrics() -> Dict[str, float]:
+                if metrics is not None:
+                    return metrics
+                return self._metrics_from_scalars(
+                    close_p=close_price,
+                    sma_20=sma_20,
+                    sma_50=sma_50,
+                    sma_200=sma_200,
+                    rsi_14=rsi_val,
+                    atr_14=atr_14,
+                    adv_30=adv_30,
+                    vol_surge=vol_surge,
+                    v_zscore=v_zscore,
+                    m_vol_adj=m_vol_adj,
+                    rs_norm=rs_norm,
+                )
 
             # 1. Liquidity & Price Gate
             if close_price < index_cfg.min_price:
-                audit_store[ticker] = self._build_audit_record(
-                    as_of_date=as_of_date,
-                    ticker=ticker,
-                    index_id=index_cfg.index_id,
-                    data_provider=data_provider,
-                    metrics=metrics,
-                    primary_score=0.0,
-                    decision_status="REJECTED_LIQUIDITY_GATE",
-                    rejection_reason=(
-                        f"Close price ${close_price:.2f} below min_price ${index_cfg.min_price:.2f}"
-                    ),
-                )
+                if record_rejected_audits:
+                    audit_store[ticker] = self._build_audit_record(
+                        as_of_date=as_of_date,
+                        ticker=ticker,
+                        index_id=index_cfg.index_id,
+                        data_provider=data_provider,
+                        metrics=_get_metrics(),
+                        primary_score=0.0,
+                        decision_status="REJECTED_LIQUIDITY_GATE",
+                        rejection_reason=(
+                            f"Close price ${close_price:.2f} below min_price ${index_cfg.min_price:.2f}"
+                        ),
+                    )
                 continue
 
             if adv_30 < float(effective_min_adv_30d):
-                audit_store[ticker] = self._build_audit_record(
-                    as_of_date=as_of_date,
-                    ticker=ticker,
-                    index_id=index_cfg.index_id,
-                    data_provider=data_provider,
-                    metrics=metrics,
-                    primary_score=0.0,
-                    decision_status="REJECTED_LIQUIDITY_GATE",
-                    rejection_reason=(
-                        f"ADV_30 {adv_30:,.0f} below min_adv_30d {effective_min_adv_30d:,}"
-                    ),
-                )
+                if record_rejected_audits:
+                    audit_store[ticker] = self._build_audit_record(
+                        as_of_date=as_of_date,
+                        ticker=ticker,
+                        index_id=index_cfg.index_id,
+                        data_provider=data_provider,
+                        metrics=_get_metrics(),
+                        primary_score=0.0,
+                        decision_status="REJECTED_LIQUIDITY_GATE",
+                        rejection_reason=(
+                            f"ADV_30 {adv_30:,.0f} below min_adv_30d {effective_min_adv_30d:,}"
+                        ),
+                    )
                 continue
 
             if atr_14 <= 0.0:
-                audit_store[ticker] = self._build_audit_record(
-                    as_of_date=as_of_date,
-                    ticker=ticker,
-                    index_id=index_cfg.index_id,
-                    data_provider=data_provider,
-                    metrics=metrics,
-                    primary_score=0.0,
-                    decision_status="REJECTED_LIQUIDITY_GATE",
-                    rejection_reason="Invalid or non-positive ATR_14",
-                )
+                if record_rejected_audits:
+                    audit_store[ticker] = self._build_audit_record(
+                        as_of_date=as_of_date,
+                        ticker=ticker,
+                        index_id=index_cfg.index_id,
+                        data_provider=data_provider,
+                        metrics=_get_metrics(),
+                        primary_score=0.0,
+                        decision_status="REJECTED_LIQUIDITY_GATE",
+                        rejection_reason="Invalid or non-positive ATR_14",
+                    )
                 continue
 
             # 2. Quantitative Volatility Gate (ATR_14 / Close >= MIN_ATR_TO_CLOSE_RATIO)
+            # Exempts explicitly whitelisted low-correlation ETF/commodity symbols (e.g. UUP)
             atr_to_close_ratio = atr_14 / close_price if close_price > 0.0 else 0.0
-            if atr_to_close_ratio < self.MIN_ATR_TO_CLOSE_RATIO:
-                audit_store[ticker] = self._build_audit_record(
-                    as_of_date=as_of_date,
-                    ticker=ticker,
-                    index_id=index_cfg.index_id,
-                    data_provider=data_provider,
-                    metrics=metrics,
-                    primary_score=0.0,
-                    decision_status="REJECTED_LIQUIDITY_GATE",
-                    rejection_reason=(
-                        f"ATR/Close ratio ({atr_to_close_ratio:.4%}) below {self.MIN_ATR_TO_CLOSE_RATIO:.2%} "
-                        f"low-volatility money market / bond fund price-action gate"
-                    ),
-                )
+            if ticker not in whitelist and atr_to_close_ratio < self.MIN_ATR_TO_CLOSE_RATIO:
+                if record_rejected_audits:
+                    audit_store[ticker] = self._build_audit_record(
+                        as_of_date=as_of_date,
+                        ticker=ticker,
+                        index_id=index_cfg.index_id,
+                        data_provider=data_provider,
+                        metrics=_get_metrics(),
+                        primary_score=0.0,
+                        decision_status="REJECTED_LIQUIDITY_GATE",
+                        rejection_reason=(
+                            f"ATR/Close ratio ({atr_to_close_ratio:.4%}) below {self.MIN_ATR_TO_CLOSE_RATIO:.2%} "
+                            f"low-volatility money market / bond fund price-action gate"
+                        ),
+                    )
                 continue
 
             # 3. Relative Bid-Ask Spread Gate (sanitize after-hours IEX stub quotes on liquid stocks)
@@ -667,77 +872,77 @@ class PrimaryScreeningEngine:
             ):
                 est_spread = min(est_spread, 0.001)
             if est_spread > index_cfg.max_relative_spread:
-                audit_store[ticker] = self._build_audit_record(
-                    as_of_date=as_of_date,
-                    ticker=ticker,
-                    index_id=index_cfg.index_id,
-                    data_provider=data_provider,
-                    metrics=metrics,
-                    primary_score=0.0,
-                    decision_status="REJECTED_LIQUIDITY_GATE",
-                    rejection_reason=(
-                        f"Relative spread {est_spread:.4f} exceeds max_relative_spread {index_cfg.max_relative_spread:.4f}"
-                    ),
-                )
+                if record_rejected_audits:
+                    audit_store[ticker] = self._build_audit_record(
+                        as_of_date=as_of_date,
+                        ticker=ticker,
+                        index_id=index_cfg.index_id,
+                        data_provider=data_provider,
+                        metrics=_get_metrics(),
+                        primary_score=0.0,
+                        decision_status="REJECTED_LIQUIDITY_GATE",
+                        rejection_reason=(
+                            f"Relative spread {est_spread:.4f} exceeds max_relative_spread {index_cfg.max_relative_spread:.4f}"
+                        ),
+                    )
                 continue
 
             # 4. Structural Trend Alignment Gate (Close > SMA_50 > SMA_200 and Close > SMA_20)
             if not (close_price > sma_50 > sma_200 and close_price > sma_20):
-                audit_store[ticker] = self._build_audit_record(
-                    as_of_date=as_of_date,
-                    ticker=ticker,
-                    index_id=index_cfg.index_id,
-                    data_provider=data_provider,
-                    metrics=metrics,
-                    primary_score=0.0,
-                    decision_status="REJECTED_PRIMARY_GATES",
-                    rejection_reason=(
-                        f"Failed structural uptrend alignment (Close={close_price:.2f}, "
-                        f"SMA20={sma_20:.2f}, SMA50={sma_50:.2f}, SMA200={sma_200:.2f})"
-                    ),
-                )
+                if record_rejected_audits:
+                    audit_store[ticker] = self._build_audit_record(
+                        as_of_date=as_of_date,
+                        ticker=ticker,
+                        index_id=index_cfg.index_id,
+                        data_provider=data_provider,
+                        metrics=_get_metrics(),
+                        primary_score=0.0,
+                        decision_status="REJECTED_PRIMARY_GATES",
+                        rejection_reason=(
+                            f"Failed structural uptrend alignment (Close={close_price:.2f}, "
+                            f"SMA20={sma_20:.2f}, SMA50={sma_50:.2f}, SMA200={sma_200:.2f})"
+                        ),
+                    )
                 continue
 
             # 5. Institutional Volume Breakout Gate (Volume >= 1.8x 20-day mean)
             if vol_surge < index_cfg.volume_surge_multiplier:
-                audit_store[ticker] = self._build_audit_record(
-                    as_of_date=as_of_date,
-                    ticker=ticker,
-                    index_id=index_cfg.index_id,
-                    data_provider=data_provider,
-                    metrics=metrics,
-                    primary_score=0.0,
-                    decision_status="REJECTED_PRIMARY_GATES",
-                    rejection_reason=(
-                        f"Volume surge {vol_surge:.2f}x below required {index_cfg.volume_surge_multiplier:.2f}x"
-                    ),
-                )
+                if record_rejected_audits:
+                    audit_store[ticker] = self._build_audit_record(
+                        as_of_date=as_of_date,
+                        ticker=ticker,
+                        index_id=index_cfg.index_id,
+                        data_provider=data_provider,
+                        metrics=_get_metrics(),
+                        primary_score=0.0,
+                        decision_status="REJECTED_PRIMARY_GATES",
+                        rejection_reason=(
+                            f"Volume surge {vol_surge:.2f}x below required {index_cfg.volume_surge_multiplier:.2f}x"
+                        ),
+                    )
                 continue
 
             # 6. Positive Momentum & Relative Strength Gate
             if m_vol_adj <= 0.0 or rs_norm <= 0.0:
-                audit_store[ticker] = self._build_audit_record(
-                    as_of_date=as_of_date,
-                    ticker=ticker,
-                    index_id=index_cfg.index_id,
-                    data_provider=data_provider,
-                    metrics=metrics,
-                    primary_score=0.0,
-                    decision_status="REJECTED_PRIMARY_GATES",
-                    rejection_reason=(
-                        f"Non-positive momentum or benchmark relative strength "
-                        f"(M_vol_adj={m_vol_adj:.3f}, RS_norm={rs_norm:.3f})"
-                    ),
-                )
+                if record_rejected_audits:
+                    audit_store[ticker] = self._build_audit_record(
+                        as_of_date=as_of_date,
+                        ticker=ticker,
+                        index_id=index_cfg.index_id,
+                        data_provider=data_provider,
+                        metrics=_get_metrics(),
+                        primary_score=0.0,
+                        decision_status="REJECTED_PRIMARY_GATES",
+                        rejection_reason=(
+                            f"Non-positive momentum or benchmark relative strength "
+                            f"(M_vol_adj={m_vol_adj:.3f}, RS_norm={rs_norm:.3f})"
+                        ),
+                    )
                 continue
 
             # 7. Anti-Chasing / Overextension Exhaustion Guard (Feature-Flagged Challenger)
             if getattr(self.settings, "enable_anti_chasing_guard", False):
-                rsi_14 = (
-                    float(latest["RSI_14"])
-                    if "RSI_14" in latest and not pd.isna(latest["RSI_14"])
-                    else 50.0
-                )
+                rsi_14 = rsi_val
                 sma20_atr_ext = (
                     (close_price - sma_20) / atr_14
                     if atr_14 > 0.0 and sma_20 > 0.0
@@ -750,38 +955,51 @@ class PrimaryScreeningEngine:
                     getattr(self.settings, "anti_chasing_max_sma20_atr_ext", 2.5)
                 )
                 if rsi_14 > max_rsi or sma20_atr_ext > max_ext:
-                    audit_store[ticker] = self._build_audit_record(
-                        as_of_date=as_of_date,
-                        ticker=ticker,
-                        index_id=index_cfg.index_id,
-                        data_provider=data_provider,
-                        metrics=metrics,
-                        primary_score=0.0,
-                        decision_status="REJECTED_PRIMARY_GATES",
-                        rejection_reason=(
-                            f"ANTI_CHASING_VETO: Overextended breakout entry "
-                            f"(RSI_14={rsi_14:.1f} vs max {max_rsi:.1f}, "
-                            f"SMA20_ATR_EXT={sma20_atr_ext:.2f}x vs max {max_ext:.2f}x)"
-                        ),
-                    )
+                    if record_rejected_audits:
+                        audit_store[ticker] = self._build_audit_record(
+                            as_of_date=as_of_date,
+                            ticker=ticker,
+                            index_id=index_cfg.index_id,
+                            data_provider=data_provider,
+                            metrics=_get_metrics(),
+                            primary_score=0.0,
+                            decision_status="REJECTED_PRIMARY_GATES",
+                            rejection_reason=(
+                                f"ANTI_CHASING_VETO: Overextended breakout entry "
+                                f"(RSI_14={rsi_14:.1f} vs max {max_rsi:.1f}, "
+                                f"SMA20_ATR_EXT={sma20_atr_ext:.2f}x vs max {max_ext:.2f}x)"
+                            ),
+                        )
                     continue
 
-            sma_50_series = enriched["SMA_50"] if "SMA_50" in enriched else pd.Series(dtype=float)
-            sma_200_series = enriched["SMA_200"] if "SMA_200" in enriched else pd.Series(dtype=float)
             sma_50_rising: Optional[bool] = None
-            if len(sma_50_series) >= 11:
-                cur_50 = sma_50_series.iloc[-1]
-                prev_50 = sma_50_series.iloc[-11]
-                if not pd.isna(cur_50) and not pd.isna(prev_50):
-                    sma_50_rising = bool(float(cur_50) > float(prev_50))
             sma_200_rising: Optional[bool] = None
-            if len(sma_200_series) >= 21:
-                cur_200 = sma_200_series.iloc[-1]
-                prev_200 = sma_200_series.iloc[-21]
-                if not pd.isna(cur_200) and not pd.isna(prev_200):
-                    sma_200_rising = bool(float(cur_200) > float(prev_200))
+            if pre_arr is not None:
+                if pos >= 11:
+                    cur_50 = pre_arr["SMA_50"][idx_last]
+                    prev_50 = pre_arr["SMA_50"][idx_last - 10]
+                    if not math.isnan(cur_50) and not math.isnan(prev_50):
+                        sma_50_rising = bool(float(cur_50) > float(prev_50))
+                if pos >= 21:
+                    cur_200 = pre_arr["SMA_200"][idx_last]
+                    prev_200 = pre_arr["SMA_200"][idx_last - 20]
+                    if not math.isnan(cur_200) and not math.isnan(prev_200):
+                        sma_200_rising = bool(float(cur_200) > float(prev_200))
+            elif enriched is not None:
+                sma_50_series = enriched["SMA_50"] if "SMA_50" in enriched else pd.Series(dtype=float)
+                sma_200_series = enriched["SMA_200"] if "SMA_200" in enriched else pd.Series(dtype=float)
+                if len(sma_50_series) >= 11:
+                    cur_50 = sma_50_series.iloc[-1]
+                    prev_50 = sma_50_series.iloc[-11]
+                    if not pd.isna(cur_50) and not pd.isna(prev_50):
+                        sma_50_rising = bool(float(cur_50) > float(prev_50))
+                if len(sma_200_series) >= 21:
+                    cur_200 = sma_200_series.iloc[-1]
+                    prev_200 = sma_200_series.iloc[-21]
+                    if not pd.isna(cur_200) and not pd.isna(prev_200):
+                        sma_200_rising = bool(float(cur_200) > float(prev_200))
 
-            candidate_metrics_by_ticker[ticker] = metrics
+            candidate_metrics_by_ticker[ticker] = _get_metrics()
             raw_candidates.append(
                 {
                     "ticker": ticker,
@@ -829,19 +1047,20 @@ class PrimaryScreeningEngine:
             c_metrics = candidate_metrics_by_ticker[t_sym]
             score = float(pct_scores[idx])
             if score < self.settings.min_primary_score_percentile:
-                audit_store[t_sym] = self._build_audit_record(
-                    as_of_date=as_of_date,
-                    ticker=t_sym,
-                    index_id=index_cfg.index_id,
-                    data_provider=data_provider,
-                    metrics=c_metrics,
-                    primary_score=score,
-                    decision_status="REJECTED_PRIMARY_GATES",
-                    rejection_reason=(
-                        f"Primary percentile score {score:.2f} below threshold "
-                        f"{self.settings.min_primary_score_percentile:.2f}"
-                    ),
-                )
+                if record_rejected_audits:
+                    audit_store[t_sym] = self._build_audit_record(
+                        as_of_date=as_of_date,
+                        ticker=t_sym,
+                        index_id=index_cfg.index_id,
+                        data_provider=data_provider,
+                        metrics=c_metrics,
+                        primary_score=score,
+                        decision_status="REJECTED_PRIMARY_GATES",
+                        rejection_reason=(
+                            f"Primary percentile score {score:.2f} below threshold "
+                            f"{self.settings.min_primary_score_percentile:.2f}"
+                        ),
+                    )
                 continue
 
             signals.append(
@@ -1774,7 +1993,26 @@ class TenantPortfolioReconciler:
         if drawdown_risk_scalar < 1.0:
             max_heat_fraction = round(max_heat_fraction * drawdown_risk_scalar, 6)
 
-        # Sort approved signals deterministically by (historical_ev_r_multiple, primary_score)
+        # Opt-in Staging Experiment C2: Dedicated Separate ETF Sleeve (isolated slots & heat, equities first)
+        etf_whitelist = getattr(self.settings, "active_asset_class_whitelist", frozenset())
+        dedicated_etf_slots = (
+            int(getattr(self.settings, "etf_sleeve_dedicated_slots", 0) or 0)
+            if etf_whitelist
+            else 0
+        )
+
+        def _is_etf_sleeve_symbol(ticker_sym: str, idx_id_str: str = "") -> bool:
+            return (
+                dedicated_etf_slots > 0
+                and (
+                    ticker_sym.strip().upper() in etf_whitelist
+                    or idx_id_str.strip().upper() == "MACRO_ETF"
+                )
+            )
+
+        # Sort approved signals deterministically by (historical_ev_r_multiple, primary_score);
+        # in dedicated-sleeve mode, allocate all equities BEFORE ETF sleeve signals so equities
+        # always have first priority on slots, heat, and cash.
         eligible_signals = [
             sig
             for sig in approved_signals
@@ -1782,13 +2020,22 @@ class TenantPortfolioReconciler:
             and sig.primary_signal.index_id.upper() in subscribed
             and sig.primary_signal.ticker not in ledger.open_positions
         ]
-        eligible_signals.sort(
-            key=lambda s: (
-                s.historical_ev_r_multiple,
-                s.primary_signal.primary_score,
-            ),
-            reverse=True,
-        )
+        if dedicated_etf_slots > 0:
+            eligible_signals.sort(
+                key=lambda s: (
+                    0 if not _is_etf_sleeve_symbol(s.primary_signal.ticker, s.primary_signal.index_id) else 1,
+                    -s.historical_ev_r_multiple,
+                    -s.primary_signal.primary_score,
+                )
+            )
+        else:
+            eligible_signals.sort(
+                key=lambda s: (
+                    s.historical_ev_r_multiple,
+                    s.primary_signal.primary_score,
+                ),
+                reverse=True,
+            )
 
         for sig in eligible_signals:
             ticker = sig.primary_signal.ticker
@@ -1857,7 +2104,50 @@ class TenantPortfolioReconciler:
                         if b_chop is not None and float(b_chop) > max_chop:
                             continue
 
-            if len(ledger.open_positions) >= max_open_slots:
+            is_etf_sleeve_sig = _is_etf_sleeve_symbol(ticker, sig.primary_signal.index_id)
+            if dedicated_etf_slots > 0:
+                if is_etf_sleeve_sig:
+                    sleeve_open_count = sum(
+                        1
+                        for p in ledger.open_positions.values()
+                        if _is_etf_sleeve_symbol(p.ticker, p.index_id)
+                    )
+                    sleeve_slot_limit = dedicated_etf_slots
+                    sleeve_open_risk_dollars = round(
+                        sum(
+                            p.current_open_risk_dollars
+                            for p in ledger.open_positions.values()
+                            if _is_etf_sleeve_symbol(p.ticker, p.index_id)
+                        ),
+                        2,
+                    )
+                    sleeve_max_heat_fraction = round(
+                        dedicated_etf_slots * ledger.max_risk_per_trade_pct * drawdown_risk_scalar,
+                        6,
+                    )
+                else:
+                    sleeve_open_count = sum(
+                        1
+                        for p in ledger.open_positions.values()
+                        if not _is_etf_sleeve_symbol(p.ticker, p.index_id)
+                    )
+                    sleeve_slot_limit = max_open_slots
+                    sleeve_open_risk_dollars = round(
+                        sum(
+                            p.current_open_risk_dollars
+                            for p in ledger.open_positions.values()
+                            if not _is_etf_sleeve_symbol(p.ticker, p.index_id)
+                        ),
+                        2,
+                    )
+                    sleeve_max_heat_fraction = max_heat_fraction
+            else:
+                sleeve_open_count = len(ledger.open_positions)
+                sleeve_slot_limit = max_open_slots
+                sleeve_open_risk_dollars = ledger.total_open_risk_dollars
+                sleeve_max_heat_fraction = max_heat_fraction
+
+            if sleeve_open_count >= sleeve_slot_limit:
                 if audit_records is not None and ticker in audit_records:
                     existing = audit_records[ticker]
                     if existing.decision_status != "EXECUTED_BUY":
@@ -1866,7 +2156,7 @@ class TenantPortfolioReconciler:
                                 "decision_status": "REJECTED_HEAT_OR_CAPACITY_CAP",
                                 "rejection_reason": (
                                     f"Max concurrent positions reached "
-                                    f"({len(ledger.open_positions)}/{max_open_slots})"
+                                    f"({sleeve_open_count}/{sleeve_slot_limit})"
                                 ),
                             }
                         )
@@ -1916,10 +2206,10 @@ class TenantPortfolioReconciler:
                 1.0, sig.meta_conviction_scalar
             )
 
-            # 2. Aggregate Portfolio Heat Budget
-            max_heat_dollars = ledger.total_equity * max_heat_fraction
+            # 2. Aggregate Portfolio / Sleeve Heat Budget
+            max_heat_dollars = ledger.total_equity * sleeve_max_heat_fraction
             remaining_heat_dollars = round(
-                max(0.0, max_heat_dollars - ledger.total_open_risk_dollars), 2
+                max(0.0, max_heat_dollars - sleeve_open_risk_dollars), 2
             )
             allowed_risk_dollars = min(
                 base_trade_risk_dollars,
@@ -1937,7 +2227,7 @@ class TenantPortfolioReconciler:
                                 "rejection_reason": (
                                     f"Insufficient portfolio heat budget "
                                     f"(allowed=${allowed_risk_dollars:.2f} < risk_per_share=${risk_per_share:.2f}, "
-                                    f"heat={ledger.current_portfolio_heat_pct:.2%}/{max_heat_fraction:.2%})"
+                                    f"heat={ledger.current_portfolio_heat_pct:.2%}/{sleeve_max_heat_fraction:.2%})"
                                 ),
                             }
                         )
@@ -1970,11 +2260,11 @@ class TenantPortfolioReconciler:
             total_cost = round(shares * entry_price, 2)
             initial_risk_dollars = round(shares * risk_per_share, 2)
 
-            # Double-check post-allocation portfolio heat ceiling
-            projected_open_risk = ledger.total_open_risk_dollars + initial_risk_dollars
+            # Double-check post-allocation portfolio / sleeve heat ceiling
+            projected_open_risk = sleeve_open_risk_dollars + initial_risk_dollars
             if (
                 projected_open_risk
-                > (ledger.total_equity * max_heat_fraction) + 1e-2
+                > (ledger.total_equity * sleeve_max_heat_fraction) + 1e-2
             ):
                 if audit_records is not None and ticker in audit_records:
                     existing = audit_records[ticker]
@@ -1984,7 +2274,7 @@ class TenantPortfolioReconciler:
                                 "decision_status": "REJECTED_HEAT_OR_CAPACITY_CAP",
                                 "rejection_reason": (
                                     f"Projected open risk ${projected_open_risk:.2f} exceeds "
-                                    f"max heat cap ${(ledger.total_equity * max_heat_fraction):.2f}"
+                                    f"max heat cap ${(ledger.total_equity * sleeve_max_heat_fraction):.2f}"
                                 ),
                             }
                         )

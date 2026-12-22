@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import re
 import sys
-from typing import Any, Dict, List, Literal, Optional, Sequence
+from typing import Any, Dict, FrozenSet, List, Literal, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -23,6 +23,8 @@ try:
     from src.schemas import (
         BALANCED_PORTFOLIO_ID,
         DEFAULT_STYLE_POLICIES,
+        EXPERIMENT_ETF_ASSET_CLASS_WHITELIST,
+        EXPERIMENT_ETF_PRUNED_WHITELIST,
         LENS_PORTFOLIO_IDS,
         PORTFOLIO_ID_TO_LENS,
         SNIPER_PORTFOLIO_ID,
@@ -38,6 +40,8 @@ except ImportError:
     from schemas import (  # type: ignore[no-redef]
         BALANCED_PORTFOLIO_ID,
         DEFAULT_STYLE_POLICIES,
+        EXPERIMENT_ETF_ASSET_CLASS_WHITELIST,
+        EXPERIMENT_ETF_PRUNED_WHITELIST,
         LENS_PORTFOLIO_IDS,
         PORTFOLIO_ID_TO_LENS,
         SNIPER_PORTFOLIO_ID,
@@ -240,6 +244,39 @@ class SystemSettings(BaseSettings):
         le=30,
         description="Maximum age in calendar days before data/cache/active_universe.json is refreshed",
     )
+    enable_etf_asset_class_whitelist: bool = Field(
+        default=True,
+        description=(
+            "Production V3 Default (ON): Activates the pruned 6-ticker liquid hard-asset & "
+            "defensive macro ETF whitelist (DBC, USO, COPX, SLV, XLF, XLU) and exempts "
+            "whitelisted symbols from single-stock Universe Hygiene & 0.50% MMF ATR/Close "
+            "filters while preserving standard OHLCV liquidity & continuity checks."
+        ),
+    )
+    etf_asset_class_whitelist: Tuple[str, ...] = Field(
+        default=EXPERIMENT_ETF_PRUNED_WHITELIST,
+        description=(
+            "Active ETF/commodity asset-class whitelist symbols (Production V3 C2 default: "
+            "DBC, USO, COPX, SLV, XLF, XLU)."
+        ),
+    )
+    etf_sleeve_bear_regime_only: bool = Field(
+        default=False,
+        description=(
+            "Production V3 C2 Default (False): When True, restricts MACRO_ETF entries to "
+            "equity macro-regime veto days only; False keeps the dedicated ETF sleeve active across all regimes."
+        ),
+    )
+    etf_sleeve_dedicated_slots: int = Field(
+        default=2,
+        ge=0,
+        le=10,
+        description=(
+            "Production V3 C2 Default (2): Isolates whitelisted MACRO_ETF positions in a "
+            "dedicated 2-slot & isolated sleeve risk-heat budget (allocated after equities) "
+            "so ETFs never displace single-stock equity slots in max_concurrent_positions."
+        ),
+    )
 
     # --- Filesystem & Persistence Paths ---
     base_dir: Path = Field(
@@ -356,10 +393,10 @@ class SystemSettings(BaseSettings):
         ),
     )
     apply_execution_slippage: bool = Field(
-        default=False,
+        default=True,
         description=(
-            "When True, deducts half of round_trip_slippage_bps on entry and half on exit "
-            "directly inside portfolio reconciliation (enabled by default in HistoricalReplayRunner)."
+            "Production V3 Default (ON): Deducts half of round_trip_slippage_bps on entry and "
+            "half on exit directly inside portfolio reconciliation."
         ),
     )
     enable_meta_labeling: bool = Field(
@@ -370,12 +407,12 @@ class SystemSettings(BaseSettings):
         ),
     )
 
-    # --- Cash Yield Stacking (Idle Cash Interest Accrual, SGOV / 13-week T-Bill parking) ---
+    # --- Cash Yield Stacking (Promoted to Production V3: SGOV / 13-week T-Bill parking) ---
     enable_cash_yield: bool = Field(
-        default=False,
+        default=True,
         description=(
-            "When True, accrues daily point-in-time (t-1) 13-week T-Bill (^IRX) interest on each lens' "
-            "beginning-of-day idle cash_balance. Default False preserves baseline numerics."
+            "Production V3 Default (ON): Accrues daily point-in-time (t-1) 13-week T-Bill (^IRX) "
+            "interest (net of 9 bps SGOV expense ratio) on each lens' beginning-of-day idle cash_balance."
         ),
     )
     default_cash_yield_annual_pct: float = Field(
@@ -795,6 +832,26 @@ class SystemSettings(BaseSettings):
     def style_policies(self) -> Dict[StyleLensId, StylePolicyConfig]:
         """Returns the immutable Style Parliament policy configurations (`sniper`, `balanced`, `trend_rider`)."""
         return dict(DEFAULT_STYLE_POLICIES)
+
+    @property
+    def active_asset_class_whitelist(self) -> FrozenSet[str]:
+        """
+        Returns the normalized set of whitelisted ETF/commodity symbols when
+        `enable_etf_asset_class_whitelist=True` (Production V3 default: pruned 6-ETF C2 sleeve),
+        or an empty frozenset when `enable_etf_asset_class_whitelist=False`.
+        """
+        if not self.enable_etf_asset_class_whitelist:
+            return frozenset()
+        raw_items: Sequence[str] = (
+            self.etf_asset_class_whitelist
+            if self.etf_asset_class_whitelist
+            else EXPERIMENT_ETF_PRUNED_WHITELIST
+        )
+        return frozenset(
+            str(sym).strip().upper().replace(".", "-").replace("/", "-")
+            for sym in raw_items
+            if str(sym).strip()
+        )
 
     def get_explicit_secrets(self) -> List[str]:
         """Returns raw secret values for log redaction initialization."""

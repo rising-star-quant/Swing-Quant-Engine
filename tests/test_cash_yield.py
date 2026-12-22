@@ -141,7 +141,7 @@ def test_provider_load_uses_fetchers_then_constant_fallback(tmp_path: Path) -> N
 
 def test_committed_irx_reference_cache_covers_chained_window() -> None:
     prov = RiskFreeRateProvider.from_csv(Path("data/reference/irx_daily.csv"))
-    assert prov.covers(date(2021, 1, 4)) and prov.covers(date(2026, 12, 14))
+    assert prov.covers(date(2021, 1, 4)) and prov.covers(date(2026, 12, 21))
     assert 0.0 <= prov.get_point_in_time_yield(date(2021, 1, 4)) < 0.01
     assert 0.04 < prov.get_point_in_time_yield(date(2023, 10, 2)) < 0.06
 
@@ -149,10 +149,10 @@ def test_committed_irx_reference_cache_covers_chained_window() -> None:
 # ---------------------------------------------------------------- flag & schema
 
 
-def test_cash_yield_disabled_by_default() -> None:
+def test_cash_yield_enabled_by_default_in_production_v3() -> None:
     from src.config import get_settings
 
-    assert get_settings().enable_cash_yield is False
+    assert get_settings().enable_cash_yield is True
 
 
 def test_cash_yield_rate_cache_path_resolves_from_any_cwd(
