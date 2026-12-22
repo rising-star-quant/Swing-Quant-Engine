@@ -5870,6 +5870,20 @@
       "trend_rider_cash": 79541.85,
       "trend_rider_cash_yield_cum": 1924.33,
       "trend_rider_throttle_scalar": 0.5
+    },
+    {
+      "date": "2026-12-22",
+      "raw_portfolio_value": 107876.92,
+      "portfolio_nav": 107876.92,
+      "sniper_nav": 103417.92,
+      "balanced_nav": 107876.92,
+      "trend_rider_nav": 104512.77,
+      "sniper_return_pct": 3.4179,
+      "balanced_return_pct": 7.8769,
+      "trend_rider_return_pct": 4.5128,
+      "benchmark_iwm_norm": 107.92,
+      "benchmark_mdy_norm": 107.4,
+      "epoch_id": "EPOCH_PROD_V3_C2_YIELD_2026"
     }
   ]
 }
