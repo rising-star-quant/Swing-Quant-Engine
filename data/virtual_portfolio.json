@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "epoch_id": "EPOCH_PROD_V3_C2_YIELD_2026",
   "state_revision_id": "ce25eba2-375a-4ad6-b4e2-30727a6b4645",
-  "last_updated_utc": "2026-12-22T21:21:42.132885Z",
+  "last_updated_utc": "2026-12-23T21:22:06.458058Z",
   "index_registry": {
     "RUT_2000": {
       "index_id": "RUT_2000",
@@ -110,9 +110,9 @@
       "user_id": "00000000-0000-4000-8000-000000000001",
       "portfolio_name": "SIRIX 🎯 Sniper (EPOCH_PROD_V3_C2_YIELD_2026)",
       "lens_id": "sniper",
-      "as_of_date": "2026-12-22",
-      "cash_balance": 103417.92,
-      "total_equity": 103417.92,
+      "as_of_date": "2026-12-23",
+      "cash_balance": 103434.86,
+      "total_equity": 103434.86,
       "peak_equity": 114477.87,
       "max_risk_per_trade_pct": 0.01,
       "max_portfolio_heat_pct": 0.05,
@@ -2216,12 +2216,11 @@
           "throttle_risk_scalar": 0.5
         }
       ],
-      "cumulative_cash_yield_dollars": 2683.75,
-      "last_cash_yield_date": "2026-12-22",
+      "cumulative_cash_yield_dollars": 2700.69,
+      "last_cash_yield_date": "2026-12-23",
       "active_throttle_scalar": 0.5,
       "rolling_peak_equity": 105842.27,
       "equity_history_tail": [
-        104636.29,
         104652.48,
         104668.53,
         104684.39,
@@ -2280,18 +2279,19 @@
         103367.27,
         103384.11,
         103400.99,
-        103417.92
+        103417.92,
+        103434.86
       ],
-      "days_spent_throttled": 139
+      "days_spent_throttled": 140
     },
     "00000000-0000-4000-8000-000000000101": {
       "portfolio_id": "00000000-0000-4000-8000-000000000101",
       "user_id": "00000000-0000-4000-8000-000000000001",
       "portfolio_name": "SIRIX ⚖️ Balanced (EPOCH_PROD_V3_C2_YIELD_2026)",
       "lens_id": "balanced",
-      "as_of_date": "2026-12-22",
-      "cash_balance": 107876.92,
-      "total_equity": 107876.92,
+      "as_of_date": "2026-12-23",
+      "cash_balance": 107894.59,
+      "total_equity": 107894.59,
       "peak_equity": 119255.44,
       "max_risk_per_trade_pct": 0.01,
       "max_portfolio_heat_pct": 0.06,
@@ -4794,12 +4794,11 @@
           "throttle_risk_scalar": 0.5
         }
       ],
-      "cumulative_cash_yield_dollars": 2361.5,
-      "last_cash_yield_date": "2026-12-22",
+      "cumulative_cash_yield_dollars": 2379.17,
+      "last_cash_yield_date": "2026-12-23",
       "active_throttle_scalar": 0.5,
       "rolling_peak_equity": 109244.98,
       "equity_history_tail": [
-        107644.78,
         107778.11,
         108015.86,
         107895.92,
@@ -4858,18 +4857,19 @@
         107203.91,
         107497.2,
         107859.26,
-        107876.92
+        107876.92,
+        107894.59
       ],
-      "days_spent_throttled": 159
+      "days_spent_throttled": 160
     },
     "00000000-0000-4000-8000-000000000203": {
       "portfolio_id": "00000000-0000-4000-8000-000000000203",
       "user_id": "00000000-0000-4000-8000-000000000001",
       "portfolio_name": "SIRIX 🌊 Trend Rider (EPOCH_PROD_V3_C2_YIELD_2026)",
       "lens_id": "trend_rider",
-      "as_of_date": "2026-12-22",
-      "cash_balance": 84942.36,
-      "total_equity": 104512.77,
+      "as_of_date": "2026-12-23",
+      "cash_balance": 84956.27,
+      "total_equity": 104684.54,
       "peak_equity": 121075.38,
       "max_risk_per_trade_pct": 0.01,
       "max_portfolio_heat_pct": 0.06,
@@ -4891,11 +4891,11 @@
           "shares": 72,
           "entry_atr": 2.9017,
           "initial_stop_price": 85.7987,
-          "trailing_stop_price": 87.4897,
+          "trailing_stop_price": 87.963,
           "highest_close_since_entry": 100.11,
           "take_profit_price": null,
-          "current_price": 88.06,
-          "bars_held": 35,
+          "current_price": 89.035,
+          "bars_held": 36,
           "max_holding_bars": 60,
           "initial_risk_dollars": 522.31,
           "meta_conviction_scalar": 0.9894,
@@ -4914,8 +4914,8 @@
           "trailing_stop_price": 23.3223,
           "highest_close_since_entry": 26.1,
           "take_profit_price": null,
-          "current_price": 24.63,
-          "bars_held": 33,
+          "current_price": 25.395,
+          "bars_held": 34,
           "max_holding_bars": 60,
           "initial_risk_dollars": 525.64,
           "meta_conviction_scalar": 0.9908,
@@ -4931,11 +4931,11 @@
           "shares": 39,
           "entry_atr": 1.3715,
           "initial_stop_price": 26.6237,
-          "trailing_stop_price": 35.4392,
-          "highest_close_since_entry": 40.6,
+          "trailing_stop_price": 35.9646,
+          "highest_close_since_entry": 41.0,
           "take_profit_price": null,
-          "current_price": 40.41,
-          "bars_held": 30,
+          "current_price": 41.0,
+          "bars_held": 31,
           "max_holding_bars": 60,
           "initial_risk_dollars": 133.72,
           "meta_conviction_scalar": 1.0442,
@@ -4951,11 +4951,11 @@
           "shares": 1,
           "entry_atr": 0.7938,
           "initial_stop_price": 13.7773,
-          "trailing_stop_price": 18.6357,
+          "trailing_stop_price": 18.6549,
           "highest_close_since_entry": 20.92,
           "take_profit_price": null,
-          "current_price": 20.92,
-          "bars_held": 30,
+          "current_price": 20.85,
+          "bars_held": 31,
           "max_holding_bars": 60,
           "initial_risk_dollars": 1.98,
           "meta_conviction_scalar": 1.022,
@@ -4971,11 +4971,11 @@
           "shares": 195,
           "entry_atr": 1.0781,
           "initial_stop_price": 32.6713,
-          "trailing_stop_price": 34.8077,
+          "trailing_stop_price": 34.8958,
           "highest_close_since_entry": 38.32,
           "take_profit_price": null,
-          "current_price": 38.185,
-          "bars_held": 15,
+          "current_price": 37.85,
+          "bars_held": 16,
           "max_holding_bars": 60,
           "initial_risk_dollars": 525.56,
           "meta_conviction_scalar": 1.19,
@@ -6314,12 +6314,11 @@
           "throttle_risk_scalar": 0.5
         }
       ],
-      "cumulative_cash_yield_dollars": 1937.36,
-      "last_cash_yield_date": "2026-12-22",
+      "cumulative_cash_yield_dollars": 1951.27,
+      "last_cash_yield_date": "2026-12-23",
       "active_throttle_scalar": 0.5,
       "rolling_peak_equity": 107496.62,
       "equity_history_tail": [
-        104997.86,
         105030.34,
         105000.05,
         105091.76,
@@ -6378,9 +6377,10 @@
         104518.93,
         105054.44,
         104909.2,
-        104512.77
+        104512.77,
+        104684.54
       ],
-      "days_spent_throttled": 133
+      "days_spent_throttled": 134
     }
   }
 }
