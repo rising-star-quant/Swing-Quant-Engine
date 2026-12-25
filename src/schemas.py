@@ -226,6 +226,59 @@ def get_style_policy(
 
 
 # =============================================================================
+# 1C. ROCKET LENS CONFIGURATION SCHEMAS (Extension E.3 — Opt-In Only)
+# =============================================================================
+
+ThrottleMode = Literal[
+    "LEGACY_HWM",
+    "ROLLING_PEAK",
+    "SOFT_TIERED",
+    "THREE_TIER_HYSTERESIS",
+    "PROGRESSIVE_EXPOSURE",
+    "DISABLED",
+]
+
+
+class ProgressiveExposureConfig(BaseModel):
+    """Bottom-up Progressive Exposure state machine configuration for the Rocket Lens (PRD E.3)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    regime_symbols: list[str] = Field(default_factory=lambda: ["QQQ", "SPY"])
+    regime_sma_period: int = 200
+    regime_confirm_days: int = 3
+    pilot_max_slots: int = 2
+    pilot_risk_scalar: float = 0.5
+    full_max_slots: int = 4
+    full_risk_scalar: float = 1.25
+    consecutive_losses_to_pilot: int = 2
+    consecutive_wins_to_full: int = 2
+
+
+class RocketPolicyConfig(BaseModel):
+    """Opt-in policy and execution configuration for the Rocket High-Growth Satellite Lens (PRD E.3)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    lens_id: Literal["rocket"] = "rocket"
+    throttle_mode: ThrottleMode = "PROGRESSIVE_EXPOSURE"
+    etf_sleeve_dedicated_slots: int = 0
+    enable_cash_yield: bool = True
+    min_adv_usd_30d: float = 20_000_000.0
+    min_adr_pct_20d: float = 3.0
+    rs_percentile_min: float = 85.0
+    max_pct_from_52w_high: float = 15.0
+    max_initial_stop_pct: float = 7.0
+    partial_take_profit_r: float = 2.0
+    partial_take_profit_fraction: float = 1 / 3
+    partial_time_stop_days: int = 5
+    runner_trailing_sma: int = 10
+    progressive_exposure: ProgressiveExposureConfig = Field(
+        default_factory=ProgressiveExposureConfig
+    )
+
+
+# =============================================================================
 # 2. MODULAR INDEX REGISTRY SCHEMAS (config/index_registry.json)
 # =============================================================================
 

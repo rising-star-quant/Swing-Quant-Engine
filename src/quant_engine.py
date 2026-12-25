@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date
 import logging
 import math
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Set, Tuple
 from uuid import UUID
 
 import numpy as np
@@ -11,7 +12,11 @@ import pandas as pd
 
 try:
     from src.config import SystemSettings, get_settings
-    from src.drawdown_throttle import evaluate_drawdown_throttle
+    from src.drawdown_throttle import (
+        ProgressiveExposureEvaluation,
+        evaluate_drawdown_throttle,
+        evaluate_progressive_exposure,
+    )
     from src.schemas import (
         DEFAULT_STYLE_POLICIES,
         LENS_PORTFOLIO_IDS,
@@ -22,6 +27,7 @@ try:
         IndexConfigSchema,
         MetaLabeledSignalSchema,
         MultiTenantStateStoreSchema,
+        RocketPolicyConfig,
         ScreeningDecisionStatus,
         StyleLensId,
         StylePolicyConfig,
@@ -33,7 +39,11 @@ try:
     from src.storage import ParquetMarketDataRepository
 except ImportError:
     from config import SystemSettings, get_settings  # type: ignore[no-redef]
-    from drawdown_throttle import evaluate_drawdown_throttle  # type: ignore[no-redef]
+    from drawdown_throttle import (  # type: ignore[no-redef]
+        ProgressiveExposureEvaluation,
+        evaluate_drawdown_throttle,
+        evaluate_progressive_exposure,
+    )
     from schemas import (  # type: ignore[no-redef]
         DEFAULT_STYLE_POLICIES,
         LENS_PORTFOLIO_IDS,
@@ -44,6 +54,7 @@ except ImportError:
         IndexConfigSchema,
         MetaLabeledSignalSchema,
         MultiTenantStateStoreSchema,
+        RocketPolicyConfig,
         ScreeningDecisionStatus,
         StyleLensId,
         StylePolicyConfig,
@@ -2324,6 +2335,582 @@ class TenantPortfolioReconciler:
 
 
 # =============================================================================
+# 5. ROCKET LENS ENGINE (Extension E.3 — Opt-In High-Growth Satellite)
+# =============================================================================
+
+
+RocketExitAction = Literal[
+    "HOLD",
+    "PARTIAL_EXIT_LEG1",
+    "FULL_EXIT_STOP",
+    "FULL_EXIT_RUNNER_SMA",
+]
+
+
+@dataclass(frozen=True)
+class RocketCandidateSignal:
+    """Screened Nasdaq breakout candidate produced by the opt-in Rocket Lens (PRD E.3)."""
+
+    ticker: str
+    as_of_date: date
+    close_price: float
+    breakout_day_low: float
+    pivot_high: float
+    volume: float
+    adv_vol_20d: float
+    adv_usd_30d: float
+    adr_pct_20d: float
+    adr_20_dollars: float
+    sma_50: float
+    sma_200: float
+    high_52w: float
+    rs_blend_excess: float
+    rs_rank_pct: float
+    lens_id: Literal["rocket"] = "rocket"
+
+
+@dataclass(frozen=True)
+class RocketPlannedEntry:
+    """Next-day-open execution plan for a Rocket Lens candidate respecting Progressive Exposure."""
+
+    ticker: str
+    signal_date: date
+    fill_price: float
+    shares: int
+    initial_stop_price: float
+    initial_risk_dollars: float
+    notional_dollars: float
+    progressive_state: str
+    risk_scalar: float
+    max_slots: int
+    lens_id: Literal["rocket"] = "rocket"
+
+
+@dataclass(frozen=True)
+class RocketPositionState:
+    """State snapshot for a Rocket Lens position managed under Two-Leg Hybrid Exit."""
+
+    ticker: str
+    entry_date: date
+    entry_price: float
+    initial_shares: int
+    remaining_shares: int
+    initial_stop_price: float
+    active_stop_price: float
+    bars_held: int = 0
+    leg1_taken: bool = False
+    lens_id: Literal["rocket"] = "rocket"
+
+
+@dataclass(frozen=True)
+class RocketExitDecision:
+    """Deterministic daily exit evaluation for a Rocket Lens position (Two-Leg Hybrid Exit)."""
+
+    action: RocketExitAction
+    shares_to_sell: int
+    remaining_shares: int
+    exit_price: Optional[float]
+    new_active_stop_price: float
+    leg1_taken: bool
+    stop_at_breakeven: bool
+    exit_reason: str
+
+
+class RocketLensEngine:
+    """
+    Isolated, opt-in High-Growth Satellite engine for `lens_id == "rocket"` (PRD E.3).
+    Never mutates or alters execution paths for Core lenses (`sniper`, `balanced`, `trend_rider`).
+
+    Implements:
+    - Nasdaq-focused universe & Minervini/Qullamaggie screening filters (`ADV_USD_30`,
+      `ADR_20`, `Close > SMA(50) > SMA(200)`, 52w high proximity, `RS` vs `QQQ` 3m/6m blend,
+      and `etf_sleeve_dedicated_slots == 0`).
+    - Breakout entry trigger (`Close > pivot_high` and `Volume >= 1.25 * ADV_Vol(20d)`)
+      with `next_day_open` execution parity and `PROGRESSIVE_EXPOSURE` slot/risk limits.
+    - Initial hard stop-loss: `min(breakout_day_low, entry_price - 1.0 * ADR(20))`,
+      hard-capped at `-max_initial_stop_pct` (default `-7.0%`) from fill price.
+    - Two-Leg Hybrid Exit: Leg 1 partial sale (`1/3`) at `+2R` or after `5` sessions in
+      profit with immediate breakeven stop raise; Leg 2 runner trailed by `Close < SMA(10)`
+      with no fixed upper target.
+    """
+
+    def __init__(self, config: Optional[RocketPolicyConfig] = None) -> None:
+        self.config: RocketPolicyConfig = (
+            config if config is not None else RocketPolicyConfig()
+        )
+        if self.config.lens_id != "rocket":
+            raise ValueError(
+                f"RocketLensEngine requires lens_id='rocket', got '{self.config.lens_id}'."
+            )
+        if self.config.etf_sleeve_dedicated_slots != 0:
+            raise ValueError(
+                "Rocket Lens forbids a C2 commodity/defensive ETF sleeve "
+                f"(expected etf_sleeve_dedicated_slots=0, got {self.config.etf_sleeve_dedicated_slots})."
+            )
+        self.logger = logging.getLogger("SwingQuantEngine.RocketLens")
+
+    @staticmethod
+    def _slice_as_of(df: pd.DataFrame, as_of_date: date) -> pd.DataFrame:
+        """Strictly causal slice (`index <= as_of_date`) preventing any look-ahead."""
+        if df is None or df.empty:
+            return pd.DataFrame()
+        if isinstance(df.index, pd.DatetimeIndex):
+            cutoff = pd.Timestamp(as_of_date)
+            if df.index.tz is not None:
+                cutoff = cutoff.tz_localize(df.index.tz)
+            return df.loc[df.index <= cutoff]
+        return df.loc[[idx <= as_of_date for idx in df.index]]
+
+    @staticmethod
+    def compute_rocket_features(
+        df: pd.DataFrame,
+        *,
+        cfg: Optional[RocketPolicyConfig] = None,
+        pivot_lookback_bars: int = 10,
+    ) -> pd.DataFrame:
+        """
+        Computes strictly causal Rocket Lens technical features on an OHLCV DataFrame:
+        - `ADV_USD_30`: 30-day average daily dollar volume (`Close * Volume`)
+        - `ADV_VOL_20`: Prior 20-day average daily share volume (`shift(1)`)
+        - `ADR_20_DOLLARS`: 20-day average daily range in dollars (`High - Low`)
+        - `ADR_PCT_20`: 20-day average daily range percentage (`(High - Low) / Close * 100`)
+        - `SMA_50`, `SMA_200`, `SMA_RUNNER` (`SMA(runner_trailing_sma)`)
+        - `HIGH_52W`: 252-bar rolling high (min 200 bars)
+        - `PIVOT_HIGH`: Prior `pivot_lookback_bars` consolidation high (`High.shift(1).rolling(...).max()`)
+        - `RET_3M` (63 bars) and `RET_6M` (126 bars)
+        """
+        policy = cfg if cfg is not None else RocketPolicyConfig()
+        out = df.copy()
+        close = out["Close"].astype(float)
+        high = out["High"].astype(float)
+        low = out["Low"].astype(float)
+        volume = out["Volume"].astype(float)
+
+        dollar_vol = close * volume
+        out["ADV_USD_30"] = dollar_vol.rolling(window=30, min_periods=30).mean()
+        prior_vol_20 = volume.shift(1).rolling(window=20, min_periods=20).mean()
+        out["ADV_VOL_20"] = prior_vol_20.fillna(
+            volume.rolling(window=20, min_periods=20).mean()
+        )
+
+        daily_range = (high - low).clip(lower=0.0)
+        out["ADR_20_DOLLARS"] = daily_range.rolling(window=20, min_periods=20).mean()
+        safe_close = close.replace(0.0, np.nan)
+        out["ADR_PCT_20"] = (
+            (daily_range / safe_close).rolling(window=20, min_periods=20).mean() * 100.0
+        )
+
+        runner_period = max(2, int(policy.runner_trailing_sma))
+        out["SMA_RUNNER"] = close.rolling(
+            window=runner_period, min_periods=runner_period
+        ).mean()
+        out["SMA_50"] = close.rolling(window=50, min_periods=50).mean()
+        out["SMA_200"] = close.rolling(window=200, min_periods=200).mean()
+        out["HIGH_52W"] = high.rolling(window=252, min_periods=200).max()
+
+        pivot_window = max(2, int(pivot_lookback_bars))
+        out["PIVOT_HIGH"] = (
+            high.shift(1).rolling(window=pivot_window, min_periods=pivot_window).max()
+        )
+
+        out["RET_3M"] = (close / close.shift(63)) - 1.0
+        out["RET_6M"] = (close / close.shift(126)) - 1.0
+        return out
+
+    @staticmethod
+    def compute_initial_hard_stop(
+        entry_price: float,
+        breakout_day_low: float,
+        adr_20_dollars: float,
+        *,
+        cfg: Optional[RocketPolicyConfig] = None,
+    ) -> float:
+        """
+        Initial Hard Stop-Loss (PRD E.3):
+        Lower of `breakout_day_low` or `entry_price - 1.0 * ADR(20)`,
+        hard-capped at `-cfg.max_initial_stop_pct` (default `-7.0%`) from fill price.
+        """
+        policy = cfg if cfg is not None else RocketPolicyConfig()
+        fill = float(entry_price)
+        if fill <= 0.0:
+            raise ValueError(f"entry_price must be positive, got {entry_price}.")
+
+        hard_cap_floor = fill * (1.0 - float(policy.max_initial_stop_pct) / 100.0)
+        adr_stop = fill - max(0.0, float(adr_20_dollars))
+        raw_stop = min(float(breakout_day_low), adr_stop)
+
+        # Ensure stop never exceeds fill price even on degenerate inputs
+        if raw_stop >= fill:
+            stop_price = hard_cap_floor
+        else:
+            stop_price = max(raw_stop, hard_cap_floor)
+        return round(stop_price, 4)
+
+    def screen_nasdaq_universe(
+        self,
+        ohlcv_by_ticker: Mapping[str, pd.DataFrame],
+        *,
+        as_of_date: date,
+        benchmark_qqq_df: Optional[pd.DataFrame] = None,
+        held_tickers: Optional[Set[str]] = None,
+        exclude_symbols: Optional[Set[str]] = None,
+        pivot_lookback_bars: int = 10,
+        volume_confirm_mult: float = 1.25,
+    ) -> List[RocketCandidateSignal]:
+        """
+        Screens a Nasdaq equity universe as of `as_of_date` (strictly causal) using
+        PRD E.3 Rocket Lens filters and breakout entry trigger:
+        1. `ADV(30d) >= min_adv_usd_30d` (default $20,000,000)
+        2. `ADR(20) >= min_adr_pct_20d` (default 3.0%)
+        3. Minervini Trend Template: `Close > SMA(50) > SMA(200)`
+        4. Proximity to highs: `Close >= (1 - max_pct_from_52w_high/100) * High_52w`
+        5. Relative Strength vs `QQQ` (`3m / 6m` blend): `rs_rank_pct >= rs_percentile_min`
+        6. Breakout Entry Trigger: `Close > pivot_high` and `Volume >= 1.25 * ADV_Vol(20d)`
+        """
+        cfg = self.config
+        held = {t.strip().upper() for t in (held_tickers or set())}
+        excluded = {t.strip().upper() for t in (exclude_symbols or set())}
+
+        qqq_ret_3m = 0.0
+        qqq_ret_6m = 0.0
+        if benchmark_qqq_df is not None and not benchmark_qqq_df.empty:
+            qqq_sliced = self._slice_as_of(benchmark_qqq_df, as_of_date)
+            if len(qqq_sliced) >= 127:
+                q_close = qqq_sliced["Close"].astype(float)
+                c_now = float(q_close.iloc[-1])
+                c_3m = float(q_close.iloc[-64])
+                c_6m = float(q_close.iloc[-127])
+                if c_3m > 0.0 and c_6m > 0.0:
+                    qqq_ret_3m = (c_now / c_3m) - 1.0
+                    qqq_ret_6m = (c_now / c_6m) - 1.0
+
+        snapshots: Dict[str, Dict[str, float]] = {}
+        rs_raw_map: Dict[str, float] = {}
+
+        for raw_ticker, raw_df in ohlcv_by_ticker.items():
+            ticker = str(raw_ticker).strip().upper()
+            if not ticker or ticker in excluded:
+                continue
+            sliced = self._slice_as_of(raw_df, as_of_date)
+            if len(sliced) < 200:
+                continue
+
+            feat = self.compute_rocket_features(
+                sliced, cfg=cfg, pivot_lookback_bars=pivot_lookback_bars
+            )
+            row = feat.iloc[-1]
+            ret_3m = float(row["RET_3M"])
+            ret_6m = float(row["RET_6M"])
+            if not (math.isfinite(ret_3m) and math.isfinite(ret_6m)):
+                continue
+
+            rs_blend_excess = 0.5 * (ret_3m - qqq_ret_3m) + 0.5 * (ret_6m - qqq_ret_6m)
+            rs_raw_map[ticker] = rs_blend_excess
+            snapshots[ticker] = {
+                "close": float(row["Close"]),
+                "low": float(row["Low"]),
+                "volume": float(row["Volume"]),
+                "adv_usd_30d": float(row["ADV_USD_30"]),
+                "adv_vol_20d": float(row["ADV_VOL_20"]),
+                "adr_pct_20d": float(row["ADR_PCT_20"]),
+                "adr_20_dollars": float(row["ADR_20_DOLLARS"]),
+                "sma_50": float(row["SMA_50"]),
+                "sma_200": float(row["SMA_200"]),
+                "high_52w": float(row["HIGH_52W"]),
+                "pivot_high": float(row["PIVOT_HIGH"]),
+                "rs_blend_excess": rs_blend_excess,
+            }
+
+        if not rs_raw_map:
+            return []
+
+        rs_series = pd.Series(rs_raw_map, dtype=float)
+        rs_percentiles = rs_series.rank(pct=True, method="max") * 100.0
+        min_52w_ratio = 1.0 - (float(cfg.max_pct_from_52w_high) / 100.0)
+
+        candidates: List[RocketCandidateSignal] = []
+        for ticker, snap in snapshots.items():
+            if ticker in held:
+                continue
+
+            vals = (
+                snap["close"],
+                snap["low"],
+                snap["volume"],
+                snap["adv_usd_30d"],
+                snap["adv_vol_20d"],
+                snap["adr_pct_20d"],
+                snap["adr_20_dollars"],
+                snap["sma_50"],
+                snap["sma_200"],
+                snap["high_52w"],
+                snap["pivot_high"],
+            )
+            if not all(math.isfinite(v) for v in vals):
+                continue
+
+            rs_rank_pct = float(rs_percentiles[ticker])
+
+            # 1. Dollar Liquidity: ADV(30d) >= min_adv_usd_30d
+            if snap["adv_usd_30d"] < float(cfg.min_adv_usd_30d):
+                continue
+            # 2. Velocity / Volatility: ADR(20) >= min_adr_pct_20d
+            if snap["adr_pct_20d"] < float(cfg.min_adr_pct_20d):
+                continue
+            # 3. Minervini Trend Template: Close > SMA(50) > SMA(200)
+            if not (snap["close"] > snap["sma_50"] > snap["sma_200"]):
+                continue
+            # 4. Proximity to 52w High: Close >= (1 - max_pct_from_52w_high/100) * High_52w
+            if snap["close"] < (min_52w_ratio * snap["high_52w"]):
+                continue
+            # 5. Relative Strength vs QQQ (3m/6m blend): rs_rank_pct >= rs_percentile_min
+            if rs_rank_pct < float(cfg.rs_percentile_min):
+                continue
+            # 6. Breakout Entry Trigger: Close > pivot_high & Volume >= 1.25 * ADV_Vol(20d)
+            if snap["close"] <= snap["pivot_high"]:
+                continue
+            if snap["volume"] < (float(volume_confirm_mult) * snap["adv_vol_20d"]):
+                continue
+
+            candidates.append(
+                RocketCandidateSignal(
+                    ticker=ticker,
+                    as_of_date=as_of_date,
+                    close_price=round(snap["close"], 4),
+                    breakout_day_low=round(snap["low"], 4),
+                    pivot_high=round(snap["pivot_high"], 4),
+                    volume=round(snap["volume"], 2),
+                    adv_vol_20d=round(snap["adv_vol_20d"], 2),
+                    adv_usd_30d=round(snap["adv_usd_30d"], 2),
+                    adr_pct_20d=round(snap["adr_pct_20d"], 4),
+                    adr_20_dollars=round(snap["adr_20_dollars"], 4),
+                    sma_50=round(snap["sma_50"], 4),
+                    sma_200=round(snap["sma_200"], 4),
+                    high_52w=round(snap["high_52w"], 4),
+                    rs_blend_excess=round(snap["rs_blend_excess"], 6),
+                    rs_rank_pct=round(rs_rank_pct, 2),
+                )
+            )
+
+        candidates.sort(
+            key=lambda c: (c.rs_rank_pct, c.rs_blend_excess, c.adr_pct_20d),
+            reverse=True,
+        )
+        return candidates
+
+    def plan_next_day_open_entries(
+        self,
+        candidates: Sequence[RocketCandidateSignal],
+        *,
+        current_open_positions: int,
+        progressive_eval: ProgressiveExposureEvaluation,
+        next_day_opens: Mapping[str, float],
+        portfolio_equity: float,
+        base_risk_per_trade_pct: float = 0.01,
+        available_cash: Optional[float] = None,
+    ) -> List[RocketPlannedEntry]:
+        """
+        Plans `next_day_open` entries for screened Rocket candidates, strictly respecting
+        `PROGRESSIVE_EXPOSURE` (`max_slots` and `risk_scalar`) and initial hard stop sizing.
+        """
+        if progressive_eval.max_slots <= 0 or progressive_eval.risk_scalar <= 0.0:
+            return []
+
+        remaining_slots = max(
+            0, int(progressive_eval.max_slots) - max(0, int(current_open_positions))
+        )
+        if remaining_slots == 0 or portfolio_equity <= 0.0:
+            return []
+
+        cash_left = (
+            float(available_cash)
+            if available_cash is not None
+            else float(portfolio_equity)
+        )
+        max_slot_notional = float(portfolio_equity) / float(progressive_eval.max_slots)
+        risk_dollars_budget = (
+            float(portfolio_equity)
+            * float(base_risk_per_trade_pct)
+            * float(progressive_eval.risk_scalar)
+        )
+
+        planned: List[RocketPlannedEntry] = []
+        for cand in candidates:
+            if len(planned) >= remaining_slots:
+                break
+            fill_open = next_day_opens.get(cand.ticker)
+            if fill_open is None or not math.isfinite(float(fill_open)) or float(fill_open) <= 0.0:
+                continue
+
+            fill_price = round(float(fill_open), 4)
+            stop_price = self.compute_initial_hard_stop(
+                entry_price=fill_price,
+                breakout_day_low=cand.breakout_day_low,
+                adr_20_dollars=cand.adr_20_dollars,
+                cfg=self.config,
+            )
+            risk_per_share = fill_price - stop_price
+            if risk_per_share <= 0.0:
+                continue
+
+            shares_by_risk = int(math.floor(risk_dollars_budget / risk_per_share))
+            shares_by_notional = int(math.floor(max_slot_notional / fill_price))
+            shares_by_cash = int(math.floor(cash_left / fill_price))
+            shares = min(shares_by_risk, shares_by_notional, shares_by_cash)
+            if shares < 1:
+                continue
+
+            notional = round(shares * fill_price, 2)
+            initial_risk = round(shares * risk_per_share, 2)
+            cash_left = round(cash_left - notional, 2)
+
+            planned.append(
+                RocketPlannedEntry(
+                    ticker=cand.ticker,
+                    signal_date=cand.as_of_date,
+                    fill_price=fill_price,
+                    shares=shares,
+                    initial_stop_price=stop_price,
+                    initial_risk_dollars=initial_risk,
+                    notional_dollars=notional,
+                    progressive_state=progressive_eval.state,
+                    risk_scalar=progressive_eval.risk_scalar,
+                    max_slots=progressive_eval.max_slots,
+                )
+            )
+
+        return planned
+
+    def evaluate_two_leg_exit(
+        self,
+        position: RocketPositionState,
+        *,
+        bar_open: float,
+        bar_high: float,
+        bar_low: float,
+        bar_close: float,
+        runner_sma: Optional[float],
+        bars_held: Optional[int] = None,
+    ) -> RocketExitDecision:
+        """
+        Evaluates the PRD E.3 Two-Leg Hybrid Exit for an active Rocket Lens position:
+        - Hard/Breakeven Stop: exits all remaining shares if `bar_low <= active_stop_price`.
+        - Leg 1 (Lock Cushion): when `not leg1_taken`, sells `partial_take_profit_fraction`
+          (default `1/3`) at `+partial_take_profit_r` (default `+2R`) OR after
+          `partial_time_stop_days` (default `5` trading sessions) if unrealized PnL > 0,
+          and immediately raises `active_stop_price` on the remaining `2/3` to
+          Breakeven (`entry_price`).
+        - Leg 2 (Trend Runner): when `leg1_taken` is True, trails remaining `2/3` using
+          daily close `< SMA(runner_trailing_sma)` (default `SMA(10)`). No fixed upper target.
+        """
+        cfg = self.config
+        effective_bars_held = (
+            int(bars_held) if bars_held is not None else int(position.bars_held) + 1
+        )
+        rem_shares = int(position.remaining_shares)
+        entry_p = float(position.entry_price)
+        active_stop = float(position.active_stop_price)
+        initial_r = entry_p - float(position.initial_stop_price)
+
+        if rem_shares <= 0:
+            return RocketExitDecision(
+                action="HOLD",
+                shares_to_sell=0,
+                remaining_shares=0,
+                exit_price=None,
+                new_active_stop_price=round(active_stop, 4),
+                leg1_taken=position.leg1_taken,
+                stop_at_breakeven=active_stop + 1e-9 >= entry_p,
+                exit_reason="NO_SHARES_REMAINING",
+            )
+
+        # 1. Hard / Breakeven Stop Check
+        if float(bar_low) <= active_stop:
+            fill_stop = round(min(float(bar_open), active_stop), 4)
+            is_be = position.leg1_taken and (active_stop + 1e-9 >= entry_p)
+            return RocketExitDecision(
+                action="FULL_EXIT_STOP",
+                shares_to_sell=rem_shares,
+                remaining_shares=0,
+                exit_price=fill_stop,
+                new_active_stop_price=round(active_stop, 4),
+                leg1_taken=position.leg1_taken,
+                stop_at_breakeven=is_be,
+                exit_reason="ROCKET_BREAKEVEN_STOP" if is_be else "ROCKET_INITIAL_HARD_STOP",
+            )
+
+        # 2. Leg 1 (Lock Cushion): +2R target OR 5-day time stop in profit
+        if not position.leg1_taken:
+            target_r_price = (
+                entry_p + (float(cfg.partial_take_profit_r) * initial_r)
+                if initial_r > 0.0
+                else float("inf")
+            )
+            hit_2r = float(bar_high) >= target_r_price
+            hit_time_profit = (
+                effective_bars_held >= int(cfg.partial_time_stop_days)
+                and float(bar_close) > entry_p
+            )
+            if hit_2r or hit_time_profit:
+                sell_qty = max(
+                    1,
+                    int(math.floor(rem_shares * float(cfg.partial_take_profit_fraction))),
+                )
+                sell_qty = min(sell_qty, rem_shares)
+                new_rem = rem_shares - sell_qty
+                new_stop = round(max(active_stop, entry_p), 4)
+                exit_px = (
+                    round(max(float(bar_open), target_r_price), 4)
+                    if hit_2r
+                    else round(float(bar_close), 4)
+                )
+                reason = (
+                    "ROCKET_LEG1_PARTIAL_2R"
+                    if hit_2r
+                    else "ROCKET_LEG1_TIME_STOP_PROFIT"
+                )
+                return RocketExitDecision(
+                    action="PARTIAL_EXIT_LEG1",
+                    shares_to_sell=sell_qty,
+                    remaining_shares=new_rem,
+                    exit_price=exit_px,
+                    new_active_stop_price=new_stop,
+                    leg1_taken=True,
+                    stop_at_breakeven=True,
+                    exit_reason=reason,
+                )
+
+        # 3. Leg 2 (Trend Runner): daily close < SMA(runner_trailing_sma), no fixed upper target
+        if position.leg1_taken:
+            if (
+                runner_sma is not None
+                and math.isfinite(float(runner_sma))
+                and float(bar_close) < float(runner_sma)
+            ):
+                return RocketExitDecision(
+                    action="FULL_EXIT_RUNNER_SMA",
+                    shares_to_sell=rem_shares,
+                    remaining_shares=0,
+                    exit_price=round(float(bar_close), 4),
+                    new_active_stop_price=round(active_stop, 4),
+                    leg1_taken=True,
+                    stop_at_breakeven=active_stop + 1e-9 >= entry_p,
+                    exit_reason=f"ROCKET_LEG2_CLOSE_BELOW_SMA{int(cfg.runner_trailing_sma)}",
+                )
+
+        return RocketExitDecision(
+            action="HOLD",
+            shares_to_sell=0,
+            remaining_shares=rem_shares,
+            exit_price=None,
+            new_active_stop_price=round(active_stop, 4),
+            leg1_taken=position.leg1_taken,
+            stop_at_breakeven=active_stop + 1e-9 >= entry_p,
+            exit_reason="HOLD",
+        )
+
+
+# =============================================================================
 TripleBarrierPortfolioManager = TenantPortfolioReconciler
 
 
@@ -2334,6 +2921,12 @@ __all__ = [
     "MIN_SWING_ATR_TO_CLOSE_RATIO",
     "MetaLabelingBacktestEngine",
     "PrimaryScreeningEngine",
+    "RocketCandidateSignal",
+    "RocketExitAction",
+    "RocketExitDecision",
+    "RocketLensEngine",
+    "RocketPlannedEntry",
+    "RocketPositionState",
     "TenantPortfolioReconciler",
     "TripleBarrierPortfolioManager",
     "VectorizedFeatureEngine",

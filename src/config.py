@@ -32,8 +32,11 @@ try:
         TREND_RIDER_PORTFOLIO_ID,
         IndexConfigSchema,
         IndexTier,
+        ProgressiveExposureConfig,
+        RocketPolicyConfig,
         StyleLensId,
         StylePolicyConfig,
+        ThrottleMode,
         get_style_policy,
     )
 except ImportError:
@@ -49,8 +52,11 @@ except ImportError:
         TREND_RIDER_PORTFOLIO_ID,
         IndexConfigSchema,
         IndexTier,
+        ProgressiveExposureConfig,
+        RocketPolicyConfig,
         StyleLensId,
         StylePolicyConfig,
+        ThrottleMode,
         get_style_policy,
     )
 
@@ -569,13 +575,15 @@ class SystemSettings(BaseSettings):
         le=1.0,
         description="Risk multiplier applied to per-trade risk and heat budget during drawdown throttle (default: 0.50)",
     )
-    throttle_mode: Literal["LEGACY_HWM", "ROLLING_PEAK", "SOFT_TIERED", "DISABLED"] = Field(
+    throttle_mode: ThrottleMode = Field(
         default="LEGACY_HWM",
         description=(
             "Dynamic Drawdown Throttle governor mode: "
             "'LEGACY_HWM' (all-time peak_equity, -6% -> 0.5x baseline), "
             "'ROLLING_PEAK' (trailing rolling_peak_lookback_bars sessions peak), "
-            "'SOFT_TIERED' (gradual 1.0x / 0.75x / 0.5x / 0.35x tiers), or "
+            "'SOFT_TIERED' (gradual 1.0x / 0.75x / 0.5x / 0.35x tiers), "
+            "'THREE_TIER_HYSTERESIS' (three-tier hysteresis drawdown governor), "
+            "'PROGRESSIVE_EXPOSURE' (bottom-up progressive exposure state machine for Rocket Lens), or "
             "'DISABLED' (fixed 1.0x risk scalar)."
         ),
     )
@@ -1991,6 +1999,8 @@ __all__ = [
     "LENS_PORTFOLIO_IDS",
     "MarketCalendarService",
     "PORTFOLIO_ID_TO_LENS",
+    "ProgressiveExposureConfig",
+    "RocketPolicyConfig",
     "SNIPER_PORTFOLIO_ID",
     "STYLE_LENS_ORDER",
     "SecretRedactingFilter",
@@ -1999,6 +2009,7 @@ __all__ = [
     "StylePolicyConfig",
     "SystemSettings",
     "TREND_RIDER_PORTFOLIO_ID",
+    "ThrottleMode",
     "configure_logging",
     "get_active_indices",
     "get_settings",
