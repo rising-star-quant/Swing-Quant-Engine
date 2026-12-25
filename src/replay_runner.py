@@ -15,6 +15,7 @@ from uuid import UUID
 
 try:
     from src.config import SystemSettings, get_settings, load_index_registry
+    from src.drawdown_throttle import evaluate_progressive_exposure
     from src.main import (
         HEARTBEAT_RUN_TYPE_EOD,
         QuantPipelineOrchestrator,
@@ -23,12 +24,15 @@ try:
         is_nyse_trading_day,
     )
     from src.notifier import TelegramNotifier
-    from src.cash_yield import RiskFreeRateProvider
+    from src.cash_yield import RiskFreeRateProvider, compute_daily_interest
+    from src.quant_engine import RocketLensEngine, RocketPositionState
     from src.schemas import (
         DEFAULT_STYLE_POLICIES,
         LENS_PORTFOLIO_IDS,
         STYLE_LENS_ORDER,
         MultiTenantStateStoreSchema,
+        ProgressiveExposureConfig,
+        RocketPolicyConfig,
         StyleLensId,
         VirtualPortfolioLedgerSchema,
         get_style_policy,
@@ -39,6 +43,7 @@ try:
     )
 except ImportError:
     from config import SystemSettings, get_settings, load_index_registry  # type: ignore[no-redef]
+    from drawdown_throttle import evaluate_progressive_exposure  # type: ignore[no-redef]
     from main import (  # type: ignore[no-redef]
         HEARTBEAT_RUN_TYPE_EOD,
         QuantPipelineOrchestrator,
@@ -47,12 +52,15 @@ except ImportError:
         is_nyse_trading_day,
     )
     from notifier import TelegramNotifier  # type: ignore[no-redef]
-    from cash_yield import RiskFreeRateProvider  # type: ignore[no-redef]
+    from cash_yield import RiskFreeRateProvider, compute_daily_interest  # type: ignore[no-redef]
+    from quant_engine import RocketLensEngine, RocketPositionState  # type: ignore[no-redef]
     from schemas import (  # type: ignore[no-redef]
         DEFAULT_STYLE_POLICIES,
         LENS_PORTFOLIO_IDS,
         STYLE_LENS_ORDER,
         MultiTenantStateStoreSchema,
+        ProgressiveExposureConfig,
+        RocketPolicyConfig,
         StyleLensId,
         VirtualPortfolioLedgerSchema,
         get_style_policy,
@@ -69,6 +77,14 @@ INITIAL_GENESIS_EQUITY: float = 100_000.0
 DEFAULT_EPOCH_ID: str = "EPOCH_REPLAY_3M"
 DEFAULT_INTER_DAY_SLEEP_SEC: float = 4.0
 DEFAULT_MAX_RATE_LIMIT_RETRIES: int = 4
+
+ROCKET_COMPARISON_ARMS: Tuple[str, ...] = (
+    "rocket",
+    "qqqm_smh_sma200",
+    "trend_rider_2pct",
+)
+SGOV_EXPENSE_RATIO_ANNUAL: float = 0.0009  # 9 bps
+DEFAULT_ROUND_TRIP_SLIPPAGE_BPS: float = 15.0
 
 _LENS_DISPLAY_LABELS: Dict[StyleLensId, str] = {
     "sniper": "Sniper",
@@ -760,6 +776,7 @@ class HistoricalReplayRunner:
         genesis_date: date,
         initial_equity: float = INITIAL_GENESIS_EQUITY,
         sync_to_gcs: bool = True,
+        lens_risk_overrides: Optional[Dict[StyleLensId, float]] = None,
     ) -> MultiTenantStateStoreSchema:
         """
         Initializes clean Genesis shadow portfolios ($100,000 cash, 0 open positions,
@@ -785,20 +802,23 @@ class HistoricalReplayRunner:
                 ),
             )
             pid = LENS_PORTFOLIO_IDS[lid]
-            genesis_portfolios[pid] = VirtualPortfolioLedgerSchema(
-                portfolio_id=pid,
-                user_id=DEFAULT_ADMIN_USER_ID,
-                portfolio_name=f"SIRIX {policy.display_name} ({epoch_id})",
-                lens_id=lid,
-                as_of_date=genesis_date,
-                cash_balance=clean_equity,
-                total_equity=clean_equity,
-                max_portfolio_heat_pct=policy.max_portfolio_heat_fraction,
-                max_concurrent_positions=policy.max_open_positions,
-                subscribed_indices=list(active_index_ids),
-                open_positions={},
-                closed_trades_audit=[],
-            )
+            ledger_kwargs: Dict[str, Any] = {
+                "portfolio_id": pid,
+                "user_id": DEFAULT_ADMIN_USER_ID,
+                "portfolio_name": f"SIRIX {policy.display_name} ({epoch_id})",
+                "lens_id": lid,
+                "as_of_date": genesis_date,
+                "cash_balance": clean_equity,
+                "total_equity": clean_equity,
+                "max_portfolio_heat_pct": policy.max_portfolio_heat_fraction,
+                "max_concurrent_positions": policy.max_open_positions,
+                "subscribed_indices": list(active_index_ids),
+                "open_positions": {},
+                "closed_trades_audit": [],
+            }
+            if lens_risk_overrides and lid in lens_risk_overrides:
+                ledger_kwargs["max_risk_per_trade_pct"] = float(lens_risk_overrides[lid])
+            genesis_portfolios[pid] = VirtualPortfolioLedgerSchema(**ledger_kwargs)
 
         genesis_state = MultiTenantStateStoreSchema(
             schema_version="1.0.0",
@@ -1290,6 +1310,7 @@ class HistoricalReplayRunner:
         apply_execution_slippage: bool = True,
         champion_baseline_dir: Optional[Path] = None,
         max_days_per_run: Optional[int] = None,
+        lens_risk_overrides: Optional[Dict[StyleLensId, float]] = None,
     ) -> Dict[str, Any]:
         """
         Executes the full chronological historical EOD replay from `start_date` to `end_date`.
@@ -1419,6 +1440,7 @@ class HistoricalReplayRunner:
                 epoch_id=epoch_id,
                 genesis_date=genesis_anchor,
                 sync_to_gcs=sync_to_gcs,
+                lens_risk_overrides=lens_risk_overrides,
             )
             equity_points = [
                 {
@@ -1695,6 +1717,812 @@ class HistoricalReplayRunner:
             "scorecard_md_path": scorecard_md_path,
         }
 
+    def _load_rocket_ohlcv_universe(
+        self,
+        *,
+        start_date: date,
+        end_date: date,
+        tickers: Optional[Sequence[str]] = None,
+    ) -> Dict[str, Any]:
+        """Loads OHLCV DataFrames from `self.orchestrator.market_repo` for Rocket staging arms."""
+        symbol_set = {"QQQ", "SPY", "QQQM", "SMH"}
+        if tickers:
+            for sym in tickers:
+                clean = str(sym).strip().upper()
+                if clean:
+                    symbol_set.add(clean)
+        else:
+            ohlcv_dir = Path(
+                getattr(
+                    getattr(self.orchestrator, "market_repo", None),
+                    "parquet_dir",
+                    self.settings.ohlcv_parquet_dir,
+                )
+            )
+            if ohlcv_dir.is_dir():
+                for pq in ohlcv_dir.glob("*.parquet"):
+                    clean = pq.stem.strip().upper()
+                    if clean:
+                        symbol_set.add(clean)
+
+        trading_days = resolve_nyse_trading_days(start_date, end_date)
+        lookback_bars = max(len(trading_days) + 300, 320)
+        loaded: Dict[str, Any] = {}
+        for sym in sorted(symbol_set):
+            try:
+                df = self.orchestrator.market_repo.load_ohlcv(
+                    sym,
+                    lookback_days=lookback_bars,
+                    as_of_date=end_date,
+                )
+                if df is not None and not df.empty:
+                    loaded[sym] = df
+            except Exception:
+                continue
+        return loaded
+
+    def run_rocket_staging_comparison(
+        self,
+        *,
+        start_date: date,
+        end_date: date,
+        epoch_id: str = "EPOCH_ROCKET_STAGING",
+        arms: Sequence[str] = ROCKET_COMPARISON_ARMS,
+        experiment_output_dir: Optional[Path] = None,
+        execution_fill_mode: str = "next_day_open",
+        apply_execution_slippage: bool = True,
+        rocket_config: Optional[RocketPolicyConfig] = None,
+        ohlcv_by_ticker: Optional[Dict[str, Any]] = None,
+        rate_provider: Optional[RiskFreeRateProvider] = None,
+        initial_equity: float = INITIAL_GENESIS_EQUITY,
+        prewarm_cache: bool = True,
+        inter_day_sleep_sec: float = 0.0,
+    ) -> Dict[str, Any]:
+        """
+        Opt-in isolated STAGING validation for PRD E.3 Section 8 comparing up to 3 arms:
+        - `rocket`: `RocketPolicyConfig` + `RocketLensEngine` + `PROGRESSIVE_EXPOSURE` +
+          PIT `^IRX` cash yield net of 9 bps SGOV ER (`etf_sleeve_dedicated_slots=0`).
+        - `qqqm_smh_sma200`: 50/50 `QQQM` / `SMH` with `SMA(200)` regime gate to PIT `^IRX` cash.
+        - `trend_rider_2pct`: existing `trend_rider` (`THREE_TIER_HYSTERESIS` -5.0% / -8.0%)
+          running at `2.0%` risk per trade.
+
+        Strictly preserves `execution_fill_mode="next_day_open"` and
+        `apply_execution_slippage=True` and never mutates production state.
+        """
+        fill_mode = str(execution_fill_mode or "next_day_open").strip().lower()
+        if fill_mode != "next_day_open":
+            raise ValueError(
+                "Rocket staging validation strictly requires execution_fill_mode='next_day_open'."
+            )
+        if not apply_execution_slippage:
+            raise ValueError(
+                "Rocket staging validation strictly requires apply_execution_slippage=True."
+            )
+
+        selected_arms = [str(a).strip().lower() for a in arms if str(a).strip()]
+        invalid_arms = [a for a in selected_arms if a not in ROCKET_COMPARISON_ARMS]
+        if not selected_arms or invalid_arms:
+            raise ValueError(
+                f"Invalid Rocket comparison arm(s): {invalid_arms}. "
+                f"Valid arms: {list(ROCKET_COMPARISON_ARMS)}."
+            )
+
+        trading_days = resolve_nyse_trading_days(start_date, end_date)
+        if not trading_days:
+            raise ValueError(
+                f"No valid NYSE trading days found between {start_date.isoformat()} "
+                f"and {end_date.isoformat()}."
+            )
+
+        exp_root = (
+            Path(experiment_output_dir).resolve()
+            if experiment_output_dir is not None
+            else (self.data_dir / "experiments" / epoch_id / "rocket_staging").resolve()
+        )
+        exp_root.mkdir(parents=True, exist_ok=True)
+
+        slippage_bps = float(
+            getattr(self.settings, "round_trip_slippage_bps", DEFAULT_ROUND_TRIP_SLIPPAGE_BPS)
+            or DEFAULT_ROUND_TRIP_SLIPPAGE_BPS
+        )
+        sgov_er = float(
+            getattr(self.settings, "sgov_expense_ratio_annual", SGOV_EXPENSE_RATIO_ANNUAL)
+        )
+
+        if rate_provider is None:
+            rate_provider = RiskFreeRateProvider.load(
+                start_date=trading_days[0],
+                end_date=trading_days[-1],
+                default_annual_yield_decimal=float(
+                    getattr(self.settings, "default_cash_yield_annual_pct", 0.0)
+                ) / 100.0,
+                cache_path=Path(
+                    getattr(
+                        self.settings,
+                        "cash_yield_rate_cache_path",
+                        "data/reference/irx_daily.csv",
+                    )
+                ),
+            )
+
+        market_data: Optional[Dict[str, Any]] = ohlcv_by_ticker
+        if market_data is None and any(a in ("rocket", "qqqm_smh_sma200") for a in selected_arms):
+            market_data = self._load_rocket_ohlcv_universe(
+                start_date=trading_days[0],
+                end_date=trading_days[-1],
+            )
+
+        arm_results: Dict[str, Dict[str, Any]] = {}
+        if "rocket" in selected_arms:
+            arm_results["rocket"] = simulate_rocket_arm(
+                ohlcv_by_ticker=market_data or {},
+                trading_days=trading_days,
+                rate_provider=rate_provider,
+                rocket_config=rocket_config or RocketPolicyConfig(),
+                initial_equity=initial_equity,
+                round_trip_slippage_bps=slippage_bps,
+                sgov_expense_ratio_annual=sgov_er,
+                execution_fill_mode=fill_mode,
+                apply_execution_slippage=True,
+            )
+
+        if "qqqm_smh_sma200" in selected_arms:
+            arm_results["qqqm_smh_sma200"] = simulate_qqqm_smh_sma200_arm(
+                ohlcv_by_ticker=market_data or {},
+                trading_days=trading_days,
+                rate_provider=rate_provider,
+                initial_equity=initial_equity,
+                round_trip_slippage_bps=slippage_bps,
+                sgov_expense_ratio_annual=sgov_er,
+                execution_fill_mode=fill_mode,
+                apply_execution_slippage=True,
+            )
+
+        if "trend_rider_2pct" in selected_arms:
+            tr_dir = exp_root / "trend_rider_2pct"
+            tr_dir.mkdir(parents=True, exist_ok=True)
+            tr_settings = self.settings.model_copy(
+                update={
+                    "virtual_portfolio_path": tr_dir / "virtual_portfolio.json",
+                    "state_file_path": tr_dir / "virtual_portfolio.json",
+                    "throttle_mode": "THREE_TIER_HYSTERESIS",
+                    "enable_cash_yield": True,
+                    "execution_fill_mode": "next_day_open",
+                    "apply_execution_slippage": True,
+                }
+            )
+            tr_runner = HistoricalReplayRunner(settings=tr_settings)
+            tr_runner.run_replay(
+                start_date=start_date,
+                end_date=end_date,
+                epoch_id=f"{epoch_id}_TR2PCT",
+                confirm_overwrite=False,
+                resume_mode=False,
+                send_final_telegram_summary=False,
+                inter_day_sleep_sec=inter_day_sleep_sec,
+                prewarm_cache=prewarm_cache,
+                experiment_mode=True,
+                experiment_output_dir=tr_dir,
+                execution_fill_mode="next_day_open",
+                apply_execution_slippage=True,
+                lens_risk_overrides={"trend_rider": 0.02},
+            )
+            tr_vp_path = tr_dir / "virtual_portfolio.json"
+            tr_eq_path = tr_dir / "equity_history.json"
+            tr_vp = json.loads(tr_vp_path.read_text(encoding="utf-8")) if tr_vp_path.is_file() else {}
+            tr_eq_raw = json.loads(tr_eq_path.read_text(encoding="utf-8")) if tr_eq_path.is_file() else []
+            tr_ledger = next(
+                (
+                    v
+                    for v in (tr_vp.get("tenant_portfolios", {}) or {}).values()
+                    if isinstance(v, dict) and v.get("lens_id") == "trend_rider"
+                ),
+                {},
+            )
+            tr_curve = [
+                {
+                    "date": str(pt.get("date", ""))[:10],
+                    "nav": round(float(pt.get("trend_rider_nav", initial_equity)), 2),
+                }
+                for pt in tr_eq_raw
+                if isinstance(pt, dict)
+            ]
+            tr_closed = tr_ledger.get("closed_trades_audit", []) or []
+            tr_cash_yield = round(
+                float(tr_ledger.get("cumulative_cash_yield_dollars", 0.0) or 0.0), 2
+            )
+            arm_results["trend_rider_2pct"] = _compute_arm_summary(
+                arm_id="trend_rider_2pct",
+                label="Trend Rider 2.0% Baseline",
+                equity_curve=tr_curve,
+                closed_trades=tr_closed,
+                initial_equity=initial_equity,
+                cash_yield_dollars=tr_cash_yield,
+                extra={
+                    "throttle_mode": "THREE_TIER_HYSTERESIS",
+                    "three_tier_hysteresis_thresholds_pct": [-5.0, -8.0],
+                    "risk_per_trade_pct": 0.02,
+                    "cash_yield_source": rate_provider.source,
+                },
+            )
+
+        comparison = {
+            "epoch_id": epoch_id,
+            "start_date": trading_days[0].isoformat(),
+            "end_date": trading_days[-1].isoformat(),
+            "trading_days": len(trading_days),
+            "execution_fill_mode": "next_day_open",
+            "apply_execution_slippage": True,
+            "round_trip_slippage_bps": slippage_bps,
+            "sgov_expense_ratio_annual": sgov_er,
+            "cash_yield_source": rate_provider.source,
+            "arms": arm_results,
+        }
+
+        comparison_json_path = exp_root / "rocket_comparison.json"
+        comparison_md_path = exp_root / "rocket_comparison.md"
+        atomic_write_json(comparison_json_path, comparison)
+        comparison_md_path.write_text(
+            build_rocket_comparison_markdown(comparison),
+            encoding="utf-8",
+        )
+        comparison["comparison_json_path"] = str(comparison_json_path)
+        comparison["comparison_md_path"] = str(comparison_md_path)
+        return comparison
+
+
+def compute_anti_outlier_metrics(
+    closed_trades: Sequence[Any],
+    *,
+    initial_equity: float = INITIAL_GENESIS_EQUITY,
+    final_equity: float = INITIAL_GENESIS_EQUITY,
+    top_n: int = 2,
+) -> Dict[str, Any]:
+    """
+    Computes PRD E.3 Section 8 anti-outlier profitability after removing the
+    top `top_n` (default 2) winning closed trades.
+    """
+    pnls: List[float] = []
+    for trade in closed_trades:
+        if isinstance(trade, dict):
+            raw = trade.get("realized_pnl_dollars", 0.0)
+        else:
+            raw = getattr(trade, "realized_pnl_dollars", 0.0)
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            val = 0.0
+        if math.isfinite(val):
+            pnls.append(val)
+
+    n_remove = max(0, int(top_n))
+    winners_sorted = sorted((p for p in pnls if p > 0.0), reverse=True)
+    removed = winners_sorted[:n_remove]
+    removed_pnl = sum(removed)
+    raw_net_pnl = float(final_equity) - float(initial_equity)
+    adjusted_net_pnl = raw_net_pnl - removed_pnl
+    adjusted_return_pct = (
+        (adjusted_net_pnl / float(initial_equity)) * 100.0
+        if float(initial_equity) > 0.0
+        else 0.0
+    )
+    return {
+        "top_n_removed": n_remove,
+        "winners_removed_count": len(removed),
+        "top_winners_pnl_dollars": round(removed_pnl, 2),
+        "net_pnl_ex_top_winners_dollars": round(adjusted_net_pnl, 2),
+        "total_return_ex_top_winners_pct": round(adjusted_return_pct, 2),
+        "profitable_ex_top_winners": bool(adjusted_net_pnl > 0.0),
+    }
+
+
+def _compute_arm_summary(
+    *,
+    arm_id: str,
+    label: str,
+    equity_curve: Sequence[Dict[str, Any]],
+    closed_trades: Sequence[Dict[str, Any]],
+    initial_equity: float,
+    cash_yield_dollars: float,
+    extra: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    navs = [float(pt["nav"]) for pt in equity_curve if pt.get("nav") is not None]
+    final_equity = round(navs[-1], 2) if navs else round(float(initial_equity), 2)
+    total_return_pct = (
+        round(((final_equity - initial_equity) / initial_equity) * 100.0, 2)
+        if initial_equity > 0.0
+        else 0.0
+    )
+
+    peak = float(initial_equity)
+    max_dd = 0.0
+    for nav in navs:
+        if nav > peak:
+            peak = nav
+        if peak > 0.0:
+            dd = ((nav - peak) / peak) * 100.0
+            if dd < max_dd:
+                max_dd = dd
+
+    daily_rets: List[float] = []
+    for i in range(1, len(navs)):
+        if navs[i - 1] > 0.0:
+            daily_rets.append((navs[i] - navs[i - 1]) / navs[i - 1])
+    if len(daily_rets) >= 2:
+        mean_r = sum(daily_rets) / len(daily_rets)
+        downside_sq = [min(0.0, r) ** 2 for r in daily_rets]
+        downside_dev = math.sqrt(sum(downside_sq) / len(daily_rets))
+        sortino = (
+            round((mean_r / downside_dev) * math.sqrt(252.0), 2)
+            if downside_dev > 1e-12
+            else (99.0 if mean_r > 0.0 else 0.0)
+        )
+    else:
+        sortino = 0.0
+
+    wins = [t for t in closed_trades if float(t.get("realized_pnl_dollars", 0.0)) > 0.0]
+    win_rate_pct = round((len(wins) / len(closed_trades)) * 100.0, 1) if closed_trades else 0.0
+
+    summary: Dict[str, Any] = {
+        "arm_id": arm_id,
+        "label": label,
+        "initial_equity": round(float(initial_equity), 2),
+        "final_equity": final_equity,
+        "total_return_pct": total_return_pct,
+        "max_drawdown_pct": round(max_dd, 2),
+        "sortino_ratio": sortino,
+        "closed_trades_count": len(closed_trades),
+        "win_rate_pct": win_rate_pct,
+        "cash_yield_dollars": round(float(cash_yield_dollars), 2),
+        "execution_fill_mode": "next_day_open",
+        "apply_execution_slippage": True,
+        "anti_outlier": compute_anti_outlier_metrics(
+            closed_trades,
+            initial_equity=initial_equity,
+            final_equity=final_equity,
+            top_n=2,
+        ),
+    }
+    if extra:
+        summary.update(extra)
+    return summary
+
+
+def _extract_bar_on_date(df: Any, target_date: date) -> Optional[Dict[str, float]]:
+    import pandas as pd
+
+    if df is None or getattr(df, "empty", True):
+        return None
+    if isinstance(df.index, pd.DatetimeIndex):
+        cutoff = pd.Timestamp(target_date)
+        if df.index.tz is not None:
+            cutoff = cutoff.tz_localize(df.index.tz)
+        sub = df.loc[df.index.normalize() == cutoff.normalize()]
+    else:
+        sub = df.loc[[idx == target_date for idx in df.index]]
+    if sub.empty:
+        return None
+    row = sub.iloc[-1]
+    return {
+        "open": float(row["Open"]),
+        "high": float(row["High"]),
+        "low": float(row["Low"]),
+        "close": float(row["Close"]),
+        "volume": float(row.get("Volume", 0.0)),
+    }
+
+
+def _extract_latest_close(df: Any, as_of_date: date) -> Optional[float]:
+    sliced = RocketLensEngine._slice_as_of(df, as_of_date)
+    if sliced.empty:
+        return None
+    val = float(sliced["Close"].iloc[-1])
+    return val if math.isfinite(val) and val > 0.0 else None
+
+
+def simulate_rocket_arm(
+    *,
+    ohlcv_by_ticker: Dict[str, Any],
+    trading_days: Sequence[date],
+    rate_provider: RiskFreeRateProvider,
+    rocket_config: Optional[RocketPolicyConfig] = None,
+    initial_equity: float = INITIAL_GENESIS_EQUITY,
+    base_risk_per_trade_pct: float = 0.01,
+    round_trip_slippage_bps: float = DEFAULT_ROUND_TRIP_SLIPPAGE_BPS,
+    sgov_expense_ratio_annual: float = SGOV_EXPENSE_RATIO_ANNUAL,
+    execution_fill_mode: str = "next_day_open",
+    apply_execution_slippage: bool = True,
+) -> Dict[str, Any]:
+    """
+    Isolated historical simulator for the PRD E.3 `rocket` arm using
+    `RocketPolicyConfig`, `RocketLensEngine`, `PROGRESSIVE_EXPOSURE`,
+    `next_day_open` fills with slippage, and PIT `^IRX` cash yield net of 9 bps SGOV ER.
+    """
+    if str(execution_fill_mode).strip().lower() != "next_day_open":
+        raise ValueError("simulate_rocket_arm requires execution_fill_mode='next_day_open'.")
+    if not apply_execution_slippage:
+        raise ValueError("simulate_rocket_arm requires apply_execution_slippage=True.")
+
+    cfg = rocket_config if rocket_config is not None else RocketPolicyConfig()
+    engine = RocketLensEngine(config=cfg)
+    slip_frac = (max(0.0, float(round_trip_slippage_bps)) / 2.0) / 10_000.0
+
+    cash = float(initial_equity)
+    total_cash_yield = 0.0
+    progressive_state = "PILOT"
+    positions: Dict[str, RocketPositionState] = {}
+    leg1_pnl_by_ticker: Dict[str, float] = {}
+    pending_entries: List[Tuple[Any, float, float]] = []  # (RocketPlannedEntry, breakout_day_low, adr_20_dollars)
+    closed_trades: List[Dict[str, Any]] = []
+    equity_curve: List[Dict[str, Any]] = []
+    qqq_df = ohlcv_by_ticker.get("QQQ")
+
+    for idx, day in enumerate(trading_days):
+        # 1. Accrue PIT ^IRX cash yield net of SGOV ER on beginning-of-day idle cash
+        if cfg.enable_cash_yield and cash > 0.0:
+            pit_yield = rate_provider.get_point_in_time_yield(day)
+            interest = compute_daily_interest(cash, pit_yield, sgov_expense_ratio_annual)
+            cash += interest
+            total_cash_yield += interest
+
+        # 2. Execute pending next_day_open entries planned at EOD t-1
+        entered_today: set[str] = set()
+        if pending_entries:
+            for plan, b_low, adr_20 in pending_entries:
+                if plan.ticker in positions:
+                    continue
+                bar = _extract_bar_on_date(ohlcv_by_ticker.get(plan.ticker), day)
+                if bar is None or bar["open"] <= 0.0:
+                    continue
+                fill_px = round(bar["open"] * (1.0 + slip_frac), 4)
+                stop_px = engine.compute_initial_hard_stop(
+                    entry_price=fill_px,
+                    breakout_day_low=b_low,
+                    adr_20_dollars=adr_20,
+                    cfg=cfg,
+                )
+                affordable_shares = int(math.floor(cash / fill_px)) if fill_px > 0.0 else 0
+                shares = min(int(plan.shares), affordable_shares)
+                if shares < 1:
+                    continue
+                cash -= shares * fill_px
+                positions[plan.ticker] = RocketPositionState(
+                    ticker=plan.ticker,
+                    entry_date=day,
+                    entry_price=fill_px,
+                    initial_shares=shares,
+                    remaining_shares=shares,
+                    initial_stop_price=stop_px,
+                    active_stop_price=stop_px,
+                    bars_held=0,
+                    leg1_taken=False,
+                )
+                leg1_pnl_by_ticker[plan.ticker] = 0.0
+                entered_today.add(plan.ticker)
+            pending_entries = []
+
+        # 3. Evaluate Two-Leg Hybrid Exits on open positions
+        for ticker in list(positions.keys()):
+            pos = positions[ticker]
+            df_t = ohlcv_by_ticker.get(ticker)
+            bar = _extract_bar_on_date(df_t, day)
+            if bar is None:
+                continue
+            sliced = RocketLensEngine._slice_as_of(df_t, day)
+            runner_sma: Optional[float] = None
+            runner_period = max(2, int(cfg.runner_trailing_sma))
+            if len(sliced) >= runner_period:
+                sma_val = float(sliced["Close"].astype(float).tail(runner_period).mean())
+                if math.isfinite(sma_val):
+                    runner_sma = sma_val
+
+            next_bars = 1 if ticker in entered_today else pos.bars_held + 1
+            decision = engine.evaluate_two_leg_exit(
+                pos,
+                bar_open=bar["open"],
+                bar_high=bar["high"],
+                bar_low=bar["low"],
+                bar_close=bar["close"],
+                runner_sma=runner_sma,
+                bars_held=next_bars,
+            )
+
+            if decision.action == "PARTIAL_EXIT_LEG1" and decision.exit_price is not None:
+                net_exit = round(decision.exit_price * (1.0 - slip_frac), 4)
+                cash += decision.shares_to_sell * net_exit
+                part_pnl = (net_exit - pos.entry_price) * decision.shares_to_sell
+                leg1_pnl_by_ticker[ticker] = leg1_pnl_by_ticker.get(ticker, 0.0) + part_pnl
+                if decision.remaining_shares <= 0:
+                    closed_trades.append(
+                        {
+                            "ticker": ticker,
+                            "entry_date": pos.entry_date.isoformat(),
+                            "exit_date": day.isoformat(),
+                            "shares": pos.initial_shares,
+                            "entry_price": pos.entry_price,
+                            "exit_price": net_exit,
+                            "realized_pnl_dollars": round(leg1_pnl_by_ticker.pop(ticker, 0.0), 2),
+                            "exit_reason": decision.exit_reason,
+                        }
+                    )
+                    del positions[ticker]
+                else:
+                    positions[ticker] = RocketPositionState(
+                        ticker=pos.ticker,
+                        entry_date=pos.entry_date,
+                        entry_price=pos.entry_price,
+                        initial_shares=pos.initial_shares,
+                        remaining_shares=decision.remaining_shares,
+                        initial_stop_price=pos.initial_stop_price,
+                        active_stop_price=decision.new_active_stop_price,
+                        bars_held=next_bars,
+                        leg1_taken=True,
+                    )
+            elif decision.action in ("FULL_EXIT_STOP", "FULL_EXIT_RUNNER_SMA") and decision.exit_price is not None:
+                net_exit = round(decision.exit_price * (1.0 - slip_frac), 4)
+                cash += decision.shares_to_sell * net_exit
+                final_pnl = (net_exit - pos.entry_price) * decision.shares_to_sell
+                total_trade_pnl = leg1_pnl_by_ticker.pop(ticker, 0.0) + final_pnl
+                closed_trades.append(
+                    {
+                        "ticker": ticker,
+                        "entry_date": pos.entry_date.isoformat(),
+                        "exit_date": day.isoformat(),
+                        "shares": pos.initial_shares,
+                        "entry_price": pos.entry_price,
+                        "exit_price": net_exit,
+                        "realized_pnl_dollars": round(total_trade_pnl, 2),
+                        "exit_reason": decision.exit_reason,
+                    }
+                )
+                del positions[ticker]
+            else:
+                positions[ticker] = RocketPositionState(
+                    ticker=pos.ticker,
+                    entry_date=pos.entry_date,
+                    entry_price=pos.entry_price,
+                    initial_shares=pos.initial_shares,
+                    remaining_shares=pos.remaining_shares,
+                    initial_stop_price=pos.initial_stop_price,
+                    active_stop_price=decision.new_active_stop_price,
+                    bars_held=next_bars,
+                    leg1_taken=decision.leg1_taken,
+                )
+
+        # 4. Mark-to-market daily NAV
+        invested_val = 0.0
+        for ticker, pos in positions.items():
+            px = _extract_latest_close(ohlcv_by_ticker.get(ticker), day) or pos.entry_price
+            invested_val += pos.remaining_shares * px
+        nav = round(cash + invested_val, 2)
+        equity_curve.append({"date": day.isoformat(), "nav": nav, "state": progressive_state})
+
+        # 5. Evaluate PROGRESSIVE_EXPOSURE state machine
+        pe_cfg = cfg.progressive_exposure
+        sma_p = int(pe_cfg.regime_sma_period)
+        confirm_d = int(pe_cfg.regime_confirm_days)
+        regime_closes: Dict[str, List[float]] = {}
+        regime_smas: Dict[str, List[float]] = {}
+        for sym in pe_cfg.regime_symbols:
+            sdf = ohlcv_by_ticker.get(sym)
+            sliced = RocketLensEngine._slice_as_of(sdf, day)
+            if len(sliced) >= sma_p:
+                c_ser = sliced["Close"].astype(float)
+                s_ser = c_ser.rolling(window=sma_p, min_periods=sma_p).mean()
+                tail_n = max(confirm_d, 1)
+                c_tail = [float(v) for v in c_ser.tail(tail_n).tolist()]
+                s_tail = [float(v) for v in s_ser.tail(tail_n).tolist()]
+                if all(math.isfinite(v) for v in c_tail + s_tail):
+                    regime_closes[sym] = c_tail
+                    regime_smas[sym] = s_tail
+
+        prog_eval = evaluate_progressive_exposure(
+            current_state=progressive_state,  # type: ignore[arg-type]
+            config=pe_cfg,
+            regime_symbol_closes=regime_closes or None,
+            regime_symbol_smas=regime_smas or None,
+            closed_trades=closed_trades,
+            as_of_date=day + timedelta(days=1),
+            open_positions=list(positions.values()),
+        )
+        progressive_state = prog_eval.state
+
+        # 6. Screen universe & plan next_day_open entries for day t+1
+        if idx + 1 < len(trading_days) and prog_eval.max_slots > len(positions):
+            next_day = trading_days[idx + 1]
+            candidates = engine.screen_nasdaq_universe(
+                ohlcv_by_ticker,
+                as_of_date=day,
+                benchmark_qqq_df=qqq_df,
+                held_tickers=set(positions.keys()),
+                exclude_symbols={"QQQ", "SPY", "QQQM", "SMH"},
+            )
+            if candidates:
+                next_opens: Dict[str, float] = {}
+                cand_meta: Dict[str, Tuple[float, float]] = {}
+                for cand in candidates:
+                    next_bar = _extract_bar_on_date(ohlcv_by_ticker.get(cand.ticker), next_day)
+                    if next_bar is not None and next_bar["open"] > 0.0:
+                        next_opens[cand.ticker] = next_bar["open"]
+                        cand_meta[cand.ticker] = (cand.breakout_day_low, cand.adr_20_dollars)
+                planned = engine.plan_next_day_open_entries(
+                    candidates,
+                    current_open_positions=len(positions),
+                    progressive_eval=prog_eval,
+                    next_day_opens=next_opens,
+                    portfolio_equity=nav,
+                    base_risk_per_trade_pct=base_risk_per_trade_pct,
+                    available_cash=cash,
+                )
+                pending_entries = [
+                    (p, cand_meta[p.ticker][0], cand_meta[p.ticker][1])
+                    for p in planned
+                    if p.ticker in cand_meta
+                ]
+
+    return _compute_arm_summary(
+        arm_id="rocket",
+        label="Rocket Lens (Progressive Exposure)",
+        equity_curve=equity_curve,
+        closed_trades=closed_trades,
+        initial_equity=initial_equity,
+        cash_yield_dollars=total_cash_yield,
+        extra={
+            "lens_id": cfg.lens_id,
+            "throttle_mode": cfg.throttle_mode,
+            "etf_sleeve_dedicated_slots": cfg.etf_sleeve_dedicated_slots,
+            "final_progressive_state": progressive_state,
+            "cash_yield_source": rate_provider.source,
+        },
+    )
+
+
+def simulate_qqqm_smh_sma200_arm(
+    *,
+    ohlcv_by_ticker: Dict[str, Any],
+    trading_days: Sequence[date],
+    rate_provider: RiskFreeRateProvider,
+    initial_equity: float = INITIAL_GENESIS_EQUITY,
+    round_trip_slippage_bps: float = DEFAULT_ROUND_TRIP_SLIPPAGE_BPS,
+    sgov_expense_ratio_annual: float = SGOV_EXPENSE_RATIO_ANNUAL,
+    execution_fill_mode: str = "next_day_open",
+    apply_execution_slippage: bool = True,
+    sma_period: int = 200,
+) -> Dict[str, Any]:
+    """
+    Simple Benchmark (`qqqm_smh_sma200`): 50/50 `QQQM` / `SMH` with an `SMA(200)`
+    regime gate exiting to PIT `^IRX` cash (net of 9 bps SGOV ER), filled at
+    `next_day_open` with execution slippage.
+    """
+    if str(execution_fill_mode).strip().lower() != "next_day_open":
+        raise ValueError("simulate_qqqm_smh_sma200_arm requires execution_fill_mode='next_day_open'.")
+    if not apply_execution_slippage:
+        raise ValueError("simulate_qqqm_smh_sma200_arm requires apply_execution_slippage=True.")
+
+    sleeves = ("QQQM", "SMH")
+    slip_frac = (max(0.0, float(round_trip_slippage_bps)) / 2.0) / 10_000.0
+    cash = float(initial_equity)
+    total_cash_yield = 0.0
+    holdings: Dict[str, Dict[str, Any]] = {}
+    pending_orders: Dict[str, str] = {}  # ticker -> "BUY" | "SELL"
+    closed_trades: List[Dict[str, Any]] = []
+    equity_curve: List[Dict[str, Any]] = []
+
+    for idx, day in enumerate(trading_days):
+        if cash > 0.0:
+            pit_yield = rate_provider.get_point_in_time_yield(day)
+            interest = compute_daily_interest(cash, pit_yield, sgov_expense_ratio_annual)
+            cash += interest
+            total_cash_yield += interest
+
+        # Execute pending next_day_open orders (sells first, then buys)
+        if pending_orders:
+            for sym in sleeves:
+                if pending_orders.get(sym) == "SELL" and sym in holdings:
+                    bar = _extract_bar_on_date(ohlcv_by_ticker.get(sym), day)
+                    if bar is not None and bar["open"] > 0.0:
+                        pos = holdings.pop(sym)
+                        net_exit = round(bar["open"] * (1.0 - slip_frac), 4)
+                        cash += pos["shares"] * net_exit
+                        pnl = (net_exit - pos["entry_price"]) * pos["shares"]
+                        closed_trades.append(
+                            {
+                                "ticker": sym,
+                                "entry_date": pos["entry_date"],
+                                "exit_date": day.isoformat(),
+                                "shares": pos["shares"],
+                                "entry_price": pos["entry_price"],
+                                "exit_price": net_exit,
+                                "realized_pnl_dollars": round(pnl, 2),
+                                "exit_reason": f"BENCHMARK_CLOSE_BELOW_SMA{sma_period}",
+                            }
+                        )
+
+            # Compute equity before buys for 50/50 sizing
+            pre_buy_nav = cash + sum(
+                pos["shares"] * (_extract_latest_close(ohlcv_by_ticker.get(sym), day) or pos["entry_price"])
+                for sym, pos in holdings.items()
+            )
+            sleeve_target = 0.5 * pre_buy_nav
+            for sym in sleeves:
+                if pending_orders.get(sym) == "BUY" and sym not in holdings:
+                    bar = _extract_bar_on_date(ohlcv_by_ticker.get(sym), day)
+                    if bar is not None and bar["open"] > 0.0:
+                        fill_px = round(bar["open"] * (1.0 + slip_frac), 4)
+                        budget = min(sleeve_target, cash)
+                        shares = int(math.floor(budget / fill_px)) if fill_px > 0.0 else 0
+                        if shares >= 1:
+                            cash -= shares * fill_px
+                            holdings[sym] = {
+                                "entry_date": day.isoformat(),
+                                "entry_price": fill_px,
+                                "shares": shares,
+                            }
+            pending_orders = {}
+
+        invested_val = sum(
+            pos["shares"] * (_extract_latest_close(ohlcv_by_ticker.get(sym), day) or pos["entry_price"])
+            for sym, pos in holdings.items()
+        )
+        nav = round(cash + invested_val, 2)
+        equity_curve.append({"date": day.isoformat(), "nav": nav})
+
+        # Evaluate SMA(200) regime gate at EOD t for next_day_open execution on t+1
+        if idx + 1 < len(trading_days):
+            for sym in sleeves:
+                sliced = RocketLensEngine._slice_as_of(ohlcv_by_ticker.get(sym), day)
+                if len(sliced) < sma_period:
+                    continue
+                close_t = float(sliced["Close"].iloc[-1])
+                sma_t = float(sliced["Close"].astype(float).tail(sma_period).mean())
+                if not (math.isfinite(close_t) and math.isfinite(sma_t)):
+                    continue
+                if close_t > sma_t and sym not in holdings:
+                    pending_orders[sym] = "BUY"
+                elif close_t <= sma_t and sym in holdings:
+                    pending_orders[sym] = "SELL"
+
+    return _compute_arm_summary(
+        arm_id="qqqm_smh_sma200",
+        label="50/50 QQQM/SMH + SMA(200) Cash Gate",
+        equity_curve=equity_curve,
+        closed_trades=closed_trades,
+        initial_equity=initial_equity,
+        cash_yield_dollars=total_cash_yield,
+        extra={
+            "sleeves": list(sleeves),
+            "regime_sma_period": int(sma_period),
+            "cash_yield_source": rate_provider.source,
+        },
+    )
+
+
+def build_rocket_comparison_markdown(comparison: Dict[str, Any]) -> str:
+    """Renders a concise Markdown comparison table including the anti-outlier top-2 metric."""
+    lines = [
+        f"# SIRIX Rocket Lens STAGING Comparison — `{comparison.get('epoch_id', '')}`",
+        "",
+        f"- Window: `{comparison.get('start_date')}` -> `{comparison.get('end_date')}` ({comparison.get('trading_days', 0)} sessions)",
+        f"- Execution: `execution_fill_mode={comparison.get('execution_fill_mode')}`, `apply_execution_slippage={comparison.get('apply_execution_slippage')}` ({comparison.get('round_trip_slippage_bps', 15.0):.1f} bps RT)",
+        f"- Cash Yield: PIT `^IRX` (`{comparison.get('cash_yield_source', 'UNKNOWN')}`) net of `{comparison.get('sgov_expense_ratio_annual', SGOV_EXPENSE_RATIO_ANNUAL) * 10_000:.1f}` bps SGOV ER",
+        "",
+        "| Arm | Final Equity | Total Return | Max DD | Sortino | Trades | Return Ex-Top2 | Profitable Ex-Top2 |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: |",
+    ]
+    for arm_id, arm in (comparison.get("arms", {}) or {}).items():
+        ao = arm.get("anti_outlier", {}) or {}
+        lines.append(
+            f"| `{arm_id}` | ${arm.get('final_equity', 0.0):,.2f} | "
+            f"{arm.get('total_return_pct', 0.0):+.2f}% | "
+            f"{arm.get('max_drawdown_pct', 0.0):.2f}% | "
+            f"{arm.get('sortino_ratio', 0.0):.2f} | "
+            f"{arm.get('closed_trades_count', 0)} | "
+            f"{ao.get('total_return_ex_top_winners_pct', 0.0):+.2f}% | "
+            f"{'YES' if ao.get('profitable_ex_top_winners') else 'NO'} |"
+        )
+    lines.append("")
+    return "\n".join(lines)
+
 
 def parse_replay_cli_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
@@ -1773,6 +2601,18 @@ def parse_replay_cli_args(argv: Optional[List[str]] = None) -> argparse.Namespac
         default=None,
         help="Optional directory with a prior experiment's virtual_portfolio.json + equity_history.json used as A/B Champion.",
     )
+    parser.add_argument(
+        "--rocket-staging-arms",
+        nargs="?",
+        const=",".join(ROCKET_COMPARISON_ARMS),
+        default=None,
+        type=str,
+        help=(
+            "Opt-in PRD E.3 Section 8 isolated STAGING comparison. "
+            "Pass flag alone for all 3 arms (rocket,qqqm_smh_sma200,trend_rider_2pct) "
+            "or a comma-separated subset. Forces isolated experiment mode, next_day_open fills, and slippage."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -1792,7 +2632,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
 
     epoch_id = args.epoch_id.strip() or DEFAULT_EPOCH_ID
-    experiment_mode = bool(args.experiment_mode)
+    rocket_arms_raw = getattr(args, "rocket_staging_arms", None)
+    experiment_mode = bool(args.experiment_mode) or bool(rocket_arms_raw)
     exp_dir: Optional[Path] = None
     if experiment_mode:
         exp_dir = (
@@ -1824,6 +2665,28 @@ def main(argv: Optional[List[str]] = None) -> int:
         repo_data_dir = get_settings().virtual_portfolio_path.parent
         runner.data_dir = repo_data_dir
         runner.state_dir = repo_data_dir / "state"
+
+    if rocket_arms_raw:
+        requested_arms = [
+            a.strip().lower() for a in str(rocket_arms_raw).split(",") if a.strip()
+        ]
+        try:
+            summary = runner.run_rocket_staging_comparison(
+                start_date=start_d,
+                end_date=end_d,
+                epoch_id=epoch_id,
+                arms=requested_arms,
+                experiment_output_dir=exp_dir,
+                execution_fill_mode=str(args.execution_fill_mode),
+                apply_execution_slippage=not bool(args.no_execution_slippage),
+                prewarm_cache=prewarm,
+                inter_day_sleep_sec=sleep_sec,
+            )
+        except ValueError as exc:
+            logger.error("%s", exc)
+            return 1
+        logger.info("Rocket STAGING Comparison Summary: %s", json.dumps(summary))
+        return 0
 
     try:
         summary = runner.run_replay(

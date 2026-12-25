@@ -392,3 +392,109 @@ def test_leg2_runner_has_no_upper_target() -> None:
     assert d.action == "HOLD"
     assert d.remaining_shares == 60
     assert d.leg1_taken is True
+
+
+# ---------------------------------------------------------------------------
+# 4. Isolated STAGING Replay Wiring Smoke Tests (PRD E.3 Section 8)
+# ---------------------------------------------------------------------------
+
+
+def test_anti_outlier_removes_top_two_winning_trades() -> None:
+    from src.replay_runner import compute_anti_outlier_metrics
+
+    trades = [
+        {"realized_pnl_dollars": 12_000.0},
+        {"realized_pnl_dollars": 8_000.0},
+        {"realized_pnl_dollars": 3_500.0},
+        {"realized_pnl_dollars": -1_500.0},
+    ]
+    res = compute_anti_outlier_metrics(
+        trades,
+        initial_equity=100_000.0,
+        final_equity=122_000.0,
+        top_n=2,
+    )
+    assert res["winners_removed_count"] == 2
+    assert res["top_winners_pnl_dollars"] == 20_000.0
+    assert res["net_pnl_ex_top_winners_dollars"] == 2_000.0
+    assert res["total_return_ex_top_winners_pct"] == 2.0
+    assert res["profitable_ex_top_winners"] is True
+
+
+def test_rocket_staging_replay_wiring_and_cli_flags(tmp_path) -> None:
+    from src.cash_yield import RiskFreeRateProvider
+    from src.config import get_settings
+    from src.replay_runner import (
+        ROCKET_COMPARISON_ARMS,
+        HistoricalReplayRunner,
+        parse_replay_cli_args,
+    )
+
+    # Backward-compatible default CLI args vs opt-in --rocket-staging-arms
+    default_args = parse_replay_cli_args(
+        ["--start-date", "2025-12-01", "--end-date", "2025-12-10", "--experiment-mode"]
+    )
+    assert default_args.rocket_staging_arms is None
+
+    staging_args = parse_replay_cli_args(
+        [
+            "--start-date",
+            "2025-12-01",
+            "--end-date",
+            "2025-12-10",
+            "--rocket-staging-arms",
+        ]
+    )
+    assert staging_args.rocket_staging_arms == ",".join(ROCKET_COMPARISON_ARMS)
+    assert staging_args.execution_fill_mode == "next_day_open"
+    assert staging_args.no_execution_slippage is False
+
+    # Isolated staging comparison smoke run on synthetic data (no network/disk repo)
+    ohlcv = {
+        "QQQ": _make_df(100.0, 130.0),
+        "SPY": _make_df(100.0, 125.0),
+        "QQQM": _make_df(100.0, 132.0),
+        "SMH": _make_df(100.0, 145.0),
+        "LDR": _make_df(100.0, 220.0, breakout=True),
+    }
+    rate_provider = RiskFreeRateProvider(
+        series=pd.Series(dtype=float),
+        default_annual_yield_decimal=0.045,
+        source="TEST_CONSTANT",
+    )
+    runner = HistoricalReplayRunner(
+        settings=get_settings(),
+        orchestrator=object(),  # type: ignore[arg-type]
+    )
+    runner.data_dir = tmp_path
+
+    with pytest.raises(ValueError, match="next_day_open"):
+        runner.run_rocket_staging_comparison(
+            start_date=DATES[-10].date(),
+            end_date=DATES[-1].date(),
+            arms=("rocket",),
+            experiment_output_dir=tmp_path / "bad_fill",
+            execution_fill_mode="same_day_close",
+            ohlcv_by_ticker=ohlcv,
+            rate_provider=rate_provider,
+        )
+
+    summary = runner.run_rocket_staging_comparison(
+        start_date=DATES[-10].date(),
+        end_date=DATES[-1].date(),
+        epoch_id="EPOCH_ROCKET_SMOKE",
+        arms=("rocket", "qqqm_smh_sma200"),
+        experiment_output_dir=tmp_path / "staging_out",
+        ohlcv_by_ticker=ohlcv,
+        rate_provider=rate_provider,
+    )
+    assert summary["execution_fill_mode"] == "next_day_open"
+    assert summary["apply_execution_slippage"] is True
+    assert set(summary["arms"].keys()) == {"rocket", "qqqm_smh_sma200"}
+    assert summary["arms"]["rocket"]["etf_sleeve_dedicated_slots"] == 0
+    assert summary["arms"]["rocket"]["throttle_mode"] == "PROGRESSIVE_EXPOSURE"
+    assert summary["arms"]["rocket"]["cash_yield_dollars"] > 0.0
+    assert "anti_outlier" in summary["arms"]["rocket"]
+    assert (tmp_path / "staging_out" / "rocket_comparison.json").is_file()
+    assert (tmp_path / "staging_out" / "rocket_comparison.md").is_file()
+

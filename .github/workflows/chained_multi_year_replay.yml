@@ -121,6 +121,11 @@ on:
         required: false
         type: boolean
         default: false
+      rocket_staging_arms:
+        description: 'Opt-in PRD E.3 Rocket STAGING comparison (--rocket-staging-arms: rocket, qqqm_smh_sma200, trend_rider_2pct)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -132,7 +137,87 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  rocket_staging_comparison:
+    if: ${{ inputs.rocket_staging_arms }}
+    name: Rocket STAGING 3-Arm Comparison (2021-01-04 -> ${{ inputs.final_end_date }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Stage 1 — Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Stage 1 — Set Up Python 3.11 with Pip Cache
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: 'requirements.txt'
+
+      - name: Stage 1 — Install Pinned Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          if [ -f "requirements-api.txt" ]; then
+            pip install -r requirements-api.txt
+          fi
+
+      - name: Stage 2 — Execute 3-Arm Rocket STAGING Comparison
+        env:
+          PYTHONPATH: .
+          ENVIRONMENT: sandbox
+          DRY_RUN: 'false'
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          ALPACA_DATA_FEED: ${{ vars.ALPACA_DATA_FEED || 'iex' }}
+          JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY }}
+          ENABLE_META_LABELING: ${{ inputs.enable_meta_labeling && 'true' || 'false' }}
+          ENABLE_CASH_YIELD: ${{ inputs.enable_cash_yield && 'true' || 'false' }}
+          THROTTLE_MODE: ${{ inputs.throttle_mode || 'LEGACY_HWM' }}
+          ROLLING_PEAK_LOOKBACK_BARS: ${{ inputs.rolling_peak_lookback_bars || '60' }}
+          ENABLE_RECOVERY_RELEASE: ${{ inputs.enable_recovery_release && 'true' || 'false' }}
+          RECOVERY_TRADE_WINDOW: ${{ inputs.recovery_trade_window || '15' }}
+          REPLAY_START_DATE: '2021-01-04'
+          REPLAY_END_DATE: ${{ inputs.final_end_date }}
+          REPLAY_EPOCH_ID: ${{ inputs.epoch_id }}
+          REPLAY_EXECUTION_FILL_MODE: ${{ inputs.execution_fill_mode }}
+          REPLAY_APPLY_SLIPPAGE: ${{ inputs.apply_execution_slippage && 'true' || 'false' }}
+          REPLAY_ROCKET_STAGING_ARMS: ${{ inputs.rocket_staging_arms && 'true' || 'false' }}
+        run: |
+          ARGS=(
+            "--start-date" "${REPLAY_START_DATE}"
+            "--end-date" "${REPLAY_END_DATE}"
+            "--epoch-id" "${REPLAY_EPOCH_ID}"
+            "--execution-fill-mode" "${REPLAY_EXECUTION_FILL_MODE}"
+            "--experiment-mode"
+            "--experiment-output-dir" "data/experiments/${REPLAY_EPOCH_ID}"
+            "--no-final-telegram-summary"
+          )
+          if [ "${REPLAY_APPLY_SLIPPAGE}" != "true" ]; then
+            ARGS+=("--no-execution-slippage")
+          fi
+          if [ "${REPLAY_ROCKET_STAGING_ARMS}" = "true" ]; then
+            ARGS+=("--rocket-staging-arms")
+          fi
+
+          python -m src.replay_runner "${ARGS[@]}"
+
+          if [ -f "data/experiments/${REPLAY_EPOCH_ID}/rocket_comparison.md" ]; then
+            cat "data/experiments/${REPLAY_EPOCH_ID}/rocket_comparison.md" >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Stage 3 — Upload Rocket STAGING Comparison Artifact
+        if: ${{ success() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: rocket-staging-${{ inputs.epoch_id }}-${{ github.run_id }}
+          path: data/experiments/${{ inputs.epoch_id }}
+          retention-days: 90
+          if-no-files-found: error
+
   replay_2021:
+    if: ${{ !inputs.rocket_staging_arms }}
     uses: ./.github/workflows/_replay_year_worker.yml
     with:
       year_label: '2021'
