@@ -1717,6 +1717,68 @@ class HistoricalReplayRunner:
             "scorecard_md_path": scorecard_md_path,
         }
 
+    def _ensure_rocket_benchmarks_cached(
+        self,
+        *,
+        start_date: date,
+        end_date: date,
+        symbols: Sequence[str] = ("QQQ", "SPY", "QQQM", "SMH"),
+    ) -> None:
+        """Best-effort hydration of Rocket/benchmark ETFs with >= 1y warmup for SMA(200)."""
+        warmup_start = start_date - timedelta(days=365)
+        missing: List[str] = []
+        for sym in symbols:
+            try:
+                latest = self.orchestrator.market_repo.get_latest_cached_date(sym)
+                if latest is None or latest < end_date:
+                    missing.append(sym)
+                    continue
+                df = self.orchestrator.market_repo.load_ohlcv(
+                    sym, lookback_days=3500, as_of_date=end_date
+                )
+                if df is None or df.empty or df.index.min().date() > (start_date - timedelta(days=200)):
+                    missing.append(sym)
+            except Exception:
+                missing.append(sym)
+
+        if not missing:
+            return
+
+        candidates = [
+            getattr(getattr(self.orchestrator, "ingestion_pipeline", None), "provider", None),
+            getattr(self.orchestrator, "provider", None),
+            getattr(self.orchestrator, "data_provider", None),
+        ]
+        provider = next(
+            (p for p in candidates if p is not None and hasattr(p, "fetch_daily_ohlcv_batch")),
+            None,
+        )
+        if provider is None:
+            logger.warning(
+                "Rocket benchmark hydration skipped for %s: no provider with fetch_daily_ohlcv_batch.",
+                missing,
+            )
+            return
+
+        try:
+            frames = provider.fetch_daily_ohlcv_batch(
+                tickers=missing,
+                start_date=warmup_start,
+                end_date=end_date,
+            )
+            if isinstance(frames, dict):
+                for sym, df in frames.items():
+                    if df is not None and not df.empty:
+                        self.orchestrator.market_repo.save_ohlcv(sym, df)
+                        logger.info(
+                            "Hydrated Rocket benchmark %s (%d bars through %s).",
+                            sym,
+                            len(df),
+                            end_date.isoformat(),
+                        )
+        except Exception as exc:
+            logger.warning("Rocket benchmark hydration warning for %s: %s", missing, exc)
+
     def _load_rocket_ohlcv_universe(
         self,
         *,
@@ -1732,11 +1794,16 @@ class HistoricalReplayRunner:
                 if clean:
                     symbol_set.add(clean)
         else:
+            default_parquet_dir = (
+                getattr(self.settings, "parquet_data_dir", None)
+                or getattr(self.settings, "parquet_storage_dir", None)
+                or (self.data_dir / "ohlcv_parquet")
+            )
             ohlcv_dir = Path(
                 getattr(
                     getattr(self.orchestrator, "market_repo", None),
                     "parquet_dir",
-                    self.settings.ohlcv_parquet_dir,
+                    default_parquet_dir,
                 )
             )
             if ohlcv_dir.is_dir():
@@ -1746,7 +1813,7 @@ class HistoricalReplayRunner:
                         symbol_set.add(clean)
 
         trading_days = resolve_nyse_trading_days(start_date, end_date)
-        lookback_bars = max(len(trading_days) + 300, 320)
+        lookback_bars = max(len(trading_days) + 320, 350)
         loaded: Dict[str, Any] = {}
         for sym in sorted(symbol_set):
             try:
@@ -1847,6 +1914,26 @@ class HistoricalReplayRunner:
 
         market_data: Optional[Dict[str, Any]] = ohlcv_by_ticker
         if market_data is None and any(a in ("rocket", "qqqm_smh_sma200") for a in selected_arms):
+            if hasattr(self.orchestrator, "settings"):
+                required_bars = min(3500, len(trading_days) + 320)
+                current_max = int(
+                    getattr(self.orchestrator.settings, "effective_parquet_max_bars", 500)
+                )
+                if required_bars > current_max:
+                    object.__setattr__(
+                        self.orchestrator.settings,
+                        "parquet_max_bars",
+                        required_bars,
+                    )
+            if prewarm_cache:
+                self._prewarm_ohlcv_window(
+                    end_date=trading_days[-1],
+                    start_date=trading_days[0],
+                )
+            self._ensure_rocket_benchmarks_cached(
+                start_date=trading_days[0],
+                end_date=trading_days[-1],
+            )
             market_data = self._load_rocket_ohlcv_universe(
                 start_date=trading_days[0],
                 end_date=trading_days[-1],
