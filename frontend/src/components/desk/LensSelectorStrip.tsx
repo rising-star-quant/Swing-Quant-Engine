@@ -2,9 +2,11 @@ import React from 'react';
 import {
   ChartTimeframeId,
   DeskLensSnapshot,
+  RocketLensState,
   StyleLensId,
 } from '../../types/sirix';
 import { fmtPct, LENS_META, LENS_ORDER, RebasedEquityPoint } from './deskUtils';
+import { getExposureBadgeClasses } from './RocketLensPanel';
 
 interface LensSelectorStripProps {
   lenses: Record<StyleLensId, DeskLensSnapshot>;
@@ -12,6 +14,9 @@ interface LensSelectorStripProps {
   timeframe: ChartTimeframeId;
   activePoint: RebasedEquityPoint | null;
   onSelectLens: (lens: StyleLensId) => void;
+  rocket?: RocketLensState | null;
+  rocketActive?: boolean;
+  onSelectRocket?: () => void;
 }
 
 export const LensSelectorStrip: React.FC<LensSelectorStripProps> = ({
@@ -20,16 +25,26 @@ export const LensSelectorStrip: React.FC<LensSelectorStripProps> = ({
   timeframe,
   activePoint,
   onSelectLens,
+  rocket = null,
+  rocketActive = false,
+  onSelectRocket,
 }) => {
+  const hasRocket = Boolean(rocket);
+  const rocketTargetPct = rocket ? Math.round((rocket.satellite_weight ?? 0.15) * 100) : 15;
+
   return (
     <section
       aria-label="Strategy Lens Selector"
-      className="grid grid-cols-3 gap-2 sm:gap-3"
+      className={
+        hasRocket
+          ? 'grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3'
+          : 'grid grid-cols-3 gap-2 sm:gap-3'
+      }
     >
       {LENS_ORDER.map((lid) => {
         const snap = lenses[lid];
         const meta = LENS_META[lid];
-        const isActive = lid === activeLens;
+        const isActive = !rocketActive && lid === activeLens;
         const periodRet = activePoint ? activePoint[lid] : snap.cumulative_return_pct;
         const sellCount = snap.today_orders.sell.length;
         const buyCount = snap.today_orders.buy.length;
@@ -111,6 +126,67 @@ export const LensSelectorStrip: React.FC<LensSelectorStripProps> = ({
           </button>
         );
       })}
+
+      {rocket && (
+        <button
+          key="rocket"
+          type="button"
+          onClick={() => onSelectRocket?.()}
+          aria-pressed={rocketActive}
+          className={`text-start rounded-2xl border p-3 sm:p-3.5 transition-all cursor-pointer flex flex-col justify-between gap-2 ${
+            rocketActive
+              ? 'border-[var(--accent-brand)] bg-[var(--bg-surface)] ring-1 ring-[var(--accent-brand)] shadow-md'
+              : 'sirix-surface sirix-surface-hover opacity-85 hover:opacity-100'
+          }`}
+        >
+          {/* Header Row: Dot + Rocket V3 (15%) + Exposure State Badge */}
+          <div className="flex items-center justify-between gap-1.5 w-full min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="w-2.5 h-2.5 rounded-full shrink-0 bg-violet-400" />
+              <span className="text-xs sm:text-sm font-bold text-[var(--text-primary)] truncate">
+                Rocket V3 ({rocketTargetPct}%)
+              </span>
+            </div>
+            <span
+              dir="ltr"
+              className={`shrink-0 inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-mono-tabular font-bold border ${getExposureBadgeClasses(
+                rocket.exposure_state
+              )}`}
+            >
+              {rocket.exposure_state}
+            </span>
+          </div>
+
+          {/* Equity */}
+          <div className="flex flex-wrap items-baseline justify-between gap-1 w-full">
+            <span
+              dir="ltr"
+              className="text-base sm:text-xl font-bold font-mono-tabular text-[var(--text-primary)]"
+            >
+              ${Math.round(rocket.equity).toLocaleString('en-US')}
+            </span>
+            <span dir="ltr" className="text-xs font-mono-tabular text-[var(--text-muted)]">
+              {rocket.params_version || 'rocket_v3'}
+            </span>
+          </div>
+
+          {/* Compact Positions & Cash Telemetry */}
+          <div
+            dir="ltr"
+            className="flex items-center justify-between gap-1 text-xs font-mono-tabular text-[var(--text-secondary)] pt-1.5 border-t border-[var(--border-subtle)] w-full"
+          >
+            <span>
+              {rocket.open_positions_count}
+              {typeof rocket.max_slots === 'number' ? `/${rocket.max_slots}` : ''}{' '}
+              <span className="hidden sm:inline text-[var(--text-muted)]">pos</span>
+            </span>
+            <span>
+              <span className="hidden sm:inline text-[var(--text-muted)]">Cash </span>$
+              {Math.round(rocket.cash / 1000)}k
+            </span>
+          </div>
+        </button>
+      )}
     </section>
   );
 };

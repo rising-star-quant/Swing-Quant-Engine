@@ -1019,5 +1019,83 @@ def test_publish_directory_to_staging_helper_and_safety_interlock(
     assert not (out_data_dir / "state" / "virtual_portfolio.json").exists()
 
 
+def test_rocket_lens_exposed_in_desk_portfolio_and_rocket_endpoint(
+    client: TestClient,
+    isolated_storage: StateStorageAdapter,
+) -> None:
+    token = _login_for_tier(client, "trader@sirix.quant")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    vp = _sample_v2_desk_virtual_portfolio()
+    vp["rocket"] = {
+        "lens_id": "rocket",
+        "params_version": "rocket_v3",
+        "satellite_weight": 0.15,
+        "as_of_date": "2026-12-14",
+        "equity": 190558.27,
+        "cash": 142100.50,
+        "exposure_state": "FULL",
+        "max_slots": 4,
+        "risk_scalar": 1.75,
+        "open_positions": {
+            "NVDA": {
+                "ticker": "NVDA",
+                "entry_date": "2026-12-08",
+                "entry_price": 140.0,
+                "remaining_shares": 150,
+                "active_stop_price": 140.0,
+                "bars_held": 5,
+                "leg1_taken": True,
+            }
+        },
+        "open_positions_count": 1,
+        "closed_trades_count": 134,
+    }
+    isolated_storage.write_root_json("state/virtual_portfolio.json", vp)
+
+    desk_resp = client.get("/api/v1/desk", headers=headers)
+    assert desk_resp.status_code == 200
+    desk_rocket = desk_resp.json()["rocket"]
+    assert desk_rocket is not None
+    assert desk_rocket["equity"] == 190558.27
+    assert desk_rocket["cash"] == 142100.50
+    assert desk_rocket["exposure_state"] == "FULL"
+    assert desk_rocket["open_positions_count"] == 1
+    assert "NVDA" in desk_rocket["open_positions"]
+    assert desk_rocket["satellite_weight"] == 0.15
+    assert desk_rocket["params_version"] == "rocket_v3"
+    assert desk_rocket["as_of_date"] == "2026-12-14"
+
+    port_resp = client.get("/api/v1/portfolio", headers=headers)
+    assert port_resp.status_code == 200
+    assert port_resp.json()["rocket"]["params_version"] == "rocket_v3"
+
+    rocket_resp = client.get("/api/v1/rocket", headers=headers)
+    assert rocket_resp.status_code == 200
+    assert rocket_resp.json()["exposure_state"] == "FULL"
+
+
+def test_rocket_lens_gracefully_null_on_legacy_state(
+    client: TestClient,
+    isolated_storage: StateStorageAdapter,
+) -> None:
+    token = _login_for_tier(client, "trader@sirix.quant")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    vp = _sample_v2_desk_virtual_portfolio()
+    assert "rocket" not in vp
+    isolated_storage.write_root_json("state/virtual_portfolio.json", vp)
+
+    desk_resp = client.get("/api/v1/desk", headers=headers)
+    assert desk_resp.status_code == 200
+    assert desk_resp.json()["rocket"] is None
+
+    rocket_resp = client.get("/api/v1/rocket", headers=headers)
+    assert rocket_resp.status_code == 200
+    assert rocket_resp.json() is None
+
+
+
+
 
 

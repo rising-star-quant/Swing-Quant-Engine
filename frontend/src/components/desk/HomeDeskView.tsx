@@ -17,6 +17,7 @@ import { LensSelectorStrip } from './LensSelectorStrip';
 import { TodayOrdersZone } from './TodayOrdersZone';
 import { MultiLensChart } from './MultiLensChart';
 import { LensPortfolioList } from './LensPortfolioList';
+import { RocketLensPanel } from './RocketLensPanel';
 
 interface HomeDeskViewProps {
   desk: DeskResponse | null;
@@ -55,6 +56,7 @@ export const HomeDeskView: React.FC<HomeDeskViewProps> = ({
     trend_rider: true,
   });
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const [rocketSelected, setRocketSelected] = useState<boolean>(false);
 
   const rebasedSeries = useMemo(
     () => (desk ? computeRebasedSeries(desk.equity_series, timeframe) : []),
@@ -70,8 +72,14 @@ export const HomeDeskView: React.FC<HomeDeskViewProps> = ({
   }, [rebasedSeries, hoverIndex]);
 
   const handleSelectLens = (lid: StyleLensId) => {
+    setRocketSelected(false);
     setVisibleLenses((prev) => ({ ...prev, [lid]: true }));
     onSelectLens(lid);
+  };
+
+  const handleSelectRocket = () => {
+    if (!desk?.rocket) return;
+    setRocketSelected(true);
   };
 
   const handleToggleLensVisibility = (lid: StyleLensId) => {
@@ -110,75 +118,85 @@ export const HomeDeskView: React.FC<HomeDeskViewProps> = ({
   }
 
   const activeLensSnapshot = desk.lenses[activeLens];
+  const isRocketActive = Boolean(rocketSelected && desk.rocket);
 
   return (
     <div className="space-y-4">
-      {/* 1. Lens Selector Strip (V2-02) */}
+      {/* 1. Lens Selector Strip (V2-02 + Rocket V3 15% Satellite Tab) */}
       <LensSelectorStrip
         lenses={desk.lenses}
         activeLens={activeLens}
         timeframe={timeframe}
         activePoint={activePoint}
         onSelectLens={handleSelectLens}
+        rocket={desk.rocket ?? null}
+        rocketActive={isRocketActive}
+        onSelectRocket={handleSelectRocket}
       />
 
-      {/* 2. Today's SELL / BUY Orders (Active Lens Only — auto-collapses on 0 Today, V2-01) */}
-      <TodayOrdersZone
-        lens={activeLensSnapshot}
-        asOfEod={desk.as_of_eod}
-        killSwitchActive={desk.kill_switch_active}
-        onSelectTicker={onSelectTicker}
-      />
-
-      {/* 3. Hero Multi-Lens Interactive Line Chart (1D..ALL Re-based 0.0% + Dashed Benchmark, V2-02) */}
-      <MultiLensChart
-        rawSeries={desk.equity_series}
-        rebasedSeries={rebasedSeries}
-        activeLens={activeLens}
-        visibleLenses={visibleLenses}
-        timeframe={timeframe}
-        showBenchmark={showBenchmark}
-        benchmarkKey={benchmarkKey}
-        hoverIndex={hoverIndex}
-        onToggleLensVisibility={handleToggleLensVisibility}
-        onSelectTimeframe={(tf) => {
-          setTimeframe(tf);
-          setHoverIndex(null);
-        }}
-        onToggleBenchmark={() => setShowBenchmark((prev) => !prev)}
-        onCycleBenchmark={handleCycleBenchmark}
-        onHoverIndexChange={setHoverIndex}
-      />
-
-      {/* 4. Selected Lens Portfolio Structure + Desktop Sticky Inspector (V2-03) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        <div className="lg:col-span-5">
-          <LensPortfolioList
+      {isRocketActive && desk.rocket ? (
+        <RocketLensPanel rocket={desk.rocket} />
+      ) : (
+        <>
+          {/* 2. Today's SELL / BUY Orders (Active Lens Only — auto-collapses on 0 Today, V2-01) */}
+          <TodayOrdersZone
             lens={activeLensSnapshot}
-            selectedTicker={selectedTicker}
+            asOfEod={desk.as_of_eod}
+            killSwitchActive={desk.kill_switch_active}
             onSelectTicker={onSelectTicker}
           />
-        </div>
 
-        <div className="hidden lg:block lg:col-span-7 lg:sticky lg:top-20">
-          {selectedTicker ? (
-            <PositionInspector
-              deepDive={deepDive}
-              desk={desk}
-              loading={loadingDeepDive}
-              onJumpToConsensusLens={onJumpToConsensusLens}
-              onClose={onClearTicker}
-            />
-          ) : (
-            <div className="rounded-2xl border sirix-surface p-8 text-center space-y-2 min-h-[300px] flex flex-col items-center justify-center">
-              <Sparkles className="w-7 h-7 text-[var(--accent-brand)] opacity-80" />
-              <p className="text-sm font-semibold text-[var(--text-primary)]">
-                Select an open position to inspect its Triple-Barrier levels
-              </p>
+          {/* 3. Hero Multi-Lens Interactive Line Chart (1D..ALL Re-based 0.0% + Dashed Benchmark, V2-02) */}
+          <MultiLensChart
+            rawSeries={desk.equity_series}
+            rebasedSeries={rebasedSeries}
+            activeLens={activeLens}
+            visibleLenses={visibleLenses}
+            timeframe={timeframe}
+            showBenchmark={showBenchmark}
+            benchmarkKey={benchmarkKey}
+            hoverIndex={hoverIndex}
+            onToggleLensVisibility={handleToggleLensVisibility}
+            onSelectTimeframe={(tf) => {
+              setTimeframe(tf);
+              setHoverIndex(null);
+            }}
+            onToggleBenchmark={() => setShowBenchmark((prev) => !prev)}
+            onCycleBenchmark={handleCycleBenchmark}
+            onHoverIndexChange={setHoverIndex}
+          />
+
+          {/* 4. Selected Lens Portfolio Structure + Desktop Sticky Inspector (V2-03) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <div className="lg:col-span-5">
+              <LensPortfolioList
+                lens={activeLensSnapshot}
+                selectedTicker={selectedTicker}
+                onSelectTicker={onSelectTicker}
+              />
             </div>
-          )}
-        </div>
-      </div>
+
+            <div className="hidden lg:block lg:col-span-7 lg:sticky lg:top-20">
+              {selectedTicker ? (
+                <PositionInspector
+                  deepDive={deepDive}
+                  desk={desk}
+                  loading={loadingDeepDive}
+                  onJumpToConsensusLens={onJumpToConsensusLens}
+                  onClose={onClearTicker}
+                />
+              ) : (
+                <div className="rounded-2xl border sirix-surface p-8 text-center space-y-2 min-h-[300px] flex flex-col items-center justify-center">
+                  <Sparkles className="w-7 h-7 text-[var(--accent-brand)] opacity-80" />
+                  <p className="text-sm font-semibold text-[var(--text-primary)]">
+                    Select an open position to inspect its Triple-Barrier levels
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 };

@@ -421,6 +421,35 @@ export interface DeskEquityPoint {
   benchmark_spy_norm: number | null;
 }
 
+export type RocketExposureState = 'CASH' | 'PILOT' | 'FULL';
+
+export interface RocketOpenPosition {
+  ticker?: string;
+  entry_date?: string;
+  entry_price?: number;
+  initial_shares?: number;
+  remaining_shares?: number;
+  initial_stop_price?: number;
+  active_stop_price?: number;
+  bars_held?: number;
+  leg1_taken?: boolean;
+  [key: string]: unknown;
+}
+
+export interface RocketLensState {
+  equity: number;
+  cash: number;
+  exposure_state: RocketExposureState;
+  open_positions: Record<string, RocketOpenPosition>;
+  open_positions_count: number;
+  satellite_weight: number;
+  params_version: string;
+  as_of_date?: string | null;
+  max_slots?: number | null;
+  risk_scalar?: number | null;
+  closed_trades_count?: number | null;
+}
+
 export interface DeskResponse {
   as_of_eod: string;
   as_of_utc: string;
@@ -431,6 +460,7 @@ export interface DeskResponse {
   kill_switch_active: boolean;
   lenses: Record<StyleLensId, DeskLensSnapshot>;
   equity_series: DeskEquityPoint[];
+  rocket?: RocketLensState | null;
 }
 
 /* ==========================================================================

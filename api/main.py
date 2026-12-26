@@ -165,6 +165,20 @@ class HoldingItemContract(BaseModel):
     conviction_score: Optional[float] = None
 
 
+class RocketLensStateDTO(BaseModel):
+    equity: float
+    cash: float
+    exposure_state: Literal["CASH", "PILOT", "FULL"] = "PILOT"
+    open_positions: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+    open_positions_count: int = 0
+    satellite_weight: float = 0.15
+    params_version: str = "rocket_v3"
+    as_of_date: Optional[str] = None
+    max_slots: Optional[int] = None
+    risk_scalar: Optional[float] = None
+    closed_trades_count: Optional[int] = None
+
+
 class PortfolioOverviewResponseContract(BaseModel):
     as_of_eod: str
     market_status: Literal["OPEN", "CLOSED"] = "CLOSED"
@@ -180,6 +194,7 @@ class PortfolioOverviewResponseContract(BaseModel):
     audit_badge: AuditBadgeContract
     holdings: List[HoldingItemContract]
     truncated_count: int = 0
+    rocket: Optional[RocketLensStateDTO] = None
 
 
 class EpochMarkerContract(BaseModel):
@@ -457,6 +472,7 @@ class DeskResponseContract(BaseModel):
     kill_switch_active: bool = False
     lenses: Dict[StyleLensId, DeskLensSnapshotDTO]
     equity_series: List[AlignedEquityPointDTO]
+    rocket: Optional[RocketLensStateDTO] = None
 
 
 class PatchUIPreferencesContract(BaseModel):
@@ -1318,6 +1334,81 @@ def _all_lens_policy_badges() -> List[LensPolicyBadgeContract]:
     return [_build_lens_policy_badge(lid) for lid in STYLE_LENS_ORDER]
 
 
+def _extract_rocket_lens_state(
+    storage: StateStorageAdapter,
+    vp_doc: Optional[Dict[str, Any]] = None,
+) -> Optional[RocketLensStateDTO]:
+    """
+    Extracts the backward-compatible top-level `"rocket"` object from
+    `state/virtual_portfolio.json` or falls back to `state/eod_telemetry.json`.
+    Returns `None` cleanly if absent (legacy GCS state files).
+    """
+    raw_rocket: Optional[Dict[str, Any]] = None
+    if isinstance(vp_doc, dict) and isinstance(vp_doc.get("rocket"), dict):
+        raw_rocket = vp_doc["rocket"]
+    else:
+        for telemetry_rel in ("state/eod_telemetry.json", "eod_telemetry.json"):
+            tel_doc = storage.read_root_json(telemetry_rel)
+            if isinstance(tel_doc, dict) and isinstance(tel_doc.get("rocket"), dict):
+                raw_rocket = tel_doc["rocket"]
+                break
+
+    if not isinstance(raw_rocket, dict):
+        return None
+
+    try:
+        equity = round(float(raw_rocket.get("equity", 0.0)), 2)
+        cash = round(float(raw_rocket.get("cash", equity)), 2)
+        raw_state = str(raw_rocket.get("exposure_state", "PILOT")).strip().upper()
+        exposure_state: Literal["CASH", "PILOT", "FULL"] = (
+            raw_state if raw_state in ("CASH", "PILOT", "FULL") else "PILOT"  # type: ignore[assignment]
+        )
+        raw_pos = raw_rocket.get("open_positions")
+        open_positions: Dict[str, Dict[str, Any]] = (
+            {str(k).upper(): dict(v) for k, v in raw_pos.items() if isinstance(v, dict)}
+            if isinstance(raw_pos, dict)
+            else {}
+        )
+        open_count = int(raw_rocket.get("open_positions_count", len(open_positions)))
+        satellite_weight = float(raw_rocket.get("satellite_weight", 0.15))
+        params_version = str(raw_rocket.get("params_version") or "rocket_v3")
+        as_of_date = (
+            str(raw_rocket["as_of_date"])[:10]
+            if raw_rocket.get("as_of_date")
+            else None
+        )
+        max_slots = (
+            int(raw_rocket["max_slots"])
+            if raw_rocket.get("max_slots") is not None
+            else None
+        )
+        risk_scalar = (
+            float(raw_rocket["risk_scalar"])
+            if raw_rocket.get("risk_scalar") is not None
+            else None
+        )
+        closed_trades_count = (
+            int(raw_rocket["closed_trades_count"])
+            if raw_rocket.get("closed_trades_count") is not None
+            else None
+        )
+        return RocketLensStateDTO(
+            equity=equity,
+            cash=cash,
+            exposure_state=exposure_state,
+            open_positions=open_positions,
+            open_positions_count=open_count,
+            satellite_weight=satellite_weight,
+            params_version=params_version,
+            as_of_date=as_of_date,
+            max_slots=max_slots,
+            risk_scalar=risk_scalar,
+            closed_trades_count=closed_trades_count,
+        )
+    except Exception:
+        return None
+
+
 def _extract_lens_ledger(
     vp_doc: Optional[Dict[str, Any]],
     lens_id: StyleLensId,
@@ -1867,6 +1958,7 @@ async def get_portfolio_overview(
             ),
             holdings=visible_holdings,
             truncated_count=truncated_count,
+            rocket=_extract_rocket_lens_state(storage, vp_doc),
         )
 
     # Path B: Legacy single-portfolio flat root fallback for non-balanced lenses (F04 Section 4.1)
@@ -2000,6 +2092,7 @@ async def get_portfolio_overview(
         audit_badge=AuditBadgeContract.model_validate(raw_state["audit_badge"]),
         holdings=visible_holdings,
         truncated_count=truncated_count,
+        rocket=_extract_rocket_lens_state(storage, vp_doc),
     )
 
 
@@ -3060,7 +3153,21 @@ async def get_multi_lens_desk(
         kill_switch_active=kill_switch_active,
         lenses=lenses_payload,
         equity_series=equity_series,
+        rocket=_extract_rocket_lens_state(storage, vp_doc),
     )
+
+
+@v1_router.get("/api/v1/rocket", response_model=Optional[RocketLensStateDTO])
+async def get_rocket_lens_state(
+    current_user: CurrentUserClaims = Depends(get_current_user),
+    storage: StateStorageAdapter = Depends(get_storage_adapter),
+) -> Optional[RocketLensStateDTO]:
+    """
+    Returns the backward-compatible Rocket V3 (15% satellite) EOD lens state from
+    `state/virtual_portfolio.json` or `state/eod_telemetry.json`, or `null` if absent.
+    """
+    vp_doc = storage.read_root_json("state/virtual_portfolio.json")
+    return _extract_rocket_lens_state(storage, vp_doc)
 
 
 @v1_router.get("/api/v1/preferences", response_model=UserPreferencesContract)
