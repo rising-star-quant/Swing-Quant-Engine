@@ -498,3 +498,8 @@ def test_rocket_staging_replay_wiring_and_cli_flags(tmp_path) -> None:
     assert (tmp_path / "staging_out" / "rocket_comparison.json").is_file()
     assert (tmp_path / "staging_out" / "rocket_comparison.md").is_file()
 
+    ndx_tickers = set(runner._resolve_rocket_nasdaq_tickers())
+    assert {"NVDA", "AAPL", "MSFT", "AVGO"}.issubset(ndx_tickers)
+    assert len(ndx_tickers) >= 90
+
+

@@ -83,6 +83,19 @@ ROCKET_COMPARISON_ARMS: Tuple[str, ...] = (
     "qqqm_smh_sma200",
     "trend_rider_2pct",
 )
+ROCKET_NASDAQ_100_UNIVERSE: Tuple[str, ...] = (
+    "AAPL", "MSFT", "NVDA", "AVGO", "AMZN", "META", "TSLA", "GOOGL", "GOOG", "COST",
+    "NFLX", "AMD", "PLTR", "APP", "LIN", "TMUS", "CSCO", "ISRG", "PEP", "INTU",
+    "QCOM", "TXN", "AMGN", "AMAT", "BKNG", "ADBE", "MU", "LRCX", "KLAC", "PANW",
+    "CRWD", "SNPS", "CDNS", "MELI", "ADP", "GILD", "VRTX", "REGN", "MRVL", "FTNT",
+    "ASML", "INTC", "CMCSA", "SBUX", "MDLZ", "HON", "ADI", "PYPL", "ABNB", "CEG",
+    "CTAS", "ORLY", "MAR", "CSX", "NXPI", "WDAY", "PCAR", "ROP", "MNST", "AEP",
+    "PAYX", "CPRT", "FAST", "ROST", "KDP", "DDOG", "ZS", "TEAM", "TTD", "MDB",
+    "DASH", "COIN", "ARM", "SMCI", "MSTR", "AXON", "FANG", "BKR", "EXC", "XEL",
+    "EA", "TTWO", "CSGP", "CTSH", "IDXX", "DXCM", "GEHC", "BIIB", "ON", "MPWR",
+    "MCHP", "CDW", "FSLR", "ENPH", "ODFL", "LULU", "CHTR", "KHC", "AZN", "PDD",
+    "GFS", "ALNY", "RKLB", "HOOD", "SOFI",
+)
 SGOV_EXPENSE_RATIO_ANNUAL: float = 0.0009  # 9 bps
 DEFAULT_ROUND_TRIP_SLIPPAGE_BPS: float = 15.0
 
@@ -1717,17 +1730,75 @@ class HistoricalReplayRunner:
             "scorecard_md_path": scorecard_md_path,
         }
 
+    def _resolve_rocket_nasdaq_tickers(self) -> List[str]:
+        """
+        Resolves the Nasdaq-100 / High-Liquidity Nasdaq constituent universe for
+        the PRD E.3 Rocket staging arm. Checks `config/index_registry.json` (for
+        `NASDAQ_100` / `NDX` static_tickers) and `config/constituents/{NDX,NASDAQ_100}.csv`,
+        then uses the curated `ROCKET_NASDAQ_100_UNIVERSE`. Never falls back to
+        `RUT_2000` or `SP_400`.
+        """
+        index_registry_path = Path(
+            getattr(self.settings, "index_registry_path", Path("config/index_registry.json"))
+        )
+        config_dir = index_registry_path.parent
+
+        if index_registry_path.is_file():
+            try:
+                raw_reg = json.loads(index_registry_path.read_text(encoding="utf-8"))
+                if isinstance(raw_reg, dict):
+                    for key in ("NASDAQ_100", "NDX", "QQQ_100"):
+                        entry = raw_reg.get(key)
+                        if isinstance(entry, dict) and entry.get("static_tickers"):
+                            tickers = sorted(
+                                {
+                                    str(t).strip().upper()
+                                    for t in entry["static_tickers"]
+                                    if str(t).strip()
+                                }
+                            )
+                            if tickers:
+                                return tickers
+            except Exception as exc:
+                logger.warning("Failed reading Nasdaq registry entry: %s", exc)
+
+        for csv_name in ("NDX.csv", "NASDAQ_100.csv", "nasdaq_100.csv"):
+            csv_path = config_dir / "constituents" / csv_name
+            if csv_path.is_file():
+                try:
+                    import csv
+
+                    tickers_found: set[str] = set()
+                    with csv_path.open("r", encoding="utf-8") as fh:
+                        reader = csv.reader(fh)
+                        for row in reader:
+                            if not row:
+                                continue
+                            sym = str(row[0]).strip().upper()
+                            if sym and sym not in ("TICKER", "SYMBOL") and sym.replace(".", "").replace("-", "").isalnum():
+                                tickers_found.add(sym)
+                    if tickers_found:
+                        return sorted(tickers_found)
+                except Exception as exc:
+                    logger.warning("Failed reading %s: %s", csv_path, exc)
+
+        return sorted({t.strip().upper() for t in ROCKET_NASDAQ_100_UNIVERSE if t.strip()})
+
     def _ensure_rocket_benchmarks_cached(
         self,
         *,
         start_date: date,
         end_date: date,
         symbols: Sequence[str] = ("QQQ", "SPY", "QQQM", "SMH"),
+        batch_size: int = 50,
     ) -> None:
-        """Best-effort hydration of Rocket/benchmark ETFs with >= 1y warmup for SMA(200)."""
+        """Best-effort batched hydration of Rocket Nasdaq-100 equities & benchmark ETFs with >= 1y warmup."""
         warmup_start = start_date - timedelta(days=365)
         missing: List[str] = []
-        for sym in symbols:
+        for raw_sym in symbols:
+            sym = str(raw_sym).strip().upper()
+            if not sym:
+                continue
             try:
                 latest = self.orchestrator.market_repo.get_latest_cached_date(sym)
                 if latest is None or latest < end_date:
@@ -1755,29 +1826,35 @@ class HistoricalReplayRunner:
         )
         if provider is None:
             logger.warning(
-                "Rocket benchmark hydration skipped for %s: no provider with fetch_daily_ohlcv_batch.",
-                missing,
+                "Rocket OHLCV hydration skipped for %d symbol(s): no provider with fetch_daily_ohlcv_batch.",
+                len(missing),
             )
             return
 
-        try:
-            frames = provider.fetch_daily_ohlcv_batch(
-                tickers=missing,
-                start_date=warmup_start,
-                end_date=end_date,
-            )
-            if isinstance(frames, dict):
-                for sym, df in frames.items():
-                    if df is not None and not df.empty:
-                        self.orchestrator.market_repo.save_ohlcv(sym, df)
-                        logger.info(
-                            "Hydrated Rocket benchmark %s (%d bars through %s).",
-                            sym,
-                            len(df),
-                            end_date.isoformat(),
-                        )
-        except Exception as exc:
-            logger.warning("Rocket benchmark hydration warning for %s: %s", missing, exc)
+        chunk_sz = max(1, int(batch_size))
+        hydrated_count = 0
+        for idx in range(0, len(missing), chunk_sz):
+            batch = missing[idx : idx + chunk_sz]
+            try:
+                frames = provider.fetch_daily_ohlcv_batch(
+                    tickers=batch,
+                    start_date=warmup_start,
+                    end_date=end_date,
+                )
+                if isinstance(frames, dict):
+                    for sym, df in frames.items():
+                        if df is not None and not df.empty:
+                            self.orchestrator.market_repo.save_ohlcv(sym, df)
+                            hydrated_count += 1
+            except Exception as exc:
+                logger.warning("Rocket OHLCV hydration warning for batch %d: %s", idx // chunk_sz, exc)
+
+        logger.info(
+            "Hydrated %d/%d Rocket Nasdaq/benchmark OHLCV symbol(s) through %s.",
+            hydrated_count,
+            len(missing),
+            end_date.isoformat(),
+        )
 
     def _load_rocket_ohlcv_universe(
         self,
@@ -1786,31 +1863,19 @@ class HistoricalReplayRunner:
         end_date: date,
         tickers: Optional[Sequence[str]] = None,
     ) -> Dict[str, Any]:
-        """Loads OHLCV DataFrames from `self.orchestrator.market_repo` for Rocket staging arms."""
+        """
+        Loads OHLCV DataFrames strictly for the Rocket Nasdaq-100 universe plus
+        regime/benchmark ETFs (`QQQ`, `SPY`, `QQQM`, `SMH`). Never falls back to
+        `RUT_2000` or `SP_400` parquet caches.
+        """
         symbol_set = {"QQQ", "SPY", "QQQM", "SMH"}
-        if tickers:
-            for sym in tickers:
-                clean = str(sym).strip().upper()
-                if clean:
-                    symbol_set.add(clean)
-        else:
-            default_parquet_dir = (
-                getattr(self.settings, "parquet_data_dir", None)
-                or getattr(self.settings, "parquet_storage_dir", None)
-                or (self.data_dir / "ohlcv_parquet")
-            )
-            ohlcv_dir = Path(
-                getattr(
-                    getattr(self.orchestrator, "market_repo", None),
-                    "parquet_dir",
-                    default_parquet_dir,
-                )
-            )
-            if ohlcv_dir.is_dir():
-                for pq in ohlcv_dir.glob("*.parquet"):
-                    clean = pq.stem.strip().upper()
-                    if clean:
-                        symbol_set.add(clean)
+        source_tickers = (
+            list(tickers) if tickers is not None else self._resolve_rocket_nasdaq_tickers()
+        )
+        for sym in source_tickers:
+            clean = str(sym).strip().upper()
+            if clean:
+                symbol_set.add(clean)
 
         trading_days = resolve_nyse_trading_days(start_date, end_date)
         lookback_bars = max(len(trading_days) + 320, 350)
@@ -1925,18 +1990,18 @@ class HistoricalReplayRunner:
                         "parquet_max_bars",
                         required_bars,
                     )
+            rocket_tickers = self._resolve_rocket_nasdaq_tickers() if "rocket" in selected_arms else []
+            hydrate_symbols = sorted({"QQQ", "SPY", "QQQM", "SMH", *rocket_tickers})
             if prewarm_cache:
-                self._prewarm_ohlcv_window(
-                    end_date=trading_days[-1],
+                self._ensure_rocket_benchmarks_cached(
                     start_date=trading_days[0],
+                    end_date=trading_days[-1],
+                    symbols=hydrate_symbols,
                 )
-            self._ensure_rocket_benchmarks_cached(
-                start_date=trading_days[0],
-                end_date=trading_days[-1],
-            )
             market_data = self._load_rocket_ohlcv_universe(
                 start_date=trading_days[0],
                 end_date=trading_days[-1],
+                tickers=rocket_tickers,
             )
 
         arm_results: Dict[str, Dict[str, Any]] = {}
@@ -1995,9 +2060,14 @@ class HistoricalReplayRunner:
                 lens_risk_overrides={"trend_rider": 0.02},
             )
             tr_vp_path = tr_dir / "virtual_portfolio.json"
-            tr_eq_path = tr_dir / "equity_history.json"
+            tr_eq_path = tr_dir / "equity_curve.json"
             tr_vp = json.loads(tr_vp_path.read_text(encoding="utf-8")) if tr_vp_path.is_file() else {}
-            tr_eq_raw = json.loads(tr_eq_path.read_text(encoding="utf-8")) if tr_eq_path.is_file() else []
+            tr_eq_loaded = json.loads(tr_eq_path.read_text(encoding="utf-8")) if tr_eq_path.is_file() else []
+            tr_eq_raw = (
+                tr_eq_loaded.get("points", [])
+                if isinstance(tr_eq_loaded, dict)
+                else (tr_eq_loaded if isinstance(tr_eq_loaded, list) else [])
+            )
             tr_ledger = next(
                 (
                     v
