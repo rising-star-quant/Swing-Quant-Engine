@@ -248,9 +248,9 @@ class ProgressiveExposureConfig(BaseModel):
     regime_sma_period: int = 200
     regime_confirm_days: int = 3
     pilot_max_slots: int = 2
-    pilot_risk_scalar: float = 0.5
+    pilot_risk_scalar: float = 0.75
     full_max_slots: int = 4
-    full_risk_scalar: float = 1.25
+    full_risk_scalar: float = 1.75
     consecutive_losses_to_pilot: int = 2
     consecutive_wins_to_full: int = 2
 
@@ -272,7 +272,7 @@ class RocketPolicyConfig(BaseModel):
     partial_take_profit_r: float = 2.0
     partial_take_profit_fraction: float = 1 / 3
     partial_time_stop_days: int = 5
-    runner_trailing_sma: int = 10
+    runner_trailing_sma: int = 20
     progressive_exposure: ProgressiveExposureConfig = Field(
         default_factory=ProgressiveExposureConfig
     )

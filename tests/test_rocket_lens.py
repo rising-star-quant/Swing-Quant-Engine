@@ -76,8 +76,8 @@ def test_progressive_exposure_config_defaults() -> None:
     assert pe.regime_symbols == ["QQQ", "SPY"]
     assert pe.regime_sma_period == 200
     assert pe.regime_confirm_days == 3
-    assert (pe.pilot_max_slots, pe.pilot_risk_scalar) == (2, 0.5)
-    assert (pe.full_max_slots, pe.full_risk_scalar) == (4, 1.25)
+    assert (pe.pilot_max_slots, pe.pilot_risk_scalar) == (2, 0.75)
+    assert (pe.full_max_slots, pe.full_risk_scalar) == (4, 1.75)
     assert pe.consecutive_losses_to_pilot == 2
     assert pe.consecutive_wins_to_full == 2
 
@@ -96,7 +96,7 @@ def test_rocket_policy_config_defaults() -> None:
     assert cfg.partial_take_profit_r == 2.0
     assert cfg.partial_take_profit_fraction == pytest.approx(1 / 3)
     assert cfg.partial_time_stop_days == 5
-    assert cfg.runner_trailing_sma == 10
+    assert cfg.runner_trailing_sma == 20
     assert cfg.progressive_exposure == ProgressiveExposureConfig()
 
 
@@ -153,7 +153,7 @@ def test_cash_to_pilot_requires_both_symbols_above_sma() -> None:
         regime_symbol_closes={"QQQ": [101.0], "SPY": [105.0]},
         regime_symbol_smas={"QQQ": [100.0], "SPY": [100.0]},
     )
-    assert (both.state, both.max_slots, both.risk_scalar) == ("PILOT", 2, 0.5)
+    assert (both.state, both.max_slots, both.risk_scalar) == ("PILOT", 2, 0.75)
 
 
 def test_pilot_to_full_on_breakeven_open_trade() -> None:
@@ -163,7 +163,7 @@ def test_pilot_to_full_on_breakeven_open_trade() -> None:
         regime_open=True,
         has_breakeven_open_trade=True,
     )
-    assert (res.state, res.max_slots, res.risk_scalar) == ("FULL", 4, 1.25)
+    assert (res.state, res.max_slots, res.risk_scalar) == ("FULL", 4, 1.75)
 
 
 def test_pilot_to_full_on_two_consecutive_closed_wins() -> None:
@@ -178,7 +178,7 @@ def test_pilot_to_full_on_two_consecutive_closed_wins() -> None:
             {"exit_date": date(2026, 6, 5), "realized_pnl_dollars": 300.0},
         ],
     )
-    assert (res.state, res.max_slots, res.risk_scalar) == ("FULL", 4, 1.25)
+    assert (res.state, res.max_slots, res.risk_scalar) == ("FULL", 4, 1.75)
 
 
 def test_pilot_holds_without_cushion() -> None:
@@ -207,7 +207,7 @@ def test_full_downgrades_to_pilot_on_two_consecutive_losses() -> None:
             {"exit_date": date(2026, 6, 5), "realized_pnl_dollars": -120.0},
         ],
     )
-    assert (res.state, res.max_slots, res.risk_scalar) == ("PILOT", 2, 0.5)
+    assert (res.state, res.max_slots, res.risk_scalar) == ("PILOT", 2, 0.75)
 
 
 # ---------------------------------------------------------------------------
