@@ -273,6 +273,7 @@ class RocketPolicyConfig(BaseModel):
     partial_take_profit_fraction: float = 1 / 3
     partial_time_stop_days: int = 5
     runner_trailing_sma: int = 20
+    idle_cash_park_symbol: str | None = None
     progressive_exposure: ProgressiveExposureConfig = Field(
         default_factory=ProgressiveExposureConfig
     )

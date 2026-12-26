@@ -503,3 +503,78 @@ def test_rocket_staging_replay_wiring_and_cli_flags(tmp_path) -> None:
     assert len(ndx_tickers) >= 90
 
 
+def test_idle_cash_park_default_none_and_activates_in_pilot() -> None:
+    from src.cash_yield import RiskFreeRateProvider
+    from src.replay_runner import simulate_rocket_arm
+
+    assert RocketPolicyConfig().idle_cash_park_symbol is None
+
+    ohlcv = {
+        "QQQ": _make_df(100.0, 140.0),
+        "SPY": _make_df(100.0, 130.0),
+        "QQQM": _make_df(100.0, 160.0),
+    }
+    rate_provider = RiskFreeRateProvider(
+        series=pd.Series(dtype=float),
+        default_annual_yield_decimal=0.045,
+        source="TEST_CONSTANT",
+    )
+    window = [d.date() for d in DATES[-15:]]
+
+    unparked = simulate_rocket_arm(
+        ohlcv_by_ticker=ohlcv,
+        trading_days=window,
+        rate_provider=rate_provider,
+        rocket_config=RocketPolicyConfig(idle_cash_park_symbol=None),
+    )
+    parked = simulate_rocket_arm(
+        ohlcv_by_ticker=ohlcv,
+        trading_days=window,
+        rate_provider=rate_provider,
+        rocket_config=RocketPolicyConfig(idle_cash_park_symbol="QQQM"),
+    )
+    assert unparked["idle_cash_park_symbol"] is None
+    assert unparked["final_park_shares"] == 0
+    assert parked["idle_cash_park_symbol"] == "QQQM"
+    assert parked["final_park_shares"] > 0
+    assert parked["park_days_held"] > 0
+    assert parked["final_equity"] > unparked["final_equity"]
+    assert parked["cash_yield_dollars"] < unparked["cash_yield_dollars"]
+
+
+def test_idle_cash_park_exits_to_irx_cash_on_bear_regime() -> None:
+    from src.cash_yield import RiskFreeRateProvider
+    from src.replay_runner import simulate_rocket_arm
+
+    qqq_df = _make_df(100.0, 140.0)
+    # Force QQQ sharply below SMA(200) for the final 6 sessions to trigger CASH
+    qqq_df.iloc[-6:, qqq_df.columns.get_loc("Close")] = 80.0
+    qqq_df.iloc[-6:, qqq_df.columns.get_loc("Open")] = 80.0
+    qqq_df.iloc[-6:, qqq_df.columns.get_loc("High")] = 81.0
+    qqq_df.iloc[-6:, qqq_df.columns.get_loc("Low")] = 79.0
+
+    ohlcv = {
+        "QQQ": qqq_df,
+        "SPY": _make_df(100.0, 130.0),
+        "QQQM": _make_df(100.0, 150.0),
+    }
+    rate_provider = RiskFreeRateProvider(
+        series=pd.Series(dtype=float),
+        default_annual_yield_decimal=0.045,
+        source="TEST_CONSTANT",
+    )
+    window = [d.date() for d in DATES[-15:]]
+
+    res = simulate_rocket_arm(
+        ohlcv_by_ticker=ohlcv,
+        trading_days=window,
+        rate_provider=rate_provider,
+        rocket_config=RocketPolicyConfig(idle_cash_park_symbol="QQQM"),
+    )
+    assert res["park_days_held"] > 0
+    assert res["final_progressive_state"] == "CASH"
+    assert res["final_park_shares"] == 0
+    assert res["cash_yield_dollars"] > 0.0
+
+
+

@@ -2006,11 +2006,16 @@ class HistoricalReplayRunner:
 
         arm_results: Dict[str, Dict[str, Any]] = {}
         if "rocket" in selected_arms:
+            staging_rocket_cfg = (
+                rocket_config
+                if rocket_config is not None
+                else RocketPolicyConfig(idle_cash_park_symbol="QQQM")
+            )
             arm_results["rocket"] = simulate_rocket_arm(
                 ohlcv_by_ticker=market_data or {},
                 trading_days=trading_days,
                 rate_provider=rate_provider,
-                rocket_config=rocket_config or RocketPolicyConfig(),
+                rocket_config=staging_rocket_cfg,
                 initial_equity=initial_equity,
                 round_trip_slippage_bps=slippage_bps,
                 sgov_expense_ratio_annual=sgov_er,
@@ -2303,6 +2308,11 @@ def simulate_rocket_arm(
     cfg = rocket_config if rocket_config is not None else RocketPolicyConfig()
     engine = RocketLensEngine(config=cfg)
     slip_frac = (max(0.0, float(round_trip_slippage_bps)) / 2.0) / 10_000.0
+    park_sym: Optional[str] = (
+        str(cfg.idle_cash_park_symbol).strip().upper()
+        if cfg.idle_cash_park_symbol and str(cfg.idle_cash_park_symbol).strip()
+        else None
+    )
 
     cash = float(initial_equity)
     total_cash_yield = 0.0
@@ -2310,6 +2320,9 @@ def simulate_rocket_arm(
     positions: Dict[str, RocketPositionState] = {}
     leg1_pnl_by_ticker: Dict[str, float] = {}
     pending_entries: List[Tuple[Any, float, float]] = []  # (RocketPlannedEntry, breakout_day_low, adr_20_dollars)
+    park_shares: int = 0
+    park_days_held: int = 0
+    pending_park_action: Optional[str] = None  # "INVEST" | "EXIT"
     closed_trades: List[Dict[str, Any]] = []
     equity_curve: List[Dict[str, Any]] = []
     qqq_df = ohlcv_by_ticker.get("QQQ")
@@ -2321,6 +2334,14 @@ def simulate_rocket_arm(
             interest = compute_daily_interest(cash, pit_yield, sgov_expense_ratio_annual)
             cash += interest
             total_cash_yield += interest
+
+        # 1B. Execute pending CASH-regime full exit from idle-cash park symbol at next_day_open
+        park_bar = _extract_bar_on_date(ohlcv_by_ticker.get(park_sym), day) if park_sym else None
+        if park_sym and pending_park_action == "EXIT" and park_shares > 0:
+            if park_bar is not None and park_bar["open"] > 0.0:
+                net_park_sell = round(park_bar["open"] * (1.0 - slip_frac), 4)
+                cash += park_shares * net_park_sell
+                park_shares = 0
 
         # 2. Execute pending next_day_open entries planned at EOD t-1
         entered_today: set[str] = set()
@@ -2338,6 +2359,25 @@ def simulate_rocket_arm(
                     adr_20_dollars=adr_20,
                     cfg=cfg,
                 )
+                needed_notional = int(plan.shares) * fill_px
+                # Liquidate only the park_sym shares needed to fund this Rocket entry
+                if (
+                    park_sym
+                    and park_shares > 0
+                    and needed_notional > cash
+                    and park_bar is not None
+                    and park_bar["open"] > 0.0
+                ):
+                    net_park_sell = round(park_bar["open"] * (1.0 - slip_frac), 4)
+                    if net_park_sell > 0.0:
+                        shortfall = needed_notional - cash
+                        shares_to_sell = min(
+                            park_shares, int(math.ceil(shortfall / net_park_sell))
+                        )
+                        if shares_to_sell > 0:
+                            cash += shares_to_sell * net_park_sell
+                            park_shares -= shares_to_sell
+
                 affordable_shares = int(math.floor(cash / fill_px)) if fill_px > 0.0 else 0
                 shares = min(int(plan.shares), affordable_shares)
                 if shares < 1:
@@ -2357,6 +2397,21 @@ def simulate_rocket_arm(
                 leg1_pnl_by_ticker[plan.ticker] = 0.0
                 entered_today.add(plan.ticker)
             pending_entries = []
+
+        # 2B. Park remaining unallocated cash in park_sym at next_day_open when in PILOT/FULL
+        if (
+            park_sym
+            and pending_park_action == "INVEST"
+            and cash > 0.0
+            and park_bar is not None
+            and park_bar["open"] > 0.0
+        ):
+            park_buy_px = round(park_bar["open"] * (1.0 + slip_frac), 4)
+            add_shares = int(math.floor(cash / park_buy_px)) if park_buy_px > 0.0 else 0
+            if add_shares >= 1:
+                cash -= add_shares * park_buy_px
+                park_shares += add_shares
+        pending_park_action = None
 
         # 3. Evaluate Two-Leg Hybrid Exits on open positions
         for ticker in list(positions.keys()):
@@ -2446,12 +2501,19 @@ def simulate_rocket_arm(
                     leg1_taken=decision.leg1_taken,
                 )
 
-        # 4. Mark-to-market daily NAV
+        # 4. Mark-to-market daily NAV (including idle-cash beta park position if held)
         invested_val = 0.0
         for ticker, pos in positions.items():
             px = _extract_latest_close(ohlcv_by_ticker.get(ticker), day) or pos.entry_price
             invested_val += pos.remaining_shares * px
-        nav = round(cash + invested_val, 2)
+        park_mkt_val = 0.0
+        if park_sym and park_shares > 0:
+            park_days_held += 1
+            park_px = _extract_latest_close(ohlcv_by_ticker.get(park_sym), day) or (
+                park_bar["close"] if park_bar is not None else 0.0
+            )
+            park_mkt_val = park_shares * park_px
+        nav = round(cash + invested_val + park_mkt_val, 2)
         equity_curve.append({"date": day.isoformat(), "nav": nav, "state": progressive_state})
 
         # 5. Evaluate PROGRESSIVE_EXPOSURE state machine
@@ -2484,15 +2546,25 @@ def simulate_rocket_arm(
         )
         progressive_state = prog_eval.state
 
+        # 5B. Schedule next_day_open idle-cash park action for day t+1
+        if park_sym and idx + 1 < len(trading_days):
+            if progressive_state == "CASH":
+                pending_park_action = "EXIT" if park_shares > 0 else None
+            else:
+                pending_park_action = "INVEST"
+
         # 6. Screen universe & plan next_day_open entries for day t+1
         if idx + 1 < len(trading_days) and prog_eval.max_slots > len(positions):
             next_day = trading_days[idx + 1]
+            exclude_syms = {"QQQ", "SPY", "QQQM", "SMH"}
+            if park_sym:
+                exclude_syms.add(park_sym)
             candidates = engine.screen_nasdaq_universe(
                 ohlcv_by_ticker,
                 as_of_date=day,
                 benchmark_qqq_df=qqq_df,
                 held_tickers=set(positions.keys()),
-                exclude_symbols={"QQQ", "SPY", "QQQM", "SMH"},
+                exclude_symbols=exclude_syms,
             )
             if candidates:
                 next_opens: Dict[str, float] = {}
@@ -2509,7 +2581,7 @@ def simulate_rocket_arm(
                     next_day_opens=next_opens,
                     portfolio_equity=nav,
                     base_risk_per_trade_pct=base_risk_per_trade_pct,
-                    available_cash=cash,
+                    available_cash=cash + park_mkt_val,
                 )
                 pending_entries = [
                     (p, cand_meta[p.ticker][0], cand_meta[p.ticker][1])
@@ -2528,6 +2600,9 @@ def simulate_rocket_arm(
             "lens_id": cfg.lens_id,
             "throttle_mode": cfg.throttle_mode,
             "etf_sleeve_dedicated_slots": cfg.etf_sleeve_dedicated_slots,
+            "idle_cash_park_symbol": park_sym,
+            "final_park_shares": park_shares,
+            "park_days_held": park_days_held,
             "final_progressive_state": progressive_state,
             "cash_yield_source": rate_provider.source,
         },
