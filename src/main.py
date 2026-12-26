@@ -7,6 +7,7 @@ import html
 import inspect
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import sys
@@ -49,6 +50,8 @@ try:
         FeatureEngineer,
         MetaLabelingBacktestEngine,
         PrimaryScreeningEngine,
+        RocketLensEngine,
+        RocketPositionState,
         TenantPortfolioReconciler,
     )
     from src.schemas import (
@@ -59,6 +62,8 @@ try:
         LENS_PORTFOLIO_IDS,
         MetaLabeledSignalSchema,
         MultiTenantStateStoreSchema,
+        ProgressiveExposureConfig,
+        RocketPolicyConfig,
         STYLE_LENS_ORDER,
         StyleLensId,
         TickerAuditRecordSchema,
@@ -81,8 +86,15 @@ try:
         load_user_guardrails,
     )
     from src.market_time import resolve_scheduled_eod_date, resolve_t0_date
-    from src.cash_yield import RiskFreeRateProvider, accrue_ledger_cash_yield
-    from src.drawdown_throttle import record_session_throttle_telemetry
+    from src.cash_yield import (
+        RiskFreeRateProvider,
+        accrue_ledger_cash_yield,
+        compute_daily_interest,
+    )
+    from src.drawdown_throttle import (
+        evaluate_progressive_exposure,
+        record_session_throttle_telemetry,
+    )
 except ImportError:
     from config import (  # type: ignore[no-redef]
         SecretRedactingFilter,
@@ -108,10 +120,19 @@ except ImportError:
         FeatureEngineer,
         MetaLabelingBacktestEngine,
         PrimaryScreeningEngine,
+        RocketLensEngine,
+        RocketPositionState,
         TenantPortfolioReconciler,
     )
-    from cash_yield import RiskFreeRateProvider, accrue_ledger_cash_yield  # type: ignore[no-redef]
-    from drawdown_throttle import record_session_throttle_telemetry  # type: ignore[no-redef]
+    from cash_yield import (  # type: ignore[no-redef]
+        RiskFreeRateProvider,
+        accrue_ledger_cash_yield,
+        compute_daily_interest,
+    )
+    from drawdown_throttle import (  # type: ignore[no-redef]
+        evaluate_progressive_exposure,
+        record_session_throttle_telemetry,
+    )
     from schemas import (  # type: ignore[no-redef]
         ClosedTradeAuditSchema,
         DEFAULT_STYLE_POLICIES,
@@ -120,6 +141,8 @@ except ImportError:
         LENS_PORTFOLIO_IDS,
         MetaLabeledSignalSchema,
         MultiTenantStateStoreSchema,
+        ProgressiveExposureConfig,
+        RocketPolicyConfig,
         STYLE_LENS_ORDER,
         StyleLensId,
         TickerAuditRecordSchema,
@@ -142,6 +165,24 @@ except ImportError:
         load_user_guardrails,
     )
     from market_time import resolve_scheduled_eod_date, resolve_t0_date  # type: ignore[no-redef]
+
+
+ROCKET_V3_PARAMS_VERSION: str = "rocket_v3"
+ROCKET_V3_SATELLITE_WEIGHT: float = 0.15
+ROCKET_V3_INITIAL_EQUITY: float = 100_000.0
+ROCKET_V3_NASDAQ_100_UNIVERSE: Tuple[str, ...] = (
+    "AAPL", "MSFT", "NVDA", "AVGO", "AMZN", "META", "TSLA", "GOOGL", "GOOG", "COST",
+    "NFLX", "AMD", "PLTR", "APP", "LIN", "TMUS", "CSCO", "ISRG", "PEP", "INTU",
+    "QCOM", "TXN", "AMGN", "AMAT", "BKNG", "ADBE", "MU", "LRCX", "KLAC", "PANW",
+    "CRWD", "SNPS", "CDNS", "MELI", "ADP", "GILD", "VRTX", "REGN", "MRVL", "FTNT",
+    "ASML", "INTC", "CMCSA", "SBUX", "MDLZ", "HON", "ADI", "PYPL", "ABNB", "CEG",
+    "CTAS", "ORLY", "MAR", "CSX", "NXPI", "WDAY", "PCAR", "ROP", "MNST", "AEP",
+    "PAYX", "CPRT", "FAST", "ROST", "KDP", "DDOG", "ZS", "TEAM", "TTD", "MDB",
+    "DASH", "COIN", "ARM", "SMCI", "MSTR", "AXON", "FANG", "BKR", "EXC", "XEL",
+    "EA", "TTWO", "CSGP", "CTSH", "IDXX", "DXCM", "GEHC", "BIIB", "ON", "MPWR",
+    "MCHP", "CDW", "FSLR", "ENPH", "ODFL", "LULU", "CHTR", "KHC", "AZN", "PDD",
+    "GFS", "ALNY", "RKLB", "HOOD", "SOFI",
+)
 
 
 # =============================================================================
@@ -1179,6 +1220,25 @@ class QuantPipelineOrchestrator:
         data_dir = self.settings.virtual_portfolio_path.parent
         state_dir = data_dir / "state"
         state_dir.mkdir(parents=True, exist_ok=True)
+
+        # Phase 1 Promotion: Evaluate Rocket V3 as 4th EOD lens (isolated; never aborts Core lenses)
+        rocket_eod_state = self._evaluate_rocket_eod_lens(
+            target_date=target_date,
+            data_dir=data_dir,
+            state_dir=state_dir,
+        )
+        if rocket_eod_state is not None:
+            heartbeat_payload["rocket"] = {
+                "equity": rocket_eod_state["equity"],
+                "cash": rocket_eod_state["cash"],
+                "open_positions": rocket_eod_state["open_positions"],
+                "open_positions_count": rocket_eod_state["open_positions_count"],
+                "exposure_state": rocket_eod_state["exposure_state"],
+                "satellite_weight": rocket_eod_state["satellite_weight"],
+                "params_version": rocket_eod_state["params_version"],
+                "as_of_date": rocket_eod_state["as_of_date"],
+            }
+
         atomic_write_json(data_dir / "eod_heartbeat.json", heartbeat_payload)
         atomic_write_json(state_dir / "eod_heartbeat.json", heartbeat_payload)
         atomic_write_json(data_dir / "eod_telemetry.json", heartbeat_payload)
@@ -1186,6 +1246,8 @@ class QuantPipelineOrchestrator:
         serialized_state: Dict[str, Any] = {}
         try:
             serialized_state = json.loads(state.model_dump_json())
+            if rocket_eod_state is not None:
+                serialized_state["rocket"] = rocket_eod_state
             atomic_write_json(state_dir / "virtual_portfolio.json", serialized_state)
         except Exception as state_copy_exc:
             self.logger.debug(f"Mirroring virtual_portfolio.json to data/state skipped: {state_copy_exc}")
@@ -1216,6 +1278,429 @@ class QuantPipelineOrchestrator:
             f"status=HEALTHY, equity=${total_equity:,.2f}, "
             f"heat={heat_pct:.2f}%, open_positions={open_positions_count})."
         )
+
+    def _resolve_rocket_v3_nasdaq_tickers(self) -> List[str]:
+        """
+        Resolves the Nasdaq-100 / High-Liquidity Nasdaq universe for the Rocket V3 EOD lens.
+        Checks `config/index_registry.json` (`NASDAQ_100` / `NDX` / `QQQ_100`) and
+        `config/constituents/{NDX,NASDAQ_100}.csv`, otherwise uses `ROCKET_V3_NASDAQ_100_UNIVERSE`.
+        Never falls back to `RUT_2000` or `SP_400`.
+        """
+        index_registry_path = Path(
+            getattr(self.settings, "index_registry_path", Path("config/index_registry.json"))
+        )
+        config_dir = index_registry_path.parent
+        if index_registry_path.is_file():
+            try:
+                raw_reg = json.loads(index_registry_path.read_text(encoding="utf-8"))
+                if isinstance(raw_reg, dict):
+                    for key in ("NASDAQ_100", "NDX", "QQQ_100"):
+                        entry = raw_reg.get(key)
+                        if isinstance(entry, dict) and entry.get("static_tickers"):
+                            tickers = sorted(
+                                {
+                                    str(t).strip().upper()
+                                    for t in entry["static_tickers"]
+                                    if str(t).strip()
+                                }
+                            )
+                            if tickers:
+                                return tickers
+            except Exception as exc:
+                self.logger.warning(f"[Rocket V3] Nasdaq registry read warning: {exc}")
+
+        for csv_name in ("NDX.csv", "NASDAQ_100.csv", "nasdaq_100.csv"):
+            csv_path = config_dir / "constituents" / csv_name
+            if csv_path.is_file():
+                try:
+                    import csv
+
+                    found: Set[str] = set()
+                    with csv_path.open("r", encoding="utf-8") as fh:
+                        for row in csv.reader(fh):
+                            if not row:
+                                continue
+                            sym = str(row[0]).strip().upper()
+                            if (
+                                sym
+                                and sym not in ("TICKER", "SYMBOL")
+                                and sym.replace(".", "").replace("-", "").isalnum()
+                            ):
+                                found.add(sym)
+                    if found:
+                        return sorted(found)
+                except Exception as exc:
+                    self.logger.warning(f"[Rocket V3] Nasdaq CSV read warning ({csv_path}): {exc}")
+
+        return sorted({t.strip().upper() for t in ROCKET_V3_NASDAQ_100_UNIVERSE if t.strip()})
+
+    def _evaluate_rocket_eod_lens(
+        self,
+        *,
+        target_date: date,
+        data_dir: Path,
+        state_dir: Path,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Evaluates Rocket V3 (`pilot=0.75x`, `full=1.75x`, `runner_sma=20`, `min_adr=3.0%`,
+        `idle_cash_park_symbol=None`, Nasdaq-100 universe) as the 4th isolated EOD lens.
+
+        Wrapped in a strict fail-safe `try/except` so any unexpected error logs cleanly
+        without ever aborting `Sniper`, `Balanced`, or `TrendRider`.
+        """
+        try:
+            rocket_cfg = RocketPolicyConfig(
+                runner_trailing_sma=20,
+                min_adr_pct_20d=3.0,
+                idle_cash_park_symbol=None,
+                progressive_exposure=ProgressiveExposureConfig(
+                    pilot_risk_scalar=0.75,
+                    full_risk_scalar=1.75,
+                ),
+            )
+            engine = RocketLensEngine(config=rocket_cfg)
+
+            # 1. Load prior Rocket state from state/virtual_portfolio.json (or genesis)
+            prior: Dict[str, Any] = {}
+            for candidate_path in (
+                state_dir / "virtual_portfolio.json",
+                data_dir / "virtual_portfolio.json",
+            ):
+                if candidate_path.is_file():
+                    try:
+                        raw_vp = json.loads(candidate_path.read_text(encoding="utf-8"))
+                        if isinstance(raw_vp, dict) and isinstance(raw_vp.get("rocket"), dict):
+                            prior = dict(raw_vp["rocket"])
+                            break
+                    except Exception:
+                        continue
+
+            if prior.get("as_of_date") == target_date.isoformat():
+                prior.setdefault("satellite_weight", ROCKET_V3_SATELLITE_WEIGHT)
+                prior.setdefault("params_version", ROCKET_V3_PARAMS_VERSION)
+                return prior
+
+            cash = float(prior.get("cash", ROCKET_V3_INITIAL_EQUITY))
+            cum_cash_yield = float(prior.get("cumulative_cash_yield_dollars", 0.0))
+            exposure_state = str(prior.get("exposure_state", "PILOT")).strip().upper() or "PILOT"
+            raw_positions = prior.get("open_positions", {})
+            open_positions: Dict[str, Dict[str, Any]] = (
+                {str(k).upper(): dict(v) for k, v in raw_positions.items() if isinstance(v, dict)}
+                if isinstance(raw_positions, dict)
+                else {}
+            )
+            closed_trades: List[Dict[str, Any]] = (
+                [dict(t) for t in prior.get("closed_trades", []) if isinstance(t, dict)]
+                if isinstance(prior.get("closed_trades"), list)
+                else []
+            )
+            pending_entries: List[Dict[str, Any]] = (
+                [dict(p) for p in prior.get("pending_entries", []) if isinstance(p, dict)]
+                if isinstance(prior.get("pending_entries"), list)
+                else []
+            )
+
+            # 2. Accrue PIT ^IRX cash yield (net of 9 bps SGOV ER) on idle cash
+            sgov_er = float(getattr(self.settings, "sgov_expense_ratio_annual", 0.0009))
+            if rocket_cfg.enable_cash_yield and cash > 0.0:
+                rate_provider = getattr(self, "cash_yield_rate_provider", None)
+                if rate_provider is None:
+                    rate_cache_path = Path(
+                        getattr(
+                            self.settings,
+                            "cash_yield_rate_cache_path",
+                            "data/reference/irx_daily.csv",
+                        )
+                    )
+                    if rate_cache_path.is_file():
+                        try:
+                            rate_provider = RiskFreeRateProvider.from_csv(rate_cache_path)
+                        except Exception:
+                            rate_provider = None
+                if rate_provider is not None:
+                    pit_yield = float(rate_provider.get_point_in_time_yield(target_date))
+                    interest = compute_daily_interest(cash, pit_yield, sgov_er)
+                    cash += interest
+                    cum_cash_yield += interest
+
+            # 3. Load Nasdaq-100 + QQQ/SPY OHLCV from market_repo (zero fallback to RUT_2000/SP_400)
+            nasdaq_tickers = self._resolve_rocket_v3_nasdaq_tickers()
+            load_symbols = sorted({"QQQ", "SPY", *nasdaq_tickers, *open_positions.keys()})
+            ohlcv_by_ticker: Dict[str, pd.DataFrame] = {}
+            for sym in load_symbols:
+                try:
+                    df = self.market_repo.load_ohlcv(
+                        sym,
+                        lookback_days=300,
+                        as_of_date=target_date,
+                    )
+                    if df is not None and not df.empty:
+                        ohlcv_by_ticker[sym] = df
+                except Exception:
+                    continue
+
+            def _bar_on_target(df: Optional[pd.DataFrame]) -> Optional[Dict[str, float]]:
+                if df is None or df.empty:
+                    return None
+                if isinstance(df.index, pd.DatetimeIndex):
+                    cutoff = pd.Timestamp(target_date)
+                    if df.index.tz is not None:
+                        cutoff = cutoff.tz_localize(df.index.tz)
+                    sub = df.loc[df.index.normalize() == cutoff.normalize()]
+                else:
+                    sub = df.loc[[idx == target_date for idx in df.index]]
+                if sub.empty:
+                    return None
+                row = sub.iloc[-1]
+                return {
+                    "open": float(row["Open"]),
+                    "high": float(row["High"]),
+                    "low": float(row["Low"]),
+                    "close": float(row["Close"]),
+                }
+
+            apply_slip = bool(getattr(self.settings, "apply_execution_slippage", True))
+            slip_bps = float(getattr(self.settings, "round_trip_slippage_bps", 15.0) or 15.0)
+            slip_frac = ((slip_bps / 2.0) / 10_000.0) if apply_slip else 0.0
+
+            # 4. Execute pending next_day_open entries from previous EOD
+            entered_today: Set[str] = set()
+            for pend in pending_entries:
+                ticker = str(pend.get("ticker", "")).strip().upper()
+                if not ticker or ticker in open_positions:
+                    continue
+                bar = _bar_on_target(ohlcv_by_ticker.get(ticker))
+                if bar is None or bar["open"] <= 0.0:
+                    continue
+                fill_px = round(bar["open"] * (1.0 + slip_frac), 4)
+                stop_px = engine.compute_initial_hard_stop(
+                    entry_price=fill_px,
+                    breakout_day_low=float(pend.get("breakout_day_low", bar["low"])),
+                    adr_20_dollars=float(pend.get("adr_20_dollars", 0.0)),
+                    cfg=rocket_cfg,
+                )
+                risk_per_share = fill_px - stop_px
+                if risk_per_share <= 0.0:
+                    continue
+                budget_risk = float(pend.get("risk_dollars_budget", 0.0))
+                max_notional = float(pend.get("max_slot_notional", cash))
+                shares = min(
+                    int(math.floor(budget_risk / risk_per_share)) if budget_risk > 0 else 0,
+                    int(math.floor(max_notional / fill_px)),
+                    int(math.floor(cash / fill_px)),
+                )
+                if shares < 1:
+                    continue
+                cash -= shares * fill_px
+                open_positions[ticker] = {
+                    "ticker": ticker,
+                    "entry_date": target_date.isoformat(),
+                    "entry_price": fill_px,
+                    "initial_shares": shares,
+                    "remaining_shares": shares,
+                    "initial_stop_price": stop_px,
+                    "active_stop_price": stop_px,
+                    "bars_held": 0,
+                    "leg1_taken": False,
+                    "leg1_realized_pnl": 0.0,
+                }
+                entered_today.add(ticker)
+
+            # 5. Evaluate Two-Leg Hybrid Exits (runner_trailing_sma=20)
+            runner_period = max(2, int(rocket_cfg.runner_trailing_sma))
+            for ticker in list(open_positions.keys()):
+                pdict = open_positions[ticker]
+                df_t = ohlcv_by_ticker.get(ticker)
+                bar = _bar_on_target(df_t)
+                if bar is None:
+                    continue
+                sliced = RocketLensEngine._slice_as_of(df_t, target_date)
+                runner_sma: Optional[float] = None
+                if len(sliced) >= runner_period:
+                    sma_val = float(sliced["Close"].astype(float).tail(runner_period).mean())
+                    if math.isfinite(sma_val):
+                        runner_sma = sma_val
+
+                next_bars = 1 if ticker in entered_today else int(pdict.get("bars_held", 0)) + 1
+                pos_obj = RocketPositionState(
+                    ticker=ticker,
+                    entry_date=date.fromisoformat(str(pdict.get("entry_date", target_date.isoformat()))[:10]),
+                    entry_price=float(pdict["entry_price"]),
+                    initial_shares=int(pdict["initial_shares"]),
+                    remaining_shares=int(pdict["remaining_shares"]),
+                    initial_stop_price=float(pdict["initial_stop_price"]),
+                    active_stop_price=float(pdict["active_stop_price"]),
+                    bars_held=int(pdict.get("bars_held", 0)),
+                    leg1_taken=bool(pdict.get("leg1_taken", False)),
+                )
+                decision = engine.evaluate_two_leg_exit(
+                    pos_obj,
+                    bar_open=bar["open"],
+                    bar_high=bar["high"],
+                    bar_low=bar["low"],
+                    bar_close=bar["close"],
+                    runner_sma=runner_sma,
+                    bars_held=next_bars,
+                )
+                if decision.action == "PARTIAL_EXIT_LEG1" and decision.exit_price is not None:
+                    net_exit = round(decision.exit_price * (1.0 - slip_frac), 4)
+                    cash += decision.shares_to_sell * net_exit
+                    part_pnl = (net_exit - pos_obj.entry_price) * decision.shares_to_sell
+                    pdict["leg1_realized_pnl"] = round(
+                        float(pdict.get("leg1_realized_pnl", 0.0)) + part_pnl, 2
+                    )
+                    if decision.remaining_shares <= 0:
+                        closed_trades.append(
+                            {
+                                "ticker": ticker,
+                                "entry_date": pos_obj.entry_date.isoformat(),
+                                "exit_date": target_date.isoformat(),
+                                "shares": pos_obj.initial_shares,
+                                "entry_price": pos_obj.entry_price,
+                                "exit_price": net_exit,
+                                "realized_pnl_dollars": pdict["leg1_realized_pnl"],
+                                "exit_reason": decision.exit_reason,
+                            }
+                        )
+                        del open_positions[ticker]
+                    else:
+                        pdict["remaining_shares"] = decision.remaining_shares
+                        pdict["active_stop_price"] = decision.new_active_stop_price
+                        pdict["bars_held"] = next_bars
+                        pdict["leg1_taken"] = True
+                elif decision.action in ("FULL_EXIT_STOP", "FULL_EXIT_RUNNER_SMA") and decision.exit_price is not None:
+                    net_exit = round(decision.exit_price * (1.0 - slip_frac), 4)
+                    cash += decision.shares_to_sell * net_exit
+                    final_pnl = (net_exit - pos_obj.entry_price) * decision.shares_to_sell
+                    total_pnl = float(pdict.get("leg1_realized_pnl", 0.0)) + final_pnl
+                    closed_trades.append(
+                        {
+                            "ticker": ticker,
+                            "entry_date": pos_obj.entry_date.isoformat(),
+                            "exit_date": target_date.isoformat(),
+                            "shares": pos_obj.initial_shares,
+                            "entry_price": pos_obj.entry_price,
+                            "exit_price": net_exit,
+                            "realized_pnl_dollars": round(total_pnl, 2),
+                            "exit_reason": decision.exit_reason,
+                        }
+                    )
+                    del open_positions[ticker]
+                else:
+                    pdict["active_stop_price"] = decision.new_active_stop_price
+                    pdict["bars_held"] = next_bars
+                    pdict["leg1_taken"] = decision.leg1_taken
+
+            # 6. Mark-to-market equity
+            invested_val = 0.0
+            for ticker, pdict in open_positions.items():
+                df_t = ohlcv_by_ticker.get(ticker)
+                sliced = RocketLensEngine._slice_as_of(df_t, target_date) if df_t is not None else pd.DataFrame()
+                px = (
+                    float(sliced["Close"].iloc[-1])
+                    if not sliced.empty and math.isfinite(float(sliced["Close"].iloc[-1]))
+                    else float(pdict["entry_price"])
+                )
+                invested_val += int(pdict["remaining_shares"]) * px
+            equity = round(cash + invested_val, 2)
+
+            # 7. Evaluate PROGRESSIVE_EXPOSURE state machine
+            pe_cfg = rocket_cfg.progressive_exposure
+            sma_p = int(pe_cfg.regime_sma_period)
+            confirm_d = int(pe_cfg.regime_confirm_days)
+            regime_closes: Dict[str, List[float]] = {}
+            regime_smas: Dict[str, List[float]] = {}
+            for sym in pe_cfg.regime_symbols:
+                sdf = ohlcv_by_ticker.get(sym)
+                if sdf is None or sdf.empty:
+                    continue
+                sliced = RocketLensEngine._slice_as_of(sdf, target_date)
+                if len(sliced) >= sma_p:
+                    c_ser = sliced["Close"].astype(float)
+                    s_ser = c_ser.rolling(window=sma_p, min_periods=sma_p).mean()
+                    tail_n = max(confirm_d, 1)
+                    c_tail = [float(v) for v in c_ser.tail(tail_n).tolist()]
+                    s_tail = [float(v) for v in s_ser.tail(tail_n).tolist()]
+                    if all(math.isfinite(v) for v in c_tail + s_tail):
+                        regime_closes[sym] = c_tail
+                        regime_smas[sym] = s_tail
+
+            has_be_trade = any(
+                bool(p.get("leg1_taken", False))
+                or float(p.get("active_stop_price", 0.0)) + 1e-9 >= float(p.get("entry_price", 0.0))
+                for p in open_positions.values()
+            )
+            prog_eval = evaluate_progressive_exposure(
+                current_state=exposure_state,  # type: ignore[arg-type]
+                config=pe_cfg,
+                regime_symbol_closes=regime_closes or None,
+                regime_symbol_smas=regime_smas or None,
+                closed_trades=closed_trades,
+                as_of_date=target_date + timedelta(days=1),
+                has_breakeven_open_trade=has_be_trade,
+            )
+            exposure_state = prog_eval.state
+
+            # 8. Screen Nasdaq-100 universe for next-session open pending entries
+            next_pending_entries: List[Dict[str, Any]] = []
+            remaining_slots = max(0, int(prog_eval.max_slots) - len(open_positions))
+            if remaining_slots > 0 and prog_eval.risk_scalar > 0.0 and ohlcv_by_ticker:
+                candidates = engine.screen_nasdaq_universe(
+                    ohlcv_by_ticker,
+                    as_of_date=target_date,
+                    benchmark_qqq_df=ohlcv_by_ticker.get("QQQ"),
+                    held_tickers=set(open_positions.keys()),
+                    exclude_symbols={"QQQ", "SPY", "QQQM", "SMH"},
+                )
+                risk_budget = equity * 0.01 * float(prog_eval.risk_scalar)
+                max_slot_notional = equity / float(prog_eval.max_slots)
+                for cand in candidates[:remaining_slots]:
+                    next_pending_entries.append(
+                        {
+                            "ticker": cand.ticker,
+                            "signal_date": target_date.isoformat(),
+                            "breakout_day_low": cand.breakout_day_low,
+                            "adr_20_dollars": cand.adr_20_dollars,
+                            "rs_rank_pct": cand.rs_rank_pct,
+                            "risk_dollars_budget": round(risk_budget, 2),
+                            "max_slot_notional": round(max_slot_notional, 2),
+                        }
+                    )
+
+            rocket_payload: Dict[str, Any] = {
+                "lens_id": "rocket",
+                "params_version": ROCKET_V3_PARAMS_VERSION,
+                "satellite_weight": ROCKET_V3_SATELLITE_WEIGHT,
+                "as_of_date": target_date.isoformat(),
+                "equity": equity,
+                "cash": round(cash, 2),
+                "exposure_state": exposure_state,
+                "max_slots": int(prog_eval.max_slots),
+                "risk_scalar": float(prog_eval.risk_scalar),
+                "open_positions": open_positions,
+                "open_positions_count": len(open_positions),
+                "closed_trades": closed_trades,
+                "closed_trades_count": len(closed_trades),
+                "pending_entries": next_pending_entries,
+                "cumulative_cash_yield_dollars": round(cum_cash_yield, 2),
+                "idle_cash_park_symbol": None,
+                "runner_trailing_sma": int(rocket_cfg.runner_trailing_sma),
+                "pilot_risk_scalar": float(pe_cfg.pilot_risk_scalar),
+                "full_risk_scalar": float(pe_cfg.full_risk_scalar),
+                "min_adr_pct_20d": float(rocket_cfg.min_adr_pct_20d),
+            }
+            self.logger.info(
+                f"[Rocket V3 EOD] date={target_date.isoformat()} state={exposure_state} "
+                f"equity=${equity:,.2f} cash=${cash:,.2f} open={len(open_positions)} "
+                f"pending={len(next_pending_entries)}"
+            )
+            return rocket_payload
+        except Exception as exc:
+            self.logger.error(
+                f"[Rocket V3 EOD] Isolated evaluation failed (Core lenses unaffected): {exc}",
+                exc_info=True,
+            )
+            return None
 
     def _upsert_daily_equity_curve_point(
         self,
@@ -1324,10 +1809,16 @@ class QuantPipelineOrchestrator:
         state_vp_path = data_dir / "state" / "virtual_portfolio.json"
         if not self.settings.virtual_portfolio_path.is_file() and state_vp_path.is_file():
             self.settings.virtual_portfolio_path.parent.mkdir(parents=True, exist_ok=True)
-            self.settings.virtual_portfolio_path.write_text(
-                state_vp_path.read_text(encoding="utf-8"),
-                encoding="utf-8",
-            )
+            raw_text = state_vp_path.read_text(encoding="utf-8")
+            try:
+                parsed_vp = json.loads(raw_text)
+                if isinstance(parsed_vp, dict) and "rocket" in parsed_vp:
+                    parsed_vp.pop("rocket", None)
+                    atomic_write_json(self.settings.virtual_portfolio_path, parsed_vp)
+                else:
+                    self.settings.virtual_portfolio_path.write_text(raw_text, encoding="utf-8")
+            except Exception:
+                self.settings.virtual_portfolio_path.write_text(raw_text, encoding="utf-8")
 
         state = self.state_repo.load_state()
         if self.settings.index_registry_path.is_file():

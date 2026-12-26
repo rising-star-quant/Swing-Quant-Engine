@@ -577,4 +577,114 @@ def test_idle_cash_park_exits_to_irx_cash_on_bear_regime() -> None:
     assert res["cash_yield_dollars"] > 0.0
 
 
+# ---------------------------------------------------------------------------
+# 5. Phase 1 EOD Promotion & GCS Payload Persistence Tests (Rocket V3)
+# ---------------------------------------------------------------------------
+
+
+def test_eod_persistence_includes_rocket_v3_in_portfolio_and_telemetry(tmp_path) -> None:
+    import json
+    from src.config import get_settings
+    from src.main import QuantPipelineOrchestrator
+    from src.schemas import MultiTenantStateStoreSchema
+
+    class _FakeMarketRepo:
+        def __init__(self, frames: Dict[str, pd.DataFrame]) -> None:
+            self._frames = frames
+
+        def load_ohlcv(self, ticker: str, lookback_days: int = 300, as_of_date=None):
+            return self._frames.get(str(ticker).upper())
+
+    class _FakeStateRepo:
+        def __init__(self) -> None:
+            self.saved = None
+
+        def save_state(self, state) -> None:
+            self.saved = state
+
+    frames = {
+        "QQQ": _make_df(100.0, 140.0),
+        "SPY": _make_df(100.0, 130.0),
+        "NVDA": _make_df(100.0, 220.0, breakout=True),
+    }
+    vp_path = tmp_path / "virtual_portfolio.json"
+    settings = get_settings().model_copy(
+        update={
+            "virtual_portfolio_path": vp_path,
+            "state_file_path": vp_path,
+        }
+    )
+    orch = QuantPipelineOrchestrator(
+        settings=settings,
+        market_repo=_FakeMarketRepo(frames),  # type: ignore[arg-type]
+        state_repo=_FakeStateRepo(),  # type: ignore[arg-type]
+    )
+    state = MultiTenantStateStoreSchema(epoch_id="EPOCH_TEST_ROCKET_EOD")
+
+    orch._persist_production_state_and_heartbeat(
+        state=state,
+        target_date=AS_OF,
+    )
+
+    state_vp = json.loads((tmp_path / "state" / "virtual_portfolio.json").read_text(encoding="utf-8"))
+    telemetry = json.loads((tmp_path / "state" / "eod_telemetry.json").read_text(encoding="utf-8"))
+
+    for payload in (state_vp, telemetry):
+        assert "rocket" in payload
+        r = payload["rocket"]
+        assert r["params_version"] == "rocket_v3"
+        assert r["satellite_weight"] == 0.15
+        assert r["exposure_state"] in ("CASH", "PILOT", "FULL")
+        assert isinstance(r["equity"], float) and r["equity"] > 0.0
+        assert isinstance(r["cash"], float) and r["cash"] >= 0.0
+        assert isinstance(r["open_positions"], dict)
+
+    assert state_vp["rocket"]["idle_cash_park_symbol"] is None
+    assert state_vp["rocket"]["runner_trailing_sma"] == 20
+    assert state_vp["rocket"]["pilot_risk_scalar"] == 0.75
+    assert state_vp["rocket"]["full_risk_scalar"] == 1.75
+    assert state_vp["rocket"]["min_adr_pct_20d"] == 3.0
+
+
+def test_eod_rocket_failure_does_not_abort_core_persistence(tmp_path, monkeypatch) -> None:
+    import json
+    from src.config import get_settings
+    from src.main import QuantPipelineOrchestrator
+    from src.schemas import MultiTenantStateStoreSchema
+
+    class _FakeStateRepo:
+        def __init__(self) -> None:
+            self.saved = False
+
+        def save_state(self, state) -> None:
+            self.saved = True
+
+    vp_path = tmp_path / "virtual_portfolio.json"
+    settings = get_settings().model_copy(
+        update={
+            "virtual_portfolio_path": vp_path,
+            "state_file_path": vp_path,
+        }
+    )
+    fake_repo = _FakeStateRepo()
+    orch = QuantPipelineOrchestrator(
+        settings=settings,
+        state_repo=fake_repo,  # type: ignore[arg-type]
+    )
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("simulated rocket crash")
+
+    monkeypatch.setattr(orch, "_resolve_rocket_v3_nasdaq_tickers", _boom)
+
+    state = MultiTenantStateStoreSchema(epoch_id="EPOCH_TEST_FAILSAFE")
+    orch._persist_production_state_and_heartbeat(state=state, target_date=AS_OF)
+
+    assert fake_repo.saved is True
+    telemetry = json.loads((tmp_path / "state" / "eod_telemetry.json").read_text(encoding="utf-8"))
+    assert telemetry["eod_status"] == "HEALTHY"
+    assert "rocket" not in telemetry
+
+
+
 
