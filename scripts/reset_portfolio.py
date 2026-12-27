@@ -11,7 +11,18 @@ from uuid import uuid4
 
 from src.config import EngineSettings
 from src.market_time import resolve_t0_date
-from src.schemas import MultiTenantStateStoreSchema, VirtualPortfolioLedgerSchema
+from src.schemas import (
+    LENS_PORTFOLIO_IDS,
+    MultiTenantStateStoreSchema,
+    VirtualPortfolioLedgerSchema,
+)
+
+UNIFIED_SLEEVE_WEIGHTS: dict[str, float] = {
+    "balanced": 0.45,
+    "trend_rider": 0.40,
+    "rocket": 0.15,
+    "sniper": 0.0,
+}
 
 
 def execute_portfolio_epoch_reset(
@@ -44,18 +55,22 @@ def execute_portfolio_epoch_reset(
         ("balanced", "Balanced Shadow Portfolio", 0.06),
         ("trend_rider", "Pure Trend Rider Shadow Portfolio", 0.06),
     ]
-    reset_profiles = [p[0] for p in profiles_spec]
+    reset_profiles = [p[0] for p in profiles_spec] + ["rocket"]
+    rocket_equity = round(initial_cash * UNIFIED_SLEEVE_WEIGHTS["rocket"], 2)
 
     if not dry_run:
         tenant_portfolios: dict[str, VirtualPortfolioLedgerSchema] = {}
         for lens_id, display_name, heat_cap in profiles_spec:
-            tenant_portfolios[lens_id] = VirtualPortfolioLedgerSchema(
+            lens_uuid = LENS_PORTFOLIO_IDS[lens_id]  # type: ignore[index]
+            lens_equity = round(initial_cash * UNIFIED_SLEEVE_WEIGHTS[lens_id], 2)
+            tenant_portfolios[str(lens_uuid)] = VirtualPortfolioLedgerSchema(
+                portfolio_id=lens_uuid,
                 user_id=uuid4(),
                 portfolio_name=display_name,
                 lens_id=lens_id,
                 as_of_date=as_of_date_obj,
-                cash_balance=initial_cash,
-                total_equity=initial_cash,
+                cash_balance=lens_equity,
+                total_equity=lens_equity,
                 max_portfolio_heat_pct=heat_cap,
             )
 
@@ -66,17 +81,37 @@ def execute_portfolio_epoch_reset(
             tenant_portfolios=tenant_portfolios,
         )
 
+        payload: dict[str, Any] = state_store.model_dump(mode="json")
+        payload["rocket"] = {
+            "lens_id": "rocket",
+            "as_of_date": as_of_date_str,
+            "equity": rocket_equity,
+            "cash": rocket_equity,
+            "open_positions": {},
+            "open_positions_count": 0,
+            "exposure_state": "PILOT",
+            "satellite_weight": UNIFIED_SLEEVE_WEIGHTS["rocket"],
+            "params_version": "rocket_v3",
+            "closed_trades": [],
+            "pending_entries": [],
+            "cumulative_cash_yield_dollars": 0.0,
+        }
+
         target_path = Path(state_file)
         target_path.parent.mkdir(parents=True, exist_ok=True)
+        serialized = json.dumps(payload, indent=2)
         tmp_path = target_path.with_suffix(".tmp")
-        tmp_path.write_text(
-            json.dumps(state_store.model_dump(mode="json"), indent=2),
-            encoding="utf-8",
-        )
+        tmp_path.write_text(serialized, encoding="utf-8")
         tmp_path.replace(target_path)
 
-        summary_state_path = Path("data/state/state.json")
-        summary_state_path.parent.mkdir(parents=True, exist_ok=True)
+        mirrored_state_dir = target_path.parent / "state"
+        mirrored_state_dir.mkdir(parents=True, exist_ok=True)
+        mirrored_vp_path = mirrored_state_dir / "virtual_portfolio.json"
+        mirrored_tmp = mirrored_vp_path.with_suffix(".tmp")
+        mirrored_tmp.write_text(serialized, encoding="utf-8")
+        mirrored_tmp.replace(mirrored_vp_path)
+
+        summary_state_path = mirrored_state_dir / "state.json"
         summary_state_path.write_text(
             json.dumps(
                 {
@@ -95,11 +130,18 @@ def execute_portfolio_epoch_reset(
         )
 
     return {
+        "epoch_id": epoch_alias.strip()[:64] or "EPOCH_001",
         "epoch_alias": epoch_alias,
         "reset_timestamp_utc": reset_timestamp_utc,
         "as_of_date": as_of_date_str,
         "dry_run": dry_run,
         "profiles_reset": reset_profiles,
+        "sleeve_equities": {
+            "balanced": round(initial_cash * UNIFIED_SLEEVE_WEIGHTS["balanced"], 2),
+            "trend_rider": round(initial_cash * UNIFIED_SLEEVE_WEIGHTS["trend_rider"], 2),
+            "rocket": rocket_equity,
+            "sniper": round(initial_cash * UNIFIED_SLEEVE_WEIGHTS["sniper"], 2),
+        },
     }
 
 

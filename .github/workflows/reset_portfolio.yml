@@ -170,9 +170,20 @@ jobs:
 
       - name: Upload Reset Portfolio State to GCS
         if: ${{ success() }}
+        env:
+          SIRIX_CLOUD_RUN_URL: ${{ vars.SIRIX_CLOUD_RUN_URL || secrets.SIRIX_CLOUD_RUN_URL }}
+          INTERNAL_SCHEDULER_TOKEN: ${{ secrets.INTERNAL_SCHEDULER_TOKEN }}
         run: |
           test -f data/virtual_portfolio.json
+          test -f data/state/virtual_portfolio.json
           gcloud storage cp data/virtual_portfolio.json gs://sirix-portfolio-data-rising-star/virtual_portfolio.json
+          gcloud storage cp data/state/virtual_portfolio.json gs://sirix-portfolio-data-rising-star/state/virtual_portfolio.json
+          if [ -n "${SIRIX_CLOUD_RUN_URL}" ] && [ -n "${INTERNAL_SCHEDULER_TOKEN}" ]; then
+            curl -fsS -X POST "${SIRIX_CLOUD_RUN_URL%/}/api/v1/internal/invalidate-cache" \
+              -H "X-SIRIX-Internal-Token: ${INTERNAL_SCHEDULER_TOKEN}" \
+              -H "Content-Type: application/json" \
+              -d '{"reason":"epoch_reset"}' || echo "::warning::Cache invalidation call returned non-2xx"
+          fi
           
       - name: Publish Epoch Reset Summary
         if: ${{ success() }}

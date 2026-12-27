@@ -3030,6 +3030,23 @@ class QuantPipelineOrchestrator:
                     }
                 ]
                 virtual_portfolio_dict = json.loads(reset_state.model_dump_json())
+                rocket_reset_equity = round(
+                    clean_equity * UNIFIED_SLEEVE_WEIGHTS["rocket"], 2
+                )
+                virtual_portfolio_dict["rocket"] = {
+                    "lens_id": "rocket",
+                    "as_of_date": target_date.isoformat(),
+                    "equity": rocket_reset_equity,
+                    "cash": rocket_reset_equity,
+                    "open_positions": {},
+                    "open_positions_count": 0,
+                    "exposure_state": "PILOT",
+                    "satellite_weight": ROCKET_V3_SATELLITE_WEIGHT,
+                    "params_version": ROCKET_V3_PARAMS_VERSION,
+                    "closed_trades": [],
+                    "pending_entries": [],
+                    "cumulative_cash_yield_dollars": 0.0,
+                }
 
                 self._sync_canonical_state_to_gcs(
                     virtual_portfolio_payload=virtual_portfolio_dict,
