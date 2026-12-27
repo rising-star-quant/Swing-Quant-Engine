@@ -184,6 +184,7 @@ DEFAULT_REBALANCE_TARGET_WEIGHTS: Dict[str, float] = {
     "trend_rider": 0.40,
     "rocket": 0.15,
 }
+VIRTUAL_PORTFOLIO_BASELINE_ILS: float = 100_000.0
 REBALANCE_DRIFT_ALERT_THRESHOLD: float = 0.05
 
 
@@ -191,7 +192,6 @@ class RebalanceRequestContract(BaseModel):
     mode: Literal["periodic", "deposit"] = "periodic"
     deposit_amount: float = Field(default=0.0, ge=0.0)
     target_weights: Optional[Dict[str, float]] = None
-    current_values: Optional[Dict[str, float]] = None
 
     @field_validator("target_weights")
     @classmethod
@@ -212,22 +212,6 @@ class RebalanceRequestContract(BaseModel):
         total_w = sum(cleaned.values())
         if abs(total_w - 1.0) > 1e-4:
             raise ValueError(f"target_weights must sum to 1.0 (got {total_w:.6f}).")
-        return cleaned
-
-    @field_validator("current_values")
-    @classmethod
-    def validate_current_values(
-        cls, v: Optional[Dict[str, float]]
-    ) -> Optional[Dict[str, float]]:
-        if v is None:
-            return None
-        cleaned: Dict[str, float] = {}
-        for k, val in v.items():
-            key = str(k).strip().lower()
-            vf = float(val)
-            if vf < 0.0:
-                raise ValueError(f"current_values['{key}'] must be >= 0.")
-            cleaned[key] = vf
         return cleaned
 
 
@@ -3261,26 +3245,27 @@ async def calculate_portfolio_rebalance(
     )
     sleeve_names = list(weights.keys())
 
-    # Resolve current sleeve values (manual overrides or live GCS virtual_portfolio.json)
+    # Resolve pure virtual portfolio sleeve values strictly from GCS virtual_portfolio.json
+    # (falls back to the 100,000 ILS baseline split: 45k balanced / 40k trend_rider / 15k rocket)
     values: Dict[str, float] = {}
-    if payload.current_values is not None:
-        for s in sleeve_names:
-            values[s] = round(float(payload.current_values.get(s, 0.0)), 2)
-    else:
-        vp_doc = storage.read_root_json("state/virtual_portfolio.json")
-        rocket_state = _extract_rocket_lens_state(storage, vp_doc)
-        for s in sleeve_names:
-            if s == "rocket":
-                values[s] = round(float(rocket_state.equity), 2) if rocket_state is not None else 0.0
-            elif s in STYLE_LENS_ORDER:
-                ledger, _ = _extract_lens_ledger(vp_doc, s)  # type: ignore[arg-type]
-                if ledger is not None:
-                    eq = float(ledger.get("total_equity") or ledger.get("cash_balance") or 0.0)
-                    values[s] = round(max(0.0, eq), 2)
-                else:
-                    values[s] = 0.0
+    vp_doc = storage.read_root_json("state/virtual_portfolio.json")
+    rocket_state = _extract_rocket_lens_state(storage, vp_doc)
+    for s in sleeve_names:
+        if s == "rocket":
+            values[s] = round(float(rocket_state.equity), 2) if rocket_state is not None else 0.0
+        elif s in STYLE_LENS_ORDER:
+            ledger, _ = _extract_lens_ledger(vp_doc, s)  # type: ignore[arg-type]
+            if ledger is not None:
+                eq = float(ledger.get("total_equity") or ledger.get("cash_balance") or 0.0)
+                values[s] = round(max(0.0, eq), 2)
             else:
                 values[s] = 0.0
+        else:
+            values[s] = 0.0
+
+    if sum(values.values()) <= 0.0:
+        for s in sleeve_names:
+            values[s] = round(VIRTUAL_PORTFOLIO_BASELINE_ILS * weights[s], 2)
 
     total_equity = round(sum(values.values()), 2)
     effective_deposit = round(float(payload.deposit_amount), 2) if payload.mode == "deposit" else 0.0

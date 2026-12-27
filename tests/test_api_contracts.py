@@ -1102,17 +1102,27 @@ def test_rebalance_periodic_mode_net_cash_change_is_zero(
     token = _login_for_tier(client, "trader@sirix.quant")
     headers = {"Authorization": f"Bearer {token}"}
 
+    vp = _sample_v2_desk_virtual_portfolio()
+    for ledger in vp["tenant_portfolios"].values():
+        if ledger.get("lens_id") == "balanced":
+            ledger["total_equity"] = 60_000.0
+        elif ledger.get("lens_id") == "trend_rider":
+            ledger["total_equity"] = 30_000.0
+    vp["rocket"] = {
+        "equity": 10_000.0,
+        "cash": 10_000.0,
+        "exposure_state": "PILOT",
+        "open_positions": {},
+        "open_positions_count": 0,
+        "satellite_weight": 0.15,
+        "params_version": "rocket_v3",
+    }
+    isolated_storage.write_root_json("state/virtual_portfolio.json", vp)
+
     resp = client.post(
         "/api/v1/rebalance",
         headers=headers,
-        json={
-            "mode": "periodic",
-            "current_values": {
-                "balanced": 60_000.0,
-                "trend_rider": 30_000.0,
-                "rocket": 10_000.0,
-            },
-        },
+        json={"mode": "periodic"},
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()
@@ -1122,7 +1132,6 @@ def test_rebalance_periodic_mode_net_cash_change_is_zero(
     assert body["deposit_amount"] == 0.0
 
     sleeves = {s["sleeve"]: s for s in body["sleeves"]}
-    # Net cash change across all sleeves MUST sum to 0
     assert round(sum(s["amount"] for s in body["sleeves"]), 2) == 0.0
     assert sleeves["balanced"]["action"] == "SELL"
     assert sleeves["balanced"]["amount"] == -15_000.0
@@ -1142,20 +1151,27 @@ def test_rebalance_deposit_mode_zero_sells_and_underweight_only(
     token = _login_for_tier(client, "trader@sirix.quant")
     headers = {"Authorization": f"Bearer {token}"}
 
-    # balanced is heavily overweight (60k vs 45% of 110k = 49.5k) -> must get HOLD (0)
-    # trend_rider deficit = 44k - 30k = 14k; rocket deficit = 16.5k - 10k = 6.5k
+    vp = _sample_v2_desk_virtual_portfolio()
+    for ledger in vp["tenant_portfolios"].values():
+        if ledger.get("lens_id") == "balanced":
+            ledger["total_equity"] = 60_000.0
+        elif ledger.get("lens_id") == "trend_rider":
+            ledger["total_equity"] = 30_000.0
+    vp["rocket"] = {
+        "equity": 10_000.0,
+        "cash": 10_000.0,
+        "exposure_state": "PILOT",
+        "open_positions": {},
+        "open_positions_count": 0,
+        "satellite_weight": 0.15,
+        "params_version": "rocket_v3",
+    }
+    isolated_storage.write_root_json("state/virtual_portfolio.json", vp)
+
     resp = client.post(
         "/api/v1/rebalance",
         headers=headers,
-        json={
-            "mode": "deposit",
-            "deposit_amount": 10_000.0,
-            "current_values": {
-                "balanced": 60_000.0,
-                "trend_rider": 30_000.0,
-                "rocket": 10_000.0,
-            },
-        },
+        json={"mode": "deposit", "deposit_amount": 10_000.0},
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()
