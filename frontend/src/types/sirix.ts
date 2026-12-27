@@ -463,6 +463,36 @@ export interface DeskResponse {
   rocket?: RocketLensState | null;
 }
 
+export type RebalanceMode = 'periodic' | 'deposit';
+export type RebalanceAction = 'BUY' | 'SELL' | 'HOLD';
+
+export interface RebalanceRequest {
+  mode: RebalanceMode;
+  deposit_amount?: number;
+  target_weights?: Record<string, number>;
+  current_values?: Record<string, number>;
+}
+
+export interface RebalanceSleeveResult {
+  sleeve: string;
+  current_value: number;
+  current_pct: number;
+  target_pct: number;
+  drift_pct: number;
+  drift_alert: boolean;
+  action: RebalanceAction;
+  amount: number;
+}
+
+export interface RebalanceResponse {
+  mode: RebalanceMode;
+  total_equity: number;
+  new_total: number;
+  deposit_amount: number;
+  drift_threshold_pct: number;
+  sleeves: RebalanceSleeveResult[];
+}
+
 /* ==========================================================================
    6. User Preferences & Risk Guardrails (GET / PATCH /api/v1/preferences)
    ========================================================================== */

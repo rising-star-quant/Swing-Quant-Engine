@@ -1095,6 +1095,85 @@ def test_rocket_lens_gracefully_null_on_legacy_state(
     assert rocket_resp.json() is None
 
 
+def test_rebalance_periodic_mode_net_cash_change_is_zero(
+    client: TestClient,
+    isolated_storage: StateStorageAdapter,
+) -> None:
+    token = _login_for_tier(client, "trader@sirix.quant")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    resp = client.post(
+        "/api/v1/rebalance",
+        headers=headers,
+        json={
+            "mode": "periodic",
+            "current_values": {
+                "balanced": 60_000.0,
+                "trend_rider": 30_000.0,
+                "rocket": 10_000.0,
+            },
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["mode"] == "periodic"
+    assert body["total_equity"] == 100_000.0
+    assert body["new_total"] == 100_000.0
+    assert body["deposit_amount"] == 0.0
+
+    sleeves = {s["sleeve"]: s for s in body["sleeves"]}
+    # Net cash change across all sleeves MUST sum to 0
+    assert round(sum(s["amount"] for s in body["sleeves"]), 2) == 0.0
+    assert sleeves["balanced"]["action"] == "SELL"
+    assert sleeves["balanced"]["amount"] == -15_000.0
+    assert sleeves["balanced"]["drift_alert"] is True
+    assert sleeves["trend_rider"]["action"] == "BUY"
+    assert sleeves["trend_rider"]["amount"] == 10_000.0
+    assert sleeves["trend_rider"]["drift_alert"] is True
+    assert sleeves["rocket"]["action"] == "BUY"
+    assert sleeves["rocket"]["amount"] == 5_000.0
+    assert sleeves["rocket"]["drift_alert"] is True
+
+
+def test_rebalance_deposit_mode_zero_sells_and_underweight_only(
+    client: TestClient,
+    isolated_storage: StateStorageAdapter,
+) -> None:
+    token = _login_for_tier(client, "trader@sirix.quant")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # balanced is heavily overweight (60k vs 45% of 110k = 49.5k) -> must get HOLD (0)
+    # trend_rider deficit = 44k - 30k = 14k; rocket deficit = 16.5k - 10k = 6.5k
+    resp = client.post(
+        "/api/v1/rebalance",
+        headers=headers,
+        json={
+            "mode": "deposit",
+            "deposit_amount": 10_000.0,
+            "current_values": {
+                "balanced": 60_000.0,
+                "trend_rider": 30_000.0,
+                "rocket": 10_000.0,
+            },
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["mode"] == "deposit"
+    assert body["total_equity"] == 100_000.0
+    assert body["new_total"] == 110_000.0
+    assert body["deposit_amount"] == 10_000.0
+
+    sleeves = {s["sleeve"]: s for s in body["sleeves"]}
+    assert all(s["action"] != "SELL" and s["amount"] >= 0.0 for s in body["sleeves"])
+    assert sleeves["balanced"]["action"] == "HOLD"
+    assert sleeves["balanced"]["amount"] == 0.0
+    assert sleeves["trend_rider"]["action"] == "BUY"
+    assert sleeves["rocket"]["action"] == "BUY"
+    assert round(sum(s["amount"] for s in body["sleeves"]), 2) == 10_000.0
+
+
+
 
 
 

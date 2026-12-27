@@ -18,6 +18,7 @@ import { TodayOrdersZone } from './TodayOrdersZone';
 import { MultiLensChart } from './MultiLensChart';
 import { LensPortfolioList } from './LensPortfolioList';
 import { RocketLensPanel } from './RocketLensPanel';
+import { RebalanceCalculator } from './RebalanceCalculator';
 
 interface HomeDeskViewProps {
   desk: DeskResponse | null;
@@ -197,6 +198,9 @@ export const HomeDeskView: React.FC<HomeDeskViewProps> = ({
           </div>
         </>
       )}
+
+      {/* 5. Dual-Mode Rebalance Calculator (Read-Only, F04.X) */}
+      <RebalanceCalculator />
     </div>
   );
 };

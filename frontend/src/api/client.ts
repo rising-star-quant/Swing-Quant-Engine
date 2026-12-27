@@ -29,6 +29,8 @@ import {
   UniverseCode,
   UserPreferencesResponse,
   UserPreferencesUpdateRequest,
+  RebalanceRequest,
+  RebalanceResponse,
 } from '../types/sirix';
 import { buildApiUrl, RUNTIME_CONFIG } from '../config/runtimeConfig';
 import { formatNyTradingDate } from '../utils/marketTime';
@@ -2215,6 +2217,74 @@ export class SirixApiClient {
     const normalized = this.normalizePreferencesPayload(raw);
     saveSnapshotCache('user_prefs', normalized);
     return normalized;
+  }
+
+  /* ------------------------------------------------------------------------
+     7. Dual-Mode Rebalance Calculator (POST /api/v1/rebalance — F04.X)
+     ------------------------------------------------------------------------ */
+  public async calculateRebalance(req: RebalanceRequest): Promise<RebalanceResponse> {
+    if (this.isExplicitSandboxSession()) {
+      const weights = req.target_weights ?? {
+        balanced: 0.45,
+        trend_rider: 0.4,
+        rocket: 0.15,
+      };
+      const values: Record<string, number> = req.current_values ?? {
+        balanced: 108450.25,
+        trend_rider: 111240.8,
+        rocket: 32500.0,
+      };
+      const keys = Object.keys(weights);
+      const totalEquity = Number(
+        keys.reduce((acc, k) => acc + Number(values[k] ?? 0), 0).toFixed(2)
+      );
+      const deposit = req.mode === 'deposit' ? Math.max(0, Number(req.deposit_amount ?? 0)) : 0;
+      const newTotal = Number((totalEquity + deposit).toFixed(2));
+      const deficits: Record<string, number> = {};
+      let sumDef = 0;
+      for (const k of keys) {
+        const d = Math.max(0, newTotal * weights[k] - Number(values[k] ?? 0));
+        deficits[k] = d;
+        sumDef += d;
+      }
+      const sleeves = keys.map((k) => {
+        const cur = Number(values[k] ?? 0);
+        const curPct = totalEquity > 0 ? cur / totalEquity : 0;
+        const tgtPct = weights[k];
+        const drift = curPct - tgtPct;
+        let amt = 0;
+        if (req.mode === 'periodic') {
+          amt = Number((totalEquity * tgtPct - cur).toFixed(2));
+        } else if (deposit > 0 && sumDef > 1e-9 && deficits[k] > 0) {
+          amt = Number(((deposit * deficits[k]) / sumDef).toFixed(2));
+        }
+        const action: 'BUY' | 'SELL' | 'HOLD' =
+          amt > 0.005 ? 'BUY' : amt < -0.005 ? 'SELL' : 'HOLD';
+        return {
+          sleeve: k,
+          current_value: cur,
+          current_pct: Number(curPct.toFixed(6)),
+          target_pct: Number(tgtPct.toFixed(6)),
+          drift_pct: Number(drift.toFixed(6)),
+          drift_alert: Math.abs(drift) >= 0.05 - 1e-9,
+          action,
+          amount: action === 'HOLD' ? 0 : amt,
+        };
+      });
+      return {
+        mode: req.mode,
+        total_equity: totalEquity,
+        new_total: newTotal,
+        deposit_amount: deposit,
+        drift_threshold_pct: 0.05,
+        sleeves,
+      };
+    }
+
+    return this.requestWithAuth<RebalanceResponse>('/api/v1/rebalance', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
   }
 }
 

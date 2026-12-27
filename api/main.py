@@ -179,6 +179,78 @@ class RocketLensStateDTO(BaseModel):
     closed_trades_count: Optional[int] = None
 
 
+DEFAULT_REBALANCE_TARGET_WEIGHTS: Dict[str, float] = {
+    "balanced": 0.45,
+    "trend_rider": 0.40,
+    "rocket": 0.15,
+}
+REBALANCE_DRIFT_ALERT_THRESHOLD: float = 0.05
+
+
+class RebalanceRequestContract(BaseModel):
+    mode: Literal["periodic", "deposit"] = "periodic"
+    deposit_amount: float = Field(default=0.0, ge=0.0)
+    target_weights: Optional[Dict[str, float]] = None
+    current_values: Optional[Dict[str, float]] = None
+
+    @field_validator("target_weights")
+    @classmethod
+    def validate_target_weights(
+        cls, v: Optional[Dict[str, float]]
+    ) -> Optional[Dict[str, float]]:
+        if v is None:
+            return None
+        if not v:
+            raise ValueError("target_weights must not be empty.")
+        cleaned: Dict[str, float] = {}
+        for k, w in v.items():
+            key = str(k).strip().lower()
+            wf = float(w)
+            if not key or wf < 0.0:
+                raise ValueError("target_weights keys must be non-empty and weights >= 0.")
+            cleaned[key] = wf
+        total_w = sum(cleaned.values())
+        if abs(total_w - 1.0) > 1e-4:
+            raise ValueError(f"target_weights must sum to 1.0 (got {total_w:.6f}).")
+        return cleaned
+
+    @field_validator("current_values")
+    @classmethod
+    def validate_current_values(
+        cls, v: Optional[Dict[str, float]]
+    ) -> Optional[Dict[str, float]]:
+        if v is None:
+            return None
+        cleaned: Dict[str, float] = {}
+        for k, val in v.items():
+            key = str(k).strip().lower()
+            vf = float(val)
+            if vf < 0.0:
+                raise ValueError(f"current_values['{key}'] must be >= 0.")
+            cleaned[key] = vf
+        return cleaned
+
+
+class RebalanceSleeveResultDTO(BaseModel):
+    sleeve: str
+    current_value: float
+    current_pct: float
+    target_pct: float
+    drift_pct: float
+    drift_alert: bool
+    action: Literal["BUY", "SELL", "HOLD"]
+    amount: float
+
+
+class RebalanceResponseContract(BaseModel):
+    mode: Literal["periodic", "deposit"]
+    total_equity: float
+    new_total: float
+    deposit_amount: float
+    drift_threshold_pct: float = REBALANCE_DRIFT_ALERT_THRESHOLD
+    sleeves: List[RebalanceSleeveResultDTO]
+
+
 class PortfolioOverviewResponseContract(BaseModel):
     as_of_eod: str
     market_status: Literal["OPEN", "CLOSED"] = "CLOSED"
@@ -3168,6 +3240,120 @@ async def get_rocket_lens_state(
     """
     vp_doc = storage.read_root_json("state/virtual_portfolio.json")
     return _extract_rocket_lens_state(storage, vp_doc)
+
+
+@v1_router.post("/api/v1/rebalance", response_model=RebalanceResponseContract)
+async def calculate_portfolio_rebalance(
+    payload: RebalanceRequestContract,
+    current_user: CurrentUserClaims = Depends(get_current_user),
+    storage: StateStorageAdapter = Depends(get_storage_adapter),
+) -> RebalanceResponseContract:
+    """
+    Read-only Dual-Mode Rebalance Calculator (PRD F04.X / E3.X).
+    - `periodic`: percentage-based rebalance (sum of actions == 0).
+    - `deposit`: zero-sell, tax-aware cash-flow allocation across positive deficits
+      (SELL == 0 for all sleeves; sum of BUY == deposit_amount).
+    """
+    weights: Dict[str, float] = (
+        dict(payload.target_weights)
+        if payload.target_weights is not None
+        else dict(DEFAULT_REBALANCE_TARGET_WEIGHTS)
+    )
+    sleeve_names = list(weights.keys())
+
+    # Resolve current sleeve values (manual overrides or live GCS virtual_portfolio.json)
+    values: Dict[str, float] = {}
+    if payload.current_values is not None:
+        for s in sleeve_names:
+            values[s] = round(float(payload.current_values.get(s, 0.0)), 2)
+    else:
+        vp_doc = storage.read_root_json("state/virtual_portfolio.json")
+        rocket_state = _extract_rocket_lens_state(storage, vp_doc)
+        for s in sleeve_names:
+            if s == "rocket":
+                values[s] = round(float(rocket_state.equity), 2) if rocket_state is not None else 0.0
+            elif s in STYLE_LENS_ORDER:
+                ledger, _ = _extract_lens_ledger(vp_doc, s)  # type: ignore[arg-type]
+                if ledger is not None:
+                    eq = float(ledger.get("total_equity") or ledger.get("cash_balance") or 0.0)
+                    values[s] = round(max(0.0, eq), 2)
+                else:
+                    values[s] = 0.0
+            else:
+                values[s] = 0.0
+
+    total_equity = round(sum(values.values()), 2)
+    effective_deposit = round(float(payload.deposit_amount), 2) if payload.mode == "deposit" else 0.0
+    new_total = round(total_equity + effective_deposit, 2)
+
+    raw_actions: Dict[str, float] = {}
+    if payload.mode == "periodic":
+        for s in sleeve_names:
+            target_val = total_equity * weights[s]
+            raw_actions[s] = round(target_val - values[s], 2)
+        # Preserve exact net-zero sum invariant after 2-decimal rounding
+        residual = round(sum(raw_actions.values()), 2)
+        if abs(residual) >= 0.01 and sleeve_names:
+            anchor = max(sleeve_names, key=lambda k: abs(raw_actions[k]))
+            raw_actions[anchor] = round(raw_actions[anchor] - residual, 2)
+    else:
+        deficits: Dict[str, float] = {
+            s: max(0.0, (new_total * weights[s]) - values[s]) for s in sleeve_names
+        }
+        sum_deficits = sum(deficits.values())
+        if effective_deposit > 0.0 and sum_deficits > 1e-9:
+            for s in sleeve_names:
+                raw_actions[s] = (
+                    round(effective_deposit * (deficits[s] / sum_deficits), 2)
+                    if deficits[s] > 0.0
+                    else 0.0
+                )
+            # Preserve exact sum(BUY) == deposit_amount invariant after 2-decimal rounding
+            pos_sleeves = [s for s in sleeve_names if deficits[s] > 0.0]
+            residual = round(effective_deposit - sum(raw_actions.values()), 2)
+            if abs(residual) >= 0.01 and pos_sleeves:
+                anchor = max(pos_sleeves, key=lambda k: deficits[k])
+                raw_actions[anchor] = round(max(0.0, raw_actions[anchor] + residual), 2)
+        else:
+            for s in sleeve_names:
+                raw_actions[s] = 0.0
+
+    sleeve_results: List[RebalanceSleeveResultDTO] = []
+    for s in sleeve_names:
+        cur_val = values[s]
+        cur_pct = round(cur_val / total_equity, 6) if total_equity > 0.0 else 0.0
+        tgt_pct = round(weights[s], 6)
+        drift_pct = round(cur_pct - tgt_pct, 6)
+        drift_alert = bool(abs(drift_pct) >= REBALANCE_DRIFT_ALERT_THRESHOLD - 1e-9)
+        amt = raw_actions[s]
+        if amt > 0.005:
+            action: Literal["BUY", "SELL", "HOLD"] = "BUY"
+        elif amt < -0.005:
+            action = "SELL"
+        else:
+            action = "HOLD"
+            amt = 0.0
+        sleeve_results.append(
+            RebalanceSleeveResultDTO(
+                sleeve=s,
+                current_value=cur_val,
+                current_pct=cur_pct,
+                target_pct=tgt_pct,
+                drift_pct=drift_pct,
+                drift_alert=drift_alert,
+                action=action,
+                amount=amt,
+            )
+        )
+
+    return RebalanceResponseContract(
+        mode=payload.mode,
+        total_equity=total_equity,
+        new_total=new_total,
+        deposit_amount=effective_deposit,
+        drift_threshold_pct=REBALANCE_DRIFT_ALERT_THRESHOLD,
+        sleeves=sleeve_results,
+    )
 
 
 @v1_router.get("/api/v1/preferences", response_model=UserPreferencesContract)
