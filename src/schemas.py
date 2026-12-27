@@ -1186,7 +1186,7 @@ class VirtualPortfolioLedgerSchema(BaseModel):
     )
     total_equity: float = Field(
         default=100_000.0,
-        gt=0.0,
+        ge=0.0,
         description="Total mark-to-market Net Asset Value (cash_balance + open positions market value)",
     )
     peak_equity: Optional[float] = Field(

@@ -169,7 +169,13 @@ except ImportError:
 
 ROCKET_V3_PARAMS_VERSION: str = "rocket_v3"
 ROCKET_V3_SATELLITE_WEIGHT: float = 0.15
-ROCKET_V3_INITIAL_EQUITY: float = 100_000.0
+ROCKET_V3_INITIAL_EQUITY: float = 15_000.0
+UNIFIED_SLEEVE_WEIGHTS: Dict[str, float] = {
+    "balanced": 0.45,
+    "trend_rider": 0.40,
+    "rocket": 0.15,
+    "sniper": 0.0,
+}
 ROCKET_V3_NASDAQ_100_UNIVERSE: Tuple[str, ...] = (
     "AAPL", "MSFT", "NVDA", "AVGO", "AMZN", "META", "TSLA", "GOOGL", "GOOG", "COST",
     "NFLX", "AMD", "PLTR", "APP", "LIN", "TMUS", "CSCO", "ISRG", "PEP", "INTU",
@@ -840,9 +846,15 @@ class QuantPipelineOrchestrator:
             initial_equity=100_000.0,
             subscribed_indices=active_index_ids,
         )
-        updated_portfolios: Dict[UUID, VirtualPortfolioLedgerSchema] = {
-            ledger.portfolio_id: ledger for ledger in parliament_map.values()
-        }
+        updated_portfolios: Dict[UUID, VirtualPortfolioLedgerSchema] = {}
+        for lid, ledger in parliament_map.items():
+            sleeve_equity = round(100_000.0 * UNIFIED_SLEEVE_WEIGHTS.get(lid, 0.0), 2)
+            updated_portfolios[ledger.portfolio_id] = ledger.model_copy(
+                update={
+                    "cash_balance": sleeve_equity,
+                    "total_equity": sleeve_equity,
+                }
+            )
 
         initialized_state = MultiTenantStateStoreSchema(
             schema_version=state.schema_version,
@@ -2935,14 +2947,17 @@ class QuantPipelineOrchestrator:
                     if existing_lens is not None
                     else DEFAULT_ADMIN_USER_ID
                 )
+                lens_equity = round(
+                    clean_equity * UNIFIED_SLEEVE_WEIGHTS.get(lens_id, 0.0), 2
+                )
                 reset_portfolios[lens_uuid] = VirtualPortfolioLedgerSchema(
                     portfolio_id=lens_uuid,
                     user_id=owner_uid,
                     portfolio_name=policy.display_name,
                     lens_id=lens_id,
                     as_of_date=target_date,
-                    cash_balance=clean_equity,
-                    total_equity=clean_equity,
+                    cash_balance=lens_equity,
+                    total_equity=lens_equity,
                     max_portfolio_heat_pct=policy.max_portfolio_heat_fraction,
                     max_concurrent_positions=policy.max_open_positions,
                     max_position_notional_pct=policy.max_position_notional_pct,
