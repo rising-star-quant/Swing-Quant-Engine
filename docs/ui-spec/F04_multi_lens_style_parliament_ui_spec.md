@@ -173,5 +173,54 @@ When comparing lenses in the Parliament Arena Drawer, client checks each lens's 
 
 * The out-of-date lens card renders a subtle amber warning badge: `Stale Epoch (Resyncing)`.
 * Multi-line equity curves automatically clip to the latest common historical trading date to prevent distorted comparative drawdowns.
-```
+
+---
+
+## F04.X — Dual-Mode Rebalance Calculator (Read-Only)
+
+### 1. Purpose & Scope
+Provide a read-only, advisory rebalancing calculator inside the SIRIX API and PWA GUI to support both periodic percentage-based rebalancing and tax-aware cash-flow (deposit-only) rebalancing across portfolio sleeves (including manual external brokerage portfolios such as Blink). Zero automated trade execution; zero mutations to `src/main.py` or core strategy logic.
+
+### 2. Target Weights & Thresholds
+- **Default Target Allocation (configurable per request):**
+  - `balanced`: `0.45` (45%)
+  - `trend_rider`: `0.40` (40%)
+  - `rocket` (`Rocket V3`): `0.15` (15%)
+- **Drift Alert Threshold:** `±0.05` (`±5%` absolute percentage-point deviation from target weight).
+- **Supported Currencies:** `USD ($)` and `ILS (₪)` (display/input formatting only).
+
+### 3. Operating Modes
+1. **Periodic Rebalance (`mode: "periodic"`):**
+   - Computes target equity per sleeve: `target_value_i = total_equity * target_weight_i`.
+   - Computes drift: `drift_pct_i = current_pct_i - target_pct_i`.
+   - Computes suggested action: `action_amount_i = target_value_i - current_value_i` (`BUY` if positive, `SELL` if negative, `HOLD` if ~0).
+   - Flags `drift_alert: true` when `abs(drift_pct_i) >= 0.05`.
+   - Invariant: Sum of `action_amount_i` equals `0` (net cash change = 0).
+
+2. **Deposit-Only Rebalance (`mode: "deposit"`):**
+   - Zero-sell, tax-aware cash-flow allocation for new deposits (`deposit_amount >= 0`).
+   - Computes post-deposit total: `new_total = total_equity + deposit_amount`.
+   - Computes deficit per sleeve: `deficit_i = max(0, new_total * target_weight_i - current_value_i)`.
+   - Allocates `deposit_amount` proportionally across positive deficits only:
+     `buy_i = deposit_amount * (deficit_i / sum(deficits))`.
+   - Invariants: `SELL = 0` for all sleeves; sum of `BUY` allocations equals `deposit_amount` (to rounding precision).
+
+### 4. API Contract — `POST /api/v1/rebalance`
+- **Request Body:**
+  - `mode`: `"periodic"` | `"deposit"`
+  - `deposit_amount`: `float >= 0` (default `0`; used when `mode == "deposit"`)
+  - `target_weights`: optional override dict (must sum to `1.0`; defaults to `balanced: 0.45, trend_rider: 0.40, rocket: 0.15`)
+  - `current_values`: optional manual dict of sleeve/holding values; if omitted, reads live `equity` values from `virtual_portfolio.json` on GCS.
+- **Response Body:**
+  - Per-sleeve breakdown: `sleeve`, `current_value`, `current_pct`, `target_pct`, `drift_pct`, `drift_alert`, `action` (`BUY` | `SELL` | `HOLD`), `amount`.
+  - Summary: `total_equity`, `new_total`, `deposit_amount`, `mode`.
+
+### 5. Frontend (PWA) Requirements
+- Compact **`Rebalance Calculator`** card/panel containing:
+  - Mode toggle: **`Periodic (%)`** | **`Deposit-Only`**
+  - Numeric **Deposit Amount** input (shown in `deposit` mode)
+  - Currency toggle: **`$`** | **`₪`**
+  - Optional manual sleeve value overrides (for Blink portfolio checks)
+  - Results table showing Current Value, Current %, Target %, Drift %, and Recommended Action (`BUY` / `SELL` / `HOLD` + amount), with a visual badge when `|drift| >= 5%`.
+
 
