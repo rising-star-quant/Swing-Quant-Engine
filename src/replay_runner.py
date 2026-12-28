@@ -2845,12 +2845,23 @@ def parse_replay_cli_args(argv: Optional[List[str]] = None) -> argparse.Namespac
             "or a comma-separated subset. Forces isolated experiment mode, next_day_open fills, and slippage."
         ),
     )
+    parser.add_argument(
+        "--staging-unified-30-35-35",
+        action="store_true",
+        help=(
+            "STAGING-only opt-in shadow candidate: activates Unified 30/35/35 weights "
+            "(balanced=30%% 3-Tier, trend_rider=35%% Regime-Gated 3-Tier, rocket=35%% V3 +3.5%% stop/-10.5%% cap) "
+            "and forces isolated experiment_mode."
+        ),
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = parse_replay_cli_args(argv)
     settings = get_settings()
+    if bool(getattr(args, "staging_unified_30_35_35", False)):
+        object.__setattr__(settings, "staging_unified_30_35_35_enabled", True)
     configure_logging(
         settings.log_level,
         explicit_secrets=settings.get_explicit_secrets(),
@@ -2865,7 +2876,11 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     epoch_id = args.epoch_id.strip() or DEFAULT_EPOCH_ID
     rocket_arms_raw = getattr(args, "rocket_staging_arms", None)
-    experiment_mode = bool(args.experiment_mode) or bool(rocket_arms_raw)
+    experiment_mode = (
+        bool(args.experiment_mode)
+        or bool(rocket_arms_raw)
+        or bool(getattr(args, "staging_unified_30_35_35", False))
+    )
     exp_dir: Optional[Path] = None
     if experiment_mode:
         exp_dir = (

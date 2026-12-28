@@ -36,6 +36,7 @@ VALID_THROTTLE_MODES: Tuple[ThrottleMode, ...] = (
     "ROLLING_PEAK",
     "SOFT_TIERED",
     "THREE_TIER_HYSTERESIS",
+    "REGIME_GATED_3TIER",
     "PROGRESSIVE_EXPOSURE",
     "DISABLED",
 )
@@ -463,6 +464,7 @@ def evaluate_drawdown_throttle(
     bear_regime_triggered: Optional[bool] = None,
     regime_open: Optional[bool] = None,
     has_breakeven_open_trade: Optional[bool] = None,
+    spy_above_sma200: Optional[bool] = None,
 ) -> ThrottleEvaluation:
     """
     Evaluates the active drawdown risk scalar for `ledger` on session `as_of_date`.
@@ -579,7 +581,22 @@ def evaluate_drawdown_throttle(
         base_scalar = (
             float(legacy_risk_scalar) if dd <= -float(drawdown_threshold_pct) + 1e-9 else 1.0
         )
-    else:  # SOFT_TIERED
+    elif mode == "REGIME_GATED_3TIER":
+        if pre_session_equity is not None:
+            ref_eq = float(pre_session_equity)
+        elif valid_tail:
+            ref_eq = float(valid_tail[-1])
+        else:
+            ref_eq = float(ledger.total_equity)
+        raw_pk = (
+            pre_session_peak_equity
+            if pre_session_peak_equity is not None
+            else ledger.peak_equity
+        )
+        ref_peak = max(float(raw_pk) if raw_pk is not None else ref_eq, ref_eq)
+        dd = ((ref_eq - ref_peak) / ref_peak) if ref_peak > 0.0 else 0.0
+        base_scalar = 1.0 if spy_above_sma200 is True else compute_soft_tiered_scalar(dd)
+    else:  # SOFT_TIERED / THREE_TIER_HYSTERESIS
         if pre_session_equity is not None:
             ref_eq = float(pre_session_equity)
         elif valid_tail:

@@ -176,6 +176,12 @@ UNIFIED_SLEEVE_WEIGHTS: Dict[str, float] = {
     "rocket": 0.15,
     "sniper": 0.0,
 }
+STAGING_UNIFIED_30_35_35_WEIGHTS: Dict[str, float] = {
+    "balanced": 0.30,
+    "trend_rider": 0.35,
+    "rocket": 0.35,
+    "sniper": 0.0,
+}
 ROCKET_V3_NASDAQ_100_UNIVERSE: Tuple[str, ...] = (
     "AAPL", "MSFT", "NVDA", "AVGO", "AMZN", "META", "TSLA", "GOOGL", "GOOG", "COST",
     "NFLX", "AMD", "PLTR", "APP", "LIN", "TMUS", "CSCO", "ISRG", "PEP", "INTU",
