@@ -56,6 +56,11 @@ on:
           - 'ROLLING_PEAK'
           - 'SOFT_TIERED'
           - 'DISABLED'
+      staging_unified_30_35_35:
+        description: 'STAGING-only opt-in shadow candidate: Unified 30/35/35 (balanced 3-Tier, trend_rider Regime-Gated 3-Tier, rocket V3 +3.5% stop/-10.5% cap)'
+        required: false
+        type: boolean
+        default: false
       rolling_peak_lookback_bars:
         description: 'Trailing NYSE sessions window for ROLLING_PEAK throttle mode (default: 60)'
         required: false
@@ -233,6 +238,7 @@ jobs:
       enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
       enable_cash_yield: ${{ inputs.enable_cash_yield }}
       throttle_mode: ${{ inputs.throttle_mode }}
+      staging_unified_30_35_35: ${{ inputs.staging_unified_30_35_35 }}
       rolling_peak_lookback_bars: ${{ inputs.rolling_peak_lookback_bars }}
       enable_recovery_release: ${{ inputs.enable_recovery_release }}
       recovery_trade_window: ${{ inputs.recovery_trade_window }}
@@ -265,6 +271,7 @@ jobs:
       enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
       enable_cash_yield: ${{ inputs.enable_cash_yield }}
       throttle_mode: ${{ inputs.throttle_mode }}
+      staging_unified_30_35_35: ${{ inputs.staging_unified_30_35_35 }}
       rolling_peak_lookback_bars: ${{ inputs.rolling_peak_lookback_bars }}
       enable_recovery_release: ${{ inputs.enable_recovery_release }}
       recovery_trade_window: ${{ inputs.recovery_trade_window }}
@@ -297,6 +304,7 @@ jobs:
       enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
       enable_cash_yield: ${{ inputs.enable_cash_yield }}
       throttle_mode: ${{ inputs.throttle_mode }}
+      staging_unified_30_35_35: ${{ inputs.staging_unified_30_35_35 }}
       rolling_peak_lookback_bars: ${{ inputs.rolling_peak_lookback_bars }}
       enable_recovery_release: ${{ inputs.enable_recovery_release }}
       recovery_trade_window: ${{ inputs.recovery_trade_window }}
@@ -329,6 +337,7 @@ jobs:
       enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
       enable_cash_yield: ${{ inputs.enable_cash_yield }}
       throttle_mode: ${{ inputs.throttle_mode }}
+      staging_unified_30_35_35: ${{ inputs.staging_unified_30_35_35 }}
       rolling_peak_lookback_bars: ${{ inputs.rolling_peak_lookback_bars }}
       enable_recovery_release: ${{ inputs.enable_recovery_release }}
       recovery_trade_window: ${{ inputs.recovery_trade_window }}
@@ -361,6 +370,7 @@ jobs:
       enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
       enable_cash_yield: ${{ inputs.enable_cash_yield }}
       throttle_mode: ${{ inputs.throttle_mode }}
+      staging_unified_30_35_35: ${{ inputs.staging_unified_30_35_35 }}
       rolling_peak_lookback_bars: ${{ inputs.rolling_peak_lookback_bars }}
       enable_recovery_release: ${{ inputs.enable_recovery_release }}
       recovery_trade_window: ${{ inputs.recovery_trade_window }}
@@ -393,6 +403,7 @@ jobs:
       enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
       enable_cash_yield: ${{ inputs.enable_cash_yield }}
       throttle_mode: ${{ inputs.throttle_mode }}
+      staging_unified_30_35_35: ${{ inputs.staging_unified_30_35_35 }}
       rolling_peak_lookback_bars: ${{ inputs.rolling_peak_lookback_bars }}
       enable_recovery_release: ${{ inputs.enable_recovery_release }}
       recovery_trade_window: ${{ inputs.recovery_trade_window }}
