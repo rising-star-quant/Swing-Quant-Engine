@@ -46,6 +46,7 @@ jobs:
         env:
           PYTHONPATH: .
           # Strict production isolation: zero GCS writes, zero Telegram alerts
+          DRY_RUN: 'true'
           SIRIX_GCS_BUCKET: ''
           GCS_BUCKET_NAME: ''
           TELEGRAM_BOT_TOKEN: ''
