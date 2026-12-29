@@ -1189,6 +1189,250 @@ def test_rebalance_deposit_mode_zero_sells_and_underweight_only(
     assert round(sum(s["amount"] for s in body["sleeves"]), 2) == 10_000.0
 
 
+# =============================================================================
+# F04 V2 — CALM UI & PROGRESSIVE DISCLOSURE API ALIGNMENT TESTS
+# =============================================================================
+
+
+def _sample_f04_v2_unified_portfolio() -> Dict[str, Any]:
+    return {
+        "schema_version": "2.0.0",
+        "epoch_id": "EPOCH_STAGING_UNIFIED_30_35_35_LIVE",
+        "regime_state": "CAUTION",
+        "cash_parking_mode": "50_SPY_50_SGOV",
+        "last_updated_utc": "2026-12-28T21:00:00Z",
+        "tenant_portfolios": {
+            "balanced": {
+                "portfolio_id": "00000000-0000-4000-8000-000000000101",
+                "lens_id": "balanced",
+                "as_of_date": "2026-12-28",
+                "initial_equity_usd": 30_000.0,
+                "cash_balance": 21_000.0,
+                "total_equity": 33_000.0,
+                "open_positions": {
+                    "CSCO": {
+                        "ticker": "CSCO",
+                        "index_id": "MID_CAP",
+                        "entry_date": "2026-12-20",
+                        "entry_price": 50.0,
+                        "current_price": 60.0,
+                        "shares": 200,
+                        "entry_atr": 2.0,
+                        "initial_stop_price": 46.0,
+                        "trailing_stop_price": 54.0,
+                        "take_profit_price": 68.0,
+                        "bars_held": 5,
+                        "max_holding_bars": 14,
+                    }
+                },
+                "closed_trades_audit": [],
+            },
+            "trend_rider": {
+                "portfolio_id": "00000000-0000-4000-8000-000000000203",
+                "lens_id": "trend_rider",
+                "as_of_date": "2026-12-28",
+                "initial_equity_usd": 35_000.0,
+                "cash_balance": 38_500.0,
+                "total_equity": 38_500.0,
+                "open_positions": {},
+                "closed_trades_audit": [],
+            },
+        },
+        "rocket": {
+            "equity": 42_000.0,
+            "cash": 27_000.0,
+            "initial_equity_usd": 35_000.0,
+            "exposure_state": "FULL",
+            "as_of_date": "2026-12-28",
+            "satellite_weight": 0.35,
+            "params_version": "rocket_v3",
+            "open_positions": {
+                "NVDA": {
+                    "ticker": "NVDA",
+                    "entry_date": "2026-12-22",
+                    "entry_price": 120.0,
+                    "current_price": 150.0,
+                    "shares": 100,
+                    "trailing_stop_price": 144.75,
+                    "bars_held": 3,
+                }
+            },
+            "open_positions_count": 1,
+        },
+    }
+
+
+def test_f04_v2_portfolio_summary_sleeves_denominators_and_default_lens(
+    client: TestClient,
+    isolated_storage: StateStorageAdapter,
+) -> None:
+    isolated_storage.write_root_json(
+        "state/virtual_portfolio.json", _sample_f04_v2_unified_portfolio()
+    )
+    token = _login_for_tier(client, "trader@sirix.quant")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # Omitting ?lens= defaults strictly to "balanced" with $30k sleeve denominator
+    bal_resp = client.get("/api/portfolio/summary", headers=headers)
+    assert bal_resp.status_code == 200, bal_resp.text
+    bal = bal_resp.json()
+    assert bal["active_lens"]["lens_id"] == "balanced"
+    assert bal["active_lens"]["initial_equity_usd"] == 30_000.0
+    assert bal["active_lens"]["target_weight_pct"] == 30.0
+    assert bal["initial_equity_usd"] == 30_000.0
+    assert bal["total_equity_usd"] == 33_000.0
+    assert bal["cumulative_return_pct"] == 10.0  # (33k - 30k) / 30k, NOT / 100k
+    assert bal["regime_state"] == "CAUTION"
+    assert bal["cash_parking_mode"] == "50_SPY_50_SGOV"
+    assert bal["epoch_id"] == "EPOCH_STAGING_UNIFIED_30_35_35_LIVE"
+    assert bal["lens_status"] == "ACTIVE"
+    assert bal["open_positions_count"] == 1
+    pos = bal["positions"][0]
+    assert pos["ticker"] == "CSCO"
+    assert pos["lens_id"] == "balanced"
+    assert pos["weight_pct"] == round((12_000.0 / 33_000.0) * 100.0, 2)
+    assert pos["stop_distance_pct"] == 10.0  # (60 - 54) / 60
+
+    # TrendRider uses $35k sleeve denominator
+    tr_resp = client.get("/api/portfolio/summary?lens=trend_rider", headers=headers)
+    assert tr_resp.status_code == 200, tr_resp.text
+    tr = tr_resp.json()
+    assert tr["active_lens"]["lens_id"] == "trend_rider"
+    assert tr["initial_equity_usd"] == 35_000.0
+    assert tr["cumulative_return_pct"] == 10.0  # (38.5k - 35k) / 35k
+    assert tr["open_positions_count"] == 0
+    assert tr["positions"] == []
+
+    # Rocket V3 hydrates from top-level rocket state with $35k denominator
+    rk_resp = client.get("/api/portfolio/summary?lens=rocket", headers=headers)
+    assert rk_resp.status_code == 200, rk_resp.text
+    rk = rk_resp.json()
+    assert rk["active_lens"]["lens_id"] == "rocket"
+    assert rk["active_lens"]["stop_rule_label"] == "+3.5% Stop"
+    assert rk["active_lens"]["max_holding_days"] is None
+    assert rk["initial_equity_usd"] == 35_000.0
+    assert rk["cumulative_return_pct"] == 20.0  # (42k - 35k) / 35k
+    assert rk["open_positions_count"] == 1
+    assert rk["positions"][0]["ticker"] == "NVDA"
+    assert rk["positions"][0]["stop_distance_pct"] == 3.5
+
+    # Strictly read-only Zero-Override mandate
+    assert client.post("/api/portfolio/summary", headers=headers).status_code == 405
+
+
+def test_f04_v2_parliament_comparison_cards_and_aligned_series(
+    client: TestClient,
+    isolated_storage: StateStorageAdapter,
+) -> None:
+    isolated_storage.write_root_json(
+        "state/virtual_portfolio.json", _sample_f04_v2_unified_portfolio()
+    )
+    isolated_storage.write_root_json(
+        "state/equity_history.json",
+        [
+            {
+                "date": "2026-12-26",
+                "portfolio_nav": 100_000.0,
+                "balanced_nav": 30_000.0,
+                "trend_rider_nav": 35_000.0,
+                "rocket_nav": 35_000.0,
+                "spy_norm": 100.0,
+            },
+            {
+                "date": "2026-12-27",
+                "portfolio_nav": 106_000.0,
+                "balanced_nav": 31_500.0,
+                "trend_rider_nav": 36_500.0,
+                "rocket_nav": 38_000.0,
+                "spy_norm": 101.2,
+            },
+        ],
+    )
+    token = _login_for_tier(client, "trader@sirix.quant")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    resp = client.get("/api/parliament/comparison", headers=headers)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["regime_state"] == "CAUTION"
+    assert [c["lens_id"] for c in body["lenses"]] == ["balanced", "trend_rider", "rocket"]
+
+    by_id = {c["lens_id"]: c for c in body["lenses"]}
+    assert by_id["balanced"]["initial_equity_usd"] == 30_000.0
+    assert by_id["balanced"]["cumulative_return_pct"] == 10.0
+    assert by_id["balanced"]["open_positions_count"] == 1
+    assert by_id["balanced"]["volatility_label"] == "Low-Moderate Vol"
+    assert by_id["balanced"]["sparkline_series"] == [30_000.0, 31_500.0, 33_000.0]
+
+    assert by_id["trend_rider"]["initial_equity_usd"] == 35_000.0
+    assert by_id["trend_rider"]["cumulative_return_pct"] == 10.0
+    assert by_id["trend_rider"]["open_positions_count"] == 0
+    assert len(by_id["trend_rider"]["sparkline_series"]) == 3
+
+    assert by_id["rocket"]["initial_equity_usd"] == 35_000.0
+    assert by_id["rocket"]["cumulative_return_pct"] == 20.0
+    assert by_id["rocket"]["open_positions_count"] == 1
+    assert by_id["rocket"]["volatility_label"] == "High Growth Vol"
+    assert by_id["rocket"]["sparkline_series"] == [35_000.0, 38_000.0, 42_000.0]
+
+    series = body["aligned_equity_series"]
+    assert len(series) == 3
+    for pt in series:
+        for key in (
+            "date",
+            "portfolio_nav",
+            "balanced_nav",
+            "trend_rider_nav",
+            "rocket_nav",
+            "spy_norm",
+        ):
+            assert key in pt
+    assert series[-1]["portfolio_nav"] == 113_500.0
+
+    # Strictly read-only Zero-Override mandate
+    assert client.post("/api/parliament/comparison", headers=headers).status_code == 405
+
+
+def test_f04_v2_legacy_flat_fallback_without_500(
+    client: TestClient,
+    isolated_storage: StateStorageAdapter,
+) -> None:
+    isolated_storage.write_root_json(
+        "state/virtual_portfolio.json",
+        {
+            "as_of_date": "2026-12-28",
+            "cash_balance": 31_500.0,
+            "total_equity": 31_500.0,
+            "open_positions": {},
+            "closed_trades_audit": [],
+        },
+    )
+    token = _login_for_tier(client, "trader@sirix.quant")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # Summary: balanced hydrates from root, missing sleeves return AWAITING_NEXT_EOD (no 500)
+    bal = client.get("/api/portfolio/summary", headers=headers)
+    assert bal.status_code == 200
+    assert bal.json()["lens_status"] == "ACTIVE"
+    assert bal.json()["total_equity_usd"] == 31_500.0
+
+    for missing in ("trend_rider", "rocket", "sniper"):
+        res = client.get(f"/api/portfolio/summary?lens={missing}", headers=headers)
+        assert res.status_code == 200
+        assert res.json()["lens_status"] == "AWAITING_NEXT_EOD"
+        assert res.json()["open_positions_count"] == 0
+
+    # Parliament comparison: balanced ACTIVE, trend_rider & rocket AWAITING_NEXT_EOD
+    comp = client.get("/api/parliament/comparison", headers=headers)
+    assert comp.status_code == 200
+    comp_body = comp.json()
+    assert comp_body["is_legacy_fallback"] is True
+    by_id = {c["lens_id"]: c for c in comp_body["lenses"]}
+    assert by_id["balanced"]["status"] == "ACTIVE"
+    assert by_id["trend_rider"]["status"] == "AWAITING_NEXT_EOD"
+    assert by_id["rocket"]["status"] == "AWAITING_NEXT_EOD"
+
+
 
 
 

@@ -107,18 +107,21 @@ class JWTTokenPayload(BaseModel):
 # 1B. MULTI-LENS STYLE PARLIAMENT SCHEMAS (Extension E.2)
 # =============================================================================
 
-StyleLensId = Literal["sniper", "balanced", "trend_rider"]
+StyleLensId = Literal["sniper", "balanced", "trend_rider", "rocket"]
+MarketRegimeState = Literal["BULL / NORMAL", "CAUTION", "RISK-OFF"]
 
 STYLE_LENS_ORDER: Tuple[StyleLensId, ...] = ("sniper", "balanced", "trend_rider")
 
 SNIPER_PORTFOLIO_ID: UUID = UUID("00000000-0000-4000-8000-000000000201")
 BALANCED_PORTFOLIO_ID: UUID = UUID("00000000-0000-4000-8000-000000000101")
 TREND_RIDER_PORTFOLIO_ID: UUID = UUID("00000000-0000-4000-8000-000000000203")
+ROCKET_PORTFOLIO_ID: UUID = UUID("00000000-0000-4000-8000-000000000204")
 
 LENS_PORTFOLIO_IDS: Dict[StyleLensId, UUID] = {
     "sniper": SNIPER_PORTFOLIO_ID,
     "balanced": BALANCED_PORTFOLIO_ID,
     "trend_rider": TREND_RIDER_PORTFOLIO_ID,
+    "rocket": ROCKET_PORTFOLIO_ID,
 }
 
 PORTFOLIO_ID_TO_LENS: Dict[UUID, StyleLensId] = {
