@@ -72,6 +72,10 @@ export const CalmSleeveCards: React.FC<CalmSleeveCardsProps> = ({
   onSelectSleeve,
 }) => {
   const byId = new Map(lenses.map((item) => [item.lens_id, item]));
+  const timestamps = lenses
+    .map((item) => Date.parse(item.as_of_utc))
+    .filter((ts) => !Number.isNaN(ts));
+  const latestTimestampMs = timestamps.length > 0 ? Math.max(...timestamps) : null;
 
   return (
     <section aria-label="Strategy Sleeves" className="grid grid-cols-1 md:grid-cols-3 gap-5">
@@ -80,6 +84,12 @@ export const CalmSleeveCards: React.FC<CalmSleeveCardsProps> = ({
         const meta = SLEEVE_LABELS[sleeveId];
         const isSelected = selectedSleeve === sleeveId;
         const isAwaiting = !card || card.status === 'AWAITING_NEXT_EOD';
+        const cardTs = card ? Date.parse(card.as_of_utc) : Number.NaN;
+        const isStaleEpoch =
+          Boolean(card?.is_stale_epoch) ||
+          (latestTimestampMs !== null &&
+            !Number.isNaN(cardTs) &&
+            latestTimestampMs - cardTs > 24 * 3600 * 1000);
         const allocationUsd = card?.total_equity_usd ?? (sleeveId === 'balanced' ? 30000 : 35000);
         const returnPct = card?.cumulative_return_pct ?? 0;
         const openPositions = card?.open_positions_count ?? 0;
@@ -114,8 +124,8 @@ export const CalmSleeveCards: React.FC<CalmSleeveCardsProps> = ({
                   <span className="inline-block mt-1.5 text-[11px] font-mono-tabular text-amber-300/90">
                     AWAITING_NEXT_EOD
                   </span>
-                ) : card?.is_stale_epoch ? (
-                  <span className="inline-block mt-1.5 text-[11px] font-mono-tabular text-amber-300/90">
+                ) : isStaleEpoch ? (
+                  <span className="inline-block mt-1.5 px-2 py-0.5 rounded bg-amber-500/10 border border-amber-400/25 text-[11px] font-mono-tabular text-amber-300/90">
                     Stale Epoch (Resyncing)
                   </span>
                 ) : null}

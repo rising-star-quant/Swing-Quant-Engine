@@ -15,6 +15,10 @@ import { CalmTopNavBar } from './components/calm/CalmTopNavBar';
 import { CalmHeroBanner } from './components/calm/CalmHeroBanner';
 import { CalmSleeveCards } from './components/calm/CalmSleeveCards';
 import { CalmComparisonChart } from './components/calm/CalmComparisonChart';
+import { CalmSleeveDrawer } from './components/calm/CalmSleeveDrawer';
+import { CalmPositionsTab } from './components/calm/CalmPositionsTab';
+import { CalmSleevesTab } from './components/calm/CalmSleevesTab';
+import { CalmSystemHealthTab } from './components/calm/CalmSystemHealthTab';
 
 function computeSeriesMaxDrawdownPct(values: number[]): number {
   if (values.length < 2) return 0;
@@ -34,15 +38,17 @@ const SirixCalmShell: React.FC = () => {
   const { isAuthenticated, authInitializing } = useAuth();
 
   const [activeTab, setActiveTab] = useState<CalmTabId>('overview');
-  const [selectedSleeve, setSelectedSleeve] = useState<CalmSleeveId | null>('balanced');
+  const [selectedSleeve, setSelectedSleeve] = useState<CalmSleeveId | null>(null);
 
   const [comparison, setComparison] = useState<CalmParliamentComparisonResponse | null>(null);
-  const [summary, setSummary] = useState<CalmPortfolioSummaryResponse | null>(null);
+  const [summaries, setSummaries] = useState<
+    Partial<Record<CalmSleeveId, CalmPortfolioSummaryResponse>>
+  >({});
   const [loading, setLoading] = useState<boolean>(true);
   const [syncing, setSyncing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  const hydrateOverview = useCallback(async (forceBust = false) => {
+  const hydrateAll = useCallback(async (forceBust = false) => {
     if (forceBust) {
       setSyncing(true);
     } else {
@@ -50,12 +56,18 @@ const SirixCalmShell: React.FC = () => {
     }
     setError(null);
     try {
-      const [compData, summaryData] = await Promise.all([
+      const [compData, balancedSum, trendSum, rocketSum] = await Promise.all([
         sirixClient.getParliamentComparisonV2(forceBust),
         sirixClient.getPortfolioSummaryV2('balanced', forceBust),
+        sirixClient.getPortfolioSummaryV2('trend_rider', forceBust),
+        sirixClient.getPortfolioSummaryV2('rocket', forceBust),
       ]);
       setComparison(compData);
-      setSummary(summaryData);
+      setSummaries({
+        balanced: balancedSum,
+        trend_rider: trendSum,
+        rocket: rocketSum,
+      });
     } catch (err) {
       setError(
         err instanceof Error
@@ -70,26 +82,28 @@ const SirixCalmShell: React.FC = () => {
 
   useEffect(() => {
     if (isAuthenticated) {
-      void hydrateOverview(false);
+      void hydrateAll(false);
     }
-  }, [isAuthenticated, hydrateOverview]);
+  }, [isAuthenticated, hydrateAll]);
 
   const handleRefresh = useCallback(() => {
     if (syncing) return;
     sirixClient.clearLocalCache();
-    void hydrateOverview(true);
-  }, [syncing, hydrateOverview]);
+    void hydrateAll(true);
+  }, [syncing, hydrateAll]);
+
+  const primarySummary = summaries.balanced ?? null;
 
   const heroMetrics = useMemo(() => {
     const lenses = comparison?.lenses ?? [];
     const totalEquityUsd =
       lenses.length > 0
         ? lenses.reduce((acc, item) => acc + item.total_equity_usd, 0)
-        : summary?.total_equity_usd ?? 100000;
+        : primarySummary?.total_equity_usd ?? 100000;
     const genesisCapitalUsd =
       lenses.length > 0
         ? lenses.reduce((acc, item) => acc + item.initial_equity_usd, 0)
-        : summary?.initial_equity_usd ?? 100000;
+        : primarySummary?.initial_equity_usd ?? 100000;
     const cumulativeReturnPct =
       genesisCapitalUsd > 0
         ? Number((((totalEquityUsd - genesisCapitalUsd) / genesisCapitalUsd) * 100).toFixed(2))
@@ -99,10 +113,10 @@ const SirixCalmShell: React.FC = () => {
     const maxDrawdownPct =
       navSeries.length >= 2
         ? computeSeriesMaxDrawdownPct(navSeries)
-        : summary?.max_drawdown_pct ?? 0;
+        : primarySummary?.max_drawdown_pct ?? 0;
 
     const regimeState: MarketRegimeState =
-      comparison?.regime_state ?? summary?.regime_state ?? 'BULL / NORMAL';
+      comparison?.regime_state ?? primarySummary?.regime_state ?? 'BULL / NORMAL';
 
     return {
       totalEquityUsd,
@@ -110,7 +124,7 @@ const SirixCalmShell: React.FC = () => {
       maxDrawdownPct,
       regimeState,
     };
-  }, [comparison, summary]);
+  }, [comparison, primarySummary]);
 
   if (authInitializing) {
     return (
@@ -127,8 +141,14 @@ const SirixCalmShell: React.FC = () => {
     return <LoginScreen />;
   }
 
-  const environment = summary?.environment ?? 'PRODUCTION';
-  const asOfUtc = comparison?.as_of_utc ?? summary?.as_of_utc ?? null;
+  const environment = primarySummary?.environment ?? 'PRODUCTION';
+  const asOfUtc = comparison?.as_of_utc ?? primarySummary?.as_of_utc ?? null;
+  const cashParkingMode = primarySummary?.cash_parking_mode ?? '50_SPY_50_SGOV';
+  const selectedCard =
+    selectedSleeve && comparison
+      ? comparison.lenses.find((c) => c.lens_id === selectedSleeve) ?? null
+      : null;
+  const selectedSummary = selectedSleeve ? summaries[selectedSleeve] ?? null : null;
 
   return (
     <div className="min-h-screen bg-[#0F1115] text-slate-100 flex flex-col">
@@ -184,21 +204,45 @@ const SirixCalmShell: React.FC = () => {
           </>
         )}
 
-        {activeTab !== 'overview' && (
-          <section className="rounded-2xl border border-white/[0.07] bg-[#14171F] p-10 text-center space-y-2">
-            <h1 className="text-sm font-semibold text-slate-200 tracking-wide">
-              {activeTab === 'positions'
-                ? 'Positions'
-                : activeTab === 'sleeves'
-                ? 'Sleeves'
-                : 'System & Health'}
-            </h1>
-            <p className="text-xs text-slate-500">
-              Read-only view scheduled for the next implementation stage.
-            </p>
-          </section>
+        {activeTab === 'positions' && (
+          <CalmPositionsTab
+            lenses={comparison?.lenses ?? []}
+            summaries={summaries}
+            regimeState={heroMetrics.regimeState}
+            cashParkingMode={cashParkingMode}
+          />
+        )}
+
+        {activeTab === 'sleeves' && (
+          <CalmSleevesTab
+            lenses={comparison?.lenses ?? []}
+            regimeState={heroMetrics.regimeState}
+            onInspectSleeve={setSelectedSleeve}
+          />
+        )}
+
+        {activeTab === 'system' && (
+          <CalmSystemHealthTab
+            environment={environment}
+            asOfUtc={asOfUtc}
+            epochId={primarySummary?.epoch_id ?? String(comparison?.epoch_id ?? 1)}
+            epochAlias={comparison?.epoch_alias ?? 'Genesis Epoch'}
+            stateRevisionId={comparison?.state_revision_id ?? 'epoch_1_genesis'}
+            cashParkingMode={cashParkingMode}
+            isLegacyFallback={Boolean(comparison?.is_legacy_fallback)}
+          />
         )}
       </main>
+
+      {/* Layer 3: Slide-Over Detail Drawer (Progressive Disclosure) */}
+      <CalmSleeveDrawer
+        sleeveId={selectedSleeve}
+        card={selectedCard}
+        summary={selectedSummary}
+        regimeState={heroMetrics.regimeState}
+        cashParkingMode={cashParkingMode}
+        onClose={() => setSelectedSleeve(null)}
+      />
     </div>
   );
 };
