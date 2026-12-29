@@ -806,6 +806,14 @@ class HistoricalReplayRunner:
         ] or ["RUT_2000", "SP_400"]
 
         clean_equity = round(float(initial_equity), 2)
+        use_partitioned_live = bool(
+            getattr(self.settings, "staging_unified_30_35_35_enabled", False)
+        ) and ("LIVE" in str(epoch_id).upper())
+        eff_weights = (
+            getattr(self.settings, "effective_unified_sleeve_weights", {})
+            if use_partitioned_live
+            else {}
+        )
         genesis_portfolios: Dict[UUID, VirtualPortfolioLedgerSchema] = {}
         for lid in STYLE_LENS_ORDER:
             policy = get_style_policy(
@@ -815,14 +823,19 @@ class HistoricalReplayRunner:
                 ),
             )
             pid = LENS_PORTFOLIO_IDS[lid]
+            lens_eq = (
+                round(clean_equity * float(eff_weights.get(lid, 0.0)), 2)
+                if use_partitioned_live
+                else clean_equity
+            )
             ledger_kwargs: Dict[str, Any] = {
                 "portfolio_id": pid,
                 "user_id": DEFAULT_ADMIN_USER_ID,
                 "portfolio_name": f"SIRIX {policy.display_name} ({epoch_id})",
                 "lens_id": lid,
                 "as_of_date": genesis_date,
-                "cash_balance": clean_equity,
-                "total_equity": clean_equity,
+                "cash_balance": lens_eq,
+                "total_equity": lens_eq,
                 "max_portfolio_heat_pct": policy.max_portfolio_heat_fraction,
                 "max_concurrent_positions": policy.max_open_positions,
                 "subscribed_indices": list(active_index_ids),
