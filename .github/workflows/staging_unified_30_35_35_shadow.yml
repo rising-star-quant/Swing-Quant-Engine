@@ -65,9 +65,9 @@ jobs:
           python -m src.replay_runner \
             --start-date "${TARGET_DATE}" \
             --end-date "${TARGET_DATE}" \
-            --epoch-id "EPOCH_STAGING_UNIFIED_30_35_35_DAILY" \
+            --epoch-id "EPOCH_STAGING_UNIFIED_30_35_35_LIVE" \
             --experiment-mode \
-            --experiment-output-dir "data/experiments/EPOCH_STAGING_UNIFIED_30_35_35_DAILY" \
+            --experiment-output-dir "data/experiments/EPOCH_STAGING_UNIFIED_30_35_35_LIVE" \
             --staging-unified-30-35-35 \
             --no-final-telegram-summary
 
@@ -76,6 +76,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: staging-shadow-unified-30-35-35-${{ github.run_id }}
-          path: data/experiments/EPOCH_STAGING_UNIFIED_30_35_35_DAILY
+          path: data/experiments/EPOCH_STAGING_UNIFIED_30_35_35_LIVE
           retention-days: 30
           if-no-files-found: warn
