@@ -1234,8 +1234,7 @@ class VirtualPortfolioLedgerSchema(BaseModel):
     )
     cumulative_cash_yield_dollars: float = Field(
         default=0.0,
-        ge=0.0,
-        description="Cumulative idle-cash interest (SGOV / 13-week T-Bill parking) credited to cash_balance in USD",
+        description="Cumulative idle-cash return (SGOV / bull-market cash parking) credited to cash_balance in USD",
     )
     last_cash_yield_date: Optional[str] = Field(
         default=None,
