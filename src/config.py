@@ -616,6 +616,14 @@ class SystemSettings(BaseSettings):
         le=20.0,
         description="Maximum initial hard stop % cap for Rocket V3 (7.0 in production; 10.5 in STAGING Unified 30/35/35).",
     )
+    bull_cash_parking_mode: str = Field(
+        default="SGOV_ONLY",
+        description=(
+            "STAGING-only opt-in bull-market idle cash parking mode when causal t-1 SPY > SMA(200): "
+            "'SGOV_ONLY' (default/production), '50_SPY_50_SGOV', '100_SPY', or '50_QQQ_50_SGOV'. "
+            "Always reverts to 100% SGOV when SPY <= SMA(200)."
+        ),
+    )
     rolling_peak_lookback_bars: int = Field(
         default=60,
         ge=5,
@@ -952,6 +960,14 @@ class SystemSettings(BaseSettings):
                 full_risk_scalar=1.75,
             ),
         )
+
+    @property
+    def effective_bull_cash_parking_mode(self) -> str:
+        """Normalized bull-market idle cash parking mode (default SGOV_ONLY)."""
+        raw = str(getattr(self, "bull_cash_parking_mode", "SGOV_ONLY") or "SGOV_ONLY").strip().upper()
+        if raw in ("50_SPY_50_SGOV", "100_SPY", "50_QQQ_50_SGOV"):
+            return raw
+        return "SGOV_ONLY"
 
     def get_explicit_secrets(self) -> List[str]:
         """Returns raw secret values for log redaction initialization."""

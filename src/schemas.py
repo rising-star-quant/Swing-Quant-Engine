@@ -1446,6 +1446,10 @@ class MultiTenantStateStoreSchema(BaseModel):
         default_factory=dict,
         description="Map of portfolio_id (UUID) or lens_id (str) -> VirtualPortfolioLedgerSchema",
     )
+    rocket: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Optional Rocket V3 satellite sleeve ledger snapshot",
+    )
 
     @model_validator(mode="after")
     def validate_portfolio_keys(self) -> MultiTenantStateStoreSchema:

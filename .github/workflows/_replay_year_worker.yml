@@ -69,6 +69,11 @@ on:
         required: false
         type: boolean
         default: false
+      bull_cash_parking_mode:
+        description: 'STAGING-only bull-market idle cash parking mode (SGOV_ONLY, 50_SPY_50_SGOV, 100_SPY, 50_QQQ_50_SGOV)'
+        required: false
+        type: string
+        default: 'SGOV_ONLY'
       rolling_peak_lookback_bars:
         description: 'Trailing NYSE sessions window for ROLLING_PEAK drawdown throttle (default 60)'
         required: false
@@ -246,6 +251,7 @@ jobs:
           REGIME_GATED_THROTTLE_LENSES: ${{ inputs.staging_unified_30_35_35 && 'trend_rider' || '' }}
           ROCKET_INITIAL_STOP_EXTRA_BUFFER_PCT: ${{ inputs.staging_unified_30_35_35 && '3.5' || '0.0' }}
           ROCKET_MAX_INITIAL_STOP_PCT: ${{ inputs.staging_unified_30_35_35 && '10.5' || '7.0' }}
+          BULL_CASH_PARKING_MODE: ${{ inputs.bull_cash_parking_mode || 'SGOV_ONLY' }}
           ROLLING_PEAK_LOOKBACK_BARS: ${{ inputs.rolling_peak_lookback_bars || '60' }}
           ENABLE_RECOVERY_RELEASE: ${{ inputs.enable_recovery_release && 'true' || 'false' }}
           RECOVERY_TRADE_WINDOW: ${{ inputs.recovery_trade_window || '15' }}

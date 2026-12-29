@@ -55,6 +55,7 @@ jobs:
           REGIME_GATED_THROTTLE_LENSES: 'trend_rider'
           ROCKET_INITIAL_STOP_EXTRA_BUFFER_PCT: '3.5'
           ROCKET_MAX_INITIAL_STOP_PCT: '10.5'
+          BULL_CASH_PARKING_MODE: '50_SPY_50_SGOV'
           TARGET_DATE_INPUT: ${{ inputs.as_of_date }}
         run: |
           TARGET_DATE="${TARGET_DATE_INPUT:-$(date -u +%Y-%m-%d)}"

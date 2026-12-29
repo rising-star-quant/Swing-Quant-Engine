@@ -117,3 +117,51 @@ def test_replay_cli_staging_unified_flag():
         ["--start-date", "2021-01-04", "--end-date", "2026-12-14", "--staging-unified-30-35-35"]
     )
     assert args.staging_unified_30_35_35 is True
+
+
+def test_bull_cash_parking_mode_50_spy_50_sgov():
+    from src.cash_yield import accrue_ledger_cash_yield, compute_daily_interest
+
+    assert SystemSettings().effective_bull_cash_parking_mode == "SGOV_ONLY"
+    assert (
+        SystemSettings(bull_cash_parking_mode="50_SPY_50_SGOV").effective_bull_cash_parking_mode
+        == "50_SPY_50_SGOV"
+    )
+
+    class _DummyLedger:
+        def __init__(self, cash: float):
+            self.cash_balance = cash
+            self.cumulative_cash_yield_dollars = 0.0
+            self.last_cash_yield_date = None
+            self.total_equity = cash
+
+        def recalculate_equity(self):
+            self.total_equity = self.cash_balance
+
+    expected_sgov = compute_daily_interest(50_000.0, 0.0504, 0.0)
+
+    # Positive SPY day (+2.0%) with 50% SPY / 50% SGOV on $100,000 cash
+    ledger = _DummyLedger(100_000.0)
+    credited = accrue_ledger_cash_yield(
+        ledger,
+        session_date=date(2024, 6, 4),
+        annual_yield_decimal=0.0504,
+        expense_ratio_annual=0.0,
+        equity_parking_weight=0.50,
+        equity_daily_return=0.02,
+    )
+    assert credited == round(1000.0 + expected_sgov, 2)
+    assert ledger.cash_balance == round(100_000.0 + credited, 2)
+
+    # Negative SPY day (-1.0%) with 50% SPY / 50% SGOV on $100,000 cash
+    ledger_down = _DummyLedger(100_000.0)
+    credited_down = accrue_ledger_cash_yield(
+        ledger_down,
+        session_date=date(2024, 6, 5),
+        annual_yield_decimal=0.0504,
+        expense_ratio_annual=0.0,
+        equity_parking_weight=0.50,
+        equity_daily_return=-0.01,
+    )
+    assert credited_down == round(-500.0 + expected_sgov, 2)
+    assert ledger_down.cash_balance == round(100_000.0 + credited_down, 2)

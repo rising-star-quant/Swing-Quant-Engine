@@ -1928,17 +1928,72 @@ class QuantPipelineOrchestrator:
             min_settlement_coverage=min_settlement_coverage,
         )
 
+    def _resolve_causal_spy_regime_and_return(
+        self, target_date: date, bench_symbol: str = "SPY"
+    ) -> Tuple[Optional[bool], float]:
+        """
+        Computes strictly causal (t-1 settled) `SPY > SMA(200)` regime boolean and
+        the session daily return `(Close[t] / Close[t-1]) - 1` for `bench_symbol`.
+        Uses cached OHLCV from `self.market_repo` with zero look-ahead bias.
+        """
+        spy_above_sma200: Optional[bool] = None
+        bench_daily_ret: float = 0.0
+        try:
+            spy_df = self.market_repo.load_ohlcv("SPY", lookback_days=260, as_of_date=target_date)
+            if spy_df is not None and not spy_df.empty and "Close" in spy_df.columns:
+                closes = spy_df["Close"].astype(float).dropna()
+                idx_dates = [
+                    ts.date() if hasattr(ts, "date") else date.fromisoformat(str(ts)[:10])
+                    for ts in closes.index
+                ]
+                prior_closes = [float(v) for dt, v in zip(idx_dates, closes.values) if dt < target_date]
+                if len(prior_closes) >= 200:
+                    sma200 = sum(prior_closes[-200:]) / 200.0
+                    spy_above_sma200 = prior_closes[-1] > sma200
+                if bench_symbol.upper() == "SPY":
+                    today_vals = [float(v) for dt, v in zip(idx_dates, closes.values) if dt == target_date]
+                    if today_vals and prior_closes and prior_closes[-1] > 0.0:
+                        bench_daily_ret = (today_vals[-1] / prior_closes[-1]) - 1.0
+            if bench_symbol.upper() != "SPY":
+                b_df = self.market_repo.load_ohlcv(bench_symbol.upper(), lookback_days=10, as_of_date=target_date)
+                if b_df is not None and not b_df.empty and "Close" in b_df.columns:
+                    b_closes = b_df["Close"].astype(float).dropna()
+                    b_dates = [
+                        ts.date() if hasattr(ts, "date") else date.fromisoformat(str(ts)[:10])
+                        for ts in b_closes.index
+                    ]
+                    b_prior = [float(v) for dt, v in zip(b_dates, b_closes.values) if dt < target_date]
+                    b_today = [float(v) for dt, v in zip(b_dates, b_closes.values) if dt == target_date]
+                    if b_today and b_prior and b_prior[-1] > 0.0:
+                        bench_daily_ret = (b_today[-1] / b_prior[-1]) - 1.0
+        except Exception:
+            pass
+        return spy_above_sma200, bench_daily_ret
+
     def _apply_cash_yield_stacking(
         self, state: MultiTenantStateStoreSchema, target_date: date
     ) -> Dict[str, float]:
         """
-        Accrues one NYSE session of idle-cash interest for every tenant/lens ledger.
+        Accrues one NYSE session of idle-cash return for every tenant/lens ledger.
         No-op (returns {}) when `enable_cash_yield=False`, preserving baseline numerics.
+        Supports STAGING-only `bull_cash_parking_mode` (`50_SPY_50_SGOV`, `100_SPY`,
+        `50_QQQ_50_SGOV`) active strictly when causal `t-1` `SPY > SMA(200)`.
         """
         if not bool(getattr(self.settings, "enable_cash_yield", False)):
             return {}
         annual = self._resolve_cash_yield_annual(target_date)
         expense = float(getattr(self.settings, "sgov_expense_ratio_annual", 0.0009))
+        parking_mode = getattr(self.settings, "effective_bull_cash_parking_mode", "SGOV_ONLY")
+
+        eq_weight = 0.0
+        eq_ret = 0.0
+        if parking_mode != "SGOV_ONLY":
+            bench_sym = "QQQ" if parking_mode == "50_QQQ_50_SGOV" else "SPY"
+            spy_bull, b_ret = self._resolve_causal_spy_regime_and_return(target_date, bench_symbol=bench_sym)
+            if spy_bull is True:
+                eq_weight = 1.0 if parking_mode == "100_SPY" else 0.50
+                eq_ret = b_ret
+
         credited: Dict[str, float] = {}
         for key, ledger in state.tenant_portfolios.items():
             credited[str(ledger.lens_id or key)] = accrue_ledger_cash_yield(
@@ -1946,10 +2001,14 @@ class QuantPipelineOrchestrator:
                 session_date=target_date,
                 annual_yield_decimal=annual,
                 expense_ratio_annual=expense,
+                equity_parking_weight=eq_weight,
+                equity_daily_return=eq_ret,
             )
         self.logger.info(
-            "[Stage 4: QUANT_EVALUATION] CASH_YIELD (%s): PIT annual=%.4f%% (t-1), expense=%.2fbps, credited=%s",
+            "[Stage 4: QUANT_EVALUATION] CASH_YIELD (%s): mode=%s eq_w=%.2f PIT_annual=%.4f%% expense=%.2fbps credited=%s",
             target_date.isoformat(),
+            parking_mode,
+            eq_weight,
             annual * 100.0,
             expense * 10_000.0,
             {k: round(v, 2) for k, v in credited.items()},
@@ -2359,6 +2418,14 @@ class QuantPipelineOrchestrator:
                 ]
             else:
                 effective_signals = approved_signals
+
+            if (
+                "SPY" not in macro_metrics_by_index
+                and getattr(self.settings, "effective_regime_gated_throttle_lenses", frozenset())
+            ):
+                spy_bull_flag, _ = self._resolve_causal_spy_regime_and_return(target_date, bench_symbol="SPY")
+                if spy_bull_flag is not None:
+                    macro_metrics_by_index["SPY"] = {"spy_above_sma200": spy_bull_flag}
 
             opened_positions: List[TripleBarrierPositionSchema] = (
                 self.reconciler.allocate_new_signals(
