@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "epoch_id": "EPOCH_UNIFIED_100K_ROCKET_V3",
   "state_revision_id": "d335044e-6751-43d2-9810-bd300c44d544",
-  "last_updated_utc": "2026-12-29T03:27:39.612897Z",
+  "last_updated_utc": "2026-12-29T21:21:54.354799Z",
   "index_registry": {
     "RUT_2000": {
       "index_id": "RUT_2000",
@@ -110,7 +110,7 @@
       "user_id": "6eef2755-86cc-44b9-9228-cdd956a037ba",
       "portfolio_name": "Sniper Shadow Portfolio",
       "lens_id": "sniper",
-      "as_of_date": "2026-12-28",
+      "as_of_date": "2026-12-29",
       "cash_balance": 0.0,
       "total_equity": 0.0,
       "peak_equity": 0.0,
@@ -125,10 +125,11 @@
       "open_positions": {},
       "closed_trades_audit": [],
       "cumulative_cash_yield_dollars": 0.0,
-      "last_cash_yield_date": "2026-12-28",
+      "last_cash_yield_date": "2026-12-29",
       "active_throttle_scalar": 1.0,
       "rolling_peak_equity": 0.0,
       "equity_history_tail": [
+        0.0,
         0.0
       ],
       "days_spent_throttled": 0
@@ -138,10 +139,10 @@
       "user_id": "ecd76579-4f42-40f7-bccb-73596ab36f14",
       "portfolio_name": "Balanced Shadow Portfolio",
       "lens_id": "balanced",
-      "as_of_date": "2026-12-28",
-      "cash_balance": 45007.37,
-      "total_equity": 45007.37,
-      "peak_equity": 45007.37,
+      "as_of_date": "2026-12-29",
+      "cash_balance": 45014.75,
+      "total_equity": 45014.75,
+      "peak_equity": 45014.75,
       "max_risk_per_trade_pct": 0.01,
       "max_portfolio_heat_pct": 0.06,
       "max_concurrent_positions": 10,
@@ -152,12 +153,13 @@
       ],
       "open_positions": {},
       "closed_trades_audit": [],
-      "cumulative_cash_yield_dollars": 7.37,
-      "last_cash_yield_date": "2026-12-28",
+      "cumulative_cash_yield_dollars": 14.75,
+      "last_cash_yield_date": "2026-12-29",
       "active_throttle_scalar": 1.0,
-      "rolling_peak_equity": 45007.37,
+      "rolling_peak_equity": 45014.75,
       "equity_history_tail": [
-        45007.37
+        45007.37,
+        45014.75
       ],
       "days_spent_throttled": 0
     },
@@ -166,10 +168,10 @@
       "user_id": "2d956782-05ad-49c5-975e-c95c050ff21f",
       "portfolio_name": "Pure Trend Rider Shadow Portfolio",
       "lens_id": "trend_rider",
-      "as_of_date": "2026-12-28",
-      "cash_balance": 40006.55,
-      "total_equity": 40006.55,
-      "peak_equity": 40006.55,
+      "as_of_date": "2026-12-29",
+      "cash_balance": 40013.11,
+      "total_equity": 40013.11,
+      "peak_equity": 40013.11,
       "max_risk_per_trade_pct": 0.01,
       "max_portfolio_heat_pct": 0.06,
       "max_concurrent_positions": 10,
@@ -180,12 +182,13 @@
       ],
       "open_positions": {},
       "closed_trades_audit": [],
-      "cumulative_cash_yield_dollars": 6.55,
-      "last_cash_yield_date": "2026-12-28",
+      "cumulative_cash_yield_dollars": 13.11,
+      "last_cash_yield_date": "2026-12-29",
       "active_throttle_scalar": 1.0,
-      "rolling_peak_equity": 40006.55,
+      "rolling_peak_equity": 40013.11,
       "equity_history_tail": [
-        40006.55
+        40006.55,
+        40013.11
       ],
       "days_spent_throttled": 0
     }
