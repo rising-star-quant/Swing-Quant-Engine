@@ -1,18 +1,28 @@
 {
-  "last_successful_eod_timestamp": "2026-12-24T21:21:27.480017Z",
-  "last_updated_utc": "2026-12-24T21:21:27.480017Z",
+  "last_successful_eod_timestamp": "2026-12-29T03:27:39.614676Z",
+  "last_updated_utc": "2026-12-29T03:27:39.614676Z",
   "eod_status": "HEALTHY",
-  "trading_date": "2026-12-24",
-  "last_trading_date_processed": "2026-12-24",
+  "trading_date": "2026-12-28",
+  "last_trading_date_processed": "2026-12-28",
   "active_data_provider": "alpaca",
   "alpaca_data_feed": "iex",
   "current_portfolio_heat_pct": 0.0,
   "portfolio_heat_pct": 0.0,
-  "open_positions_count": 5,
-  "total_equity": 103451.8,
+  "open_positions_count": 0,
+  "total_equity": 0.0,
   "evaluated_count": 6,
   "passed_tests_count": 0,
   "final_stage_count": 0,
   "opened_count": 0,
-  "closed_count": 0
+  "closed_count": 0,
+  "rocket": {
+    "equity": 15002.46,
+    "cash": 15002.46,
+    "open_positions": {},
+    "open_positions_count": 0,
+    "exposure_state": "CASH",
+    "satellite_weight": 0.15,
+    "params_version": "rocket_v3",
+    "as_of_date": "2026-12-28"
+  }
 }
