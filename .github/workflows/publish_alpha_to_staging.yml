@@ -17,6 +17,11 @@ on:
         required: false
         type: string
         default: 'staging'
+      seed_unified_30_35_35:
+        description: 'When true, seeds fresh EPOCH_STAGING_UNIFIED_30_35_35_LIVE genesis state ($30k/$35k/$35k) into staging GCS prefix'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -56,8 +61,14 @@ jobs:
           fi
           echo "Verified isolated target prefix: gs://${CLEAN_BUCKET}/${CLEAN_PREFIX}/state/"
 
+      - name: Seed Fresh EPOCH_STAGING_UNIFIED_30_35_35_LIVE Genesis State
+        if: ${{ inputs.seed_unified_30_35_35 == true }}
+        run: |
+          python3 scripts/seed_staging_unified_30_35_35.py --output-dir /tmp/sirix_staging_artifact
+
       - name: Resolve Target Artifact Name from Source Run
         id: resolve_artifact
+        if: ${{ inputs.seed_unified_30_35_35 != true }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -79,6 +90,7 @@ jobs:
           echo "Auto-selected final artifact: ${ARTIFACT_NAME}"
 
       - name: Download Alpha-Test Artifact from Run ${{ inputs.source_run_id }}
+        if: ${{ inputs.seed_unified_30_35_35 != true }}
         uses: actions/download-artifact@v4
         with:
           name: ${{ steps.resolve_artifact.outputs.artifact_name }}
