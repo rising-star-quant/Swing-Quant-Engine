@@ -2756,7 +2756,19 @@ async def get_parliament_comparison(
             total_equity = round(cash_balance + invested_val, 2)
         live_navs[lid] = total_equity
 
-        cum_return_pct = round(((total_equity - 100000.0) / 100000.0) * 100.0, 2)
+        sleeve_init_eq = float(ledger.get("initial_equity") or 0.0)
+        if sleeve_init_eq <= 0.0:
+            try:
+                from src.config import get_settings as _get_engine_settings
+                _w = float(_get_engine_settings().effective_unified_sleeve_weights.get(lid, 0.0))
+                sleeve_init_eq = round(100_000.0 * _w, 2) if _w > 0.0 else 100_000.0
+            except Exception:
+                sleeve_init_eq = 100_000.0
+        cum_return_pct = (
+            round(((total_equity - sleeve_init_eq) / sleeve_init_eq) * 100.0, 2)
+            if sleeve_init_eq > 0.0
+            else 0.0
+        )
         daily_amt = round(total_unrealized * 0.25, 2)
         daily_pct = round((daily_amt / max(1.0, total_equity - daily_amt)) * 100.0, 2)
         heat_pct = (
@@ -2804,6 +2816,24 @@ async def get_parliament_comparison(
             )
         )
 
+    # Resolve per-sleeve genesis denominators for aligned return series
+    try:
+        from src.config import get_settings as _get_engine_settings
+        _eff_weights = _get_engine_settings().effective_unified_sleeve_weights
+    except Exception:
+        _eff_weights = {"sniper": 0.0, "balanced": 0.45, "trend_rider": 0.40}
+
+    def _sleeve_denom(lens_key: str) -> float:
+        _l, _ = _extract_lens_ledger(vp_doc, lens_key)
+        if isinstance(_l, dict) and float(_l.get("initial_equity") or 0.0) > 0.0:
+            return float(_l["initial_equity"])
+        _w = float(_eff_weights.get(lens_key, 0.0))
+        return round(100_000.0 * _w, 2) if _w > 0.0 else 100_000.0
+
+    _sniper_base = _sleeve_denom("sniper")
+    _balanced_base = _sleeve_denom("balanced")
+    _trend_base = _sleeve_denom("trend_rider")
+
     # Build aligned multi-line equity series (clipping to latest common trading date per F04 4.3)
     raw_history = storage.read_root_json("state/equity_history.json")
     if raw_history is None:
@@ -2832,9 +2862,9 @@ async def get_parliament_comparison(
                 "sniper_nav": sniper_nav,
                 "balanced_nav": balanced_nav,
                 "trend_rider_nav": trend_nav,
-                "sniper_return_pct": round(((sniper_nav - 100000.0) / 100000.0) * 100.0, 2),
-                "balanced_return_pct": round(((balanced_nav - 100000.0) / 100000.0) * 100.0, 2),
-                "trend_rider_return_pct": round(((trend_nav - 100000.0) / 100000.0) * 100.0, 2),
+                "sniper_return_pct": round(((sniper_nav - _sniper_base) / _sniper_base) * 100.0, 2),
+                "balanced_return_pct": round(((balanced_nav - _balanced_base) / _balanced_base) * 100.0, 2),
+                "trend_rider_return_pct": round(((trend_nav - _trend_base) / _trend_base) * 100.0, 2),
                 "benchmark_iwm_norm": round(float(pt.get("benchmark_iwm_norm") or 100.0), 2),
             }
         )
@@ -2844,9 +2874,9 @@ async def get_parliament_comparison(
         "sniper_nav": live_navs["sniper"],
         "balanced_nav": live_navs["balanced"],
         "trend_rider_nav": live_navs["trend_rider"],
-        "sniper_return_pct": round(((live_navs["sniper"] - 100000.0) / 100000.0) * 100.0, 2),
-        "balanced_return_pct": round(((live_navs["balanced"] - 100000.0) / 100000.0) * 100.0, 2),
-        "trend_rider_return_pct": round(((live_navs["trend_rider"] - 100000.0) / 100000.0) * 100.0, 2),
+        "sniper_return_pct": round(((live_navs["sniper"] - _sniper_base) / _sniper_base) * 100.0, 2),
+        "balanced_return_pct": round(((live_navs["balanced"] - _balanced_base) / _balanced_base) * 100.0, 2),
+        "trend_rider_return_pct": round(((live_navs["trend_rider"] - _trend_base) / _trend_base) * 100.0, 2),
         "benchmark_iwm_norm": 100.0,
     }
     if not aligned_series:

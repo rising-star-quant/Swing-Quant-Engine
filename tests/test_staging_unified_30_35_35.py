@@ -165,3 +165,38 @@ def test_bull_cash_parking_mode_50_spy_50_sgov():
     )
     assert credited_down == round(-500.0 + expected_sgov, 2)
     assert ledger_down.cash_balance == round(100_000.0 + credited_down, 2)
+
+
+def test_staging_30_35_35_day1_zero_return_denominator(monkeypatch, tmp_path):
+    """Verifies a $30k / $35k / $35k STAGING ledger reports 0.0% return on day 1 (not -70% / -65%)."""
+    from src.api_exporter import SirixCloudExporter, StateStorageAdapter
+    from src.schemas import VirtualPortfolioLedgerSchema
+
+    monkeypatch.setenv("STAGING_UNIFIED_30_35_35_ENABLED", "true")
+    from src.config import get_settings
+    get_settings.cache_clear()
+    try:
+        storage = StateStorageAdapter(local_data_dir=tmp_path, gcs_bucket_name="")
+        exporter = SirixCloudExporter(storage_adapter=storage)
+
+        from uuid import uuid4
+        for lens_id, alloc in [("balanced", 30_000.0), ("trend_rider", 35_000.0)]:
+            ledger = VirtualPortfolioLedgerSchema(
+                user_id=uuid4(),
+                lens_id=lens_id,
+                as_of_date=date(2026, 12, 29),
+                cash_balance=alloc,
+                total_equity=alloc,
+                peak_equity=alloc,
+            )
+            exporter.export_all(
+                ledger=ledger,
+                as_of_date=date(2026, 12, 29),
+                lens_id=lens_id,
+            )
+            p_state = storage.read_root_json(f"portfolio_state_{lens_id}.json")
+            assert p_state is not None
+            assert p_state["summary"]["inception_change_amount"] == 0.0
+            assert p_state["summary"]["inception_change_pct"] == 0.0
+    finally:
+        get_settings.cache_clear()
