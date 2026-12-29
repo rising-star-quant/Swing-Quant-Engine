@@ -1,217 +1,122 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { RefreshCw } from 'lucide-react';
 import {
-  TrendingUp,
-  BarChart3,
-  Search,
-  Settings,
-  Sparkles,
-  RefreshCw,
-  Flag,
-  AlertTriangle,
-  X,
-} from 'lucide-react';
-import {
-  AccountTier,
-  BenchmarkKey,
-  DeskResponse,
-  EpochChangeEvent,
-  PositionDeepDiveResponse,
-  StyleLensId,
+  CalmParliamentComparisonResponse,
+  CalmPortfolioSummaryResponse,
+  CalmSleeveId,
+  CalmTabId,
+  MarketRegimeState,
 } from './types/sirix';
 import { sirixClient } from './api/client';
-import { PreferencesProvider, usePreferences } from './context/PreferencesContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { PreferencesProvider } from './context/PreferencesContext';
 import { LoginScreen } from './components/auth/LoginScreen';
-import { HomeDeskView } from './components/desk/HomeDeskView';
-import { getAvailableBenchmarks } from './components/desk/deskUtils';
-import { PositionInspector } from './components/inspector/PositionInspector';
-import { StatsAuditView } from './components/stats/StatsAuditView';
-import { UniverseSearchView } from './components/search/UniverseSearchView';
-import { SettingsDrawer } from './components/preferences/SettingsDrawer';
+import { CalmTopNavBar } from './components/calm/CalmTopNavBar';
+import { CalmHeroBanner } from './components/calm/CalmHeroBanner';
+import { CalmSleeveCards } from './components/calm/CalmSleeveCards';
+import { CalmComparisonChart } from './components/calm/CalmComparisonChart';
 
-type ActiveWorkspaceTab = 'home' | 'stats' | 'scan';
-
-const ACTIVE_LENS_STORAGE_KEY = 'sirix_v2_active_lens';
-const BENCHMARK_STORAGE_KEY = 'sirix_v2_benchmark_key';
-
-function loadStoredLens(): StyleLensId {
-  try {
-    const val = localStorage.getItem(ACTIVE_LENS_STORAGE_KEY);
-    if (val === 'sniper' || val === 'balanced' || val === 'trend_rider') return val;
-  } catch {
-    // Ignore storage read failure
+function computeSeriesMaxDrawdownPct(values: number[]): number {
+  if (values.length < 2) return 0;
+  let peak = values[0];
+  let maxDd = 0;
+  for (const val of values) {
+    if (val > peak) peak = val;
+    if (peak > 0) {
+      const dd = ((val - peak) / peak) * 100;
+      if (dd < maxDd) maxDd = dd;
+    }
   }
-  return 'balanced';
+  return Number(maxDd.toFixed(2));
 }
 
-function loadStoredBenchmark(): BenchmarkKey {
-  try {
-    const val = localStorage.getItem(BENCHMARK_STORAGE_KEY);
-    if (val === 'iwm' || val === 'mdy' || val === 'spy') return val;
-  } catch {
-    // Ignore storage read failure
-  }
-  return 'iwm';
-}
+const SirixCalmShell: React.FC = () => {
+  const { isAuthenticated, authInitializing } = useAuth();
 
-const SirixTerminalShell: React.FC = () => {
-  const {
-    isAuthenticated,
-    authInitializing,
-    accountTier,
-    isSandbox,
-    switchTier,
-  } = useAuth();
-  const { preferences, refreshPreferences } = usePreferences();
+  const [activeTab, setActiveTab] = useState<CalmTabId>('overview');
+  const [selectedSleeve, setSelectedSleeve] = useState<CalmSleeveId | null>('balanced');
 
-  const [activeTab, setActiveTab] = useState<ActiveWorkspaceTab>('home');
-  const [activeLens, setActiveLens] = useState<StyleLensId>(loadStoredLens);
-  const [benchmarkKey, setBenchmarkKey] = useState<BenchmarkKey>(loadStoredBenchmark);
-  const [desk, setDesk] = useState<DeskResponse | null>(null);
-  const [loadingDesk, setLoadingDesk] = useState<boolean>(true);
-  const [apiError, setApiError] = useState<string | null>(null);
-  const [forceSyncing, setForceSyncing] = useState<boolean>(false);
-  const [epochToast, setEpochToast] = useState<EpochChangeEvent | null>(null);
+  const [comparison, setComparison] = useState<CalmParliamentComparisonResponse | null>(null);
+  const [summary, setSummary] = useState<CalmPortfolioSummaryResponse | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [syncing, setSyncing] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const [selectedTicker, setSelectedTicker] = useState<string | null>(null);
-  const [deepDive, setDeepDive] = useState<PositionDeepDiveResponse | null>(null);
-  const [loadingDeepDive, setLoadingDeepDive] = useState<boolean>(false);
-  const [mobileInspectorOpen, setMobileInspectorOpen] = useState<boolean>(false);
-  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
-
-  const killSwitchActive =
-    preferences.guardrails.kill_switch_active || Boolean(desk?.kill_switch_active);
-
-  const availableBenchmarks = useMemo(
-    () => (desk ? getAvailableBenchmarks(desk.equity_series) : (['iwm'] as BenchmarkKey[])),
-    [desk]
-  );
-
-  // Hydrate unified Multi-Lens Desk payload in one atomic fetch (V2-07)
-  const fetchDesk = useCallback(async (forceBust = false) => {
-    setLoadingDesk(true);
-    setApiError(null);
+  const hydrateOverview = useCallback(async (forceBust = false) => {
+    if (forceBust) {
+      setSyncing(true);
+    } else {
+      setLoading(true);
+    }
+    setError(null);
     try {
-      const data = await sirixClient.getDesk(forceBust);
-      setDesk(data);
+      const [compData, summaryData] = await Promise.all([
+        sirixClient.getParliamentComparisonV2(forceBust),
+        sirixClient.getPortfolioSummaryV2('balanced', forceBust),
+      ]);
+      setComparison(compData);
+      setSummary(summaryData);
     } catch (err) {
-      const message =
+      setError(
         err instanceof Error
           ? err.message
-          : `Failed to fetch live desk telemetry from ${sirixClient.getApiOriginDisplay()}.`;
-      setApiError(message);
+          : 'Unable to load SIRIX telemetry from API.'
+      );
     } finally {
-      setLoadingDesk(false);
+      setLoading(false);
+      setSyncing(false);
     }
   }, []);
-
-  // Ensure selectedTicker always belongs to activeLens holdings
-  useEffect(() => {
-    if (!desk) return;
-    const holdings = desk.lenses[activeLens]?.holdings || [];
-    if (holdings.length === 0) {
-      setSelectedTicker(null);
-      setDeepDive(null);
-      return;
-    }
-    setSelectedTicker((prev) =>
-      prev && holdings.some((h) => h.ticker === prev) ? prev : holdings[0].ticker
-    );
-  }, [desk, activeLens]);
-
-  const handleSelectLens = useCallback((lens: StyleLensId) => {
-    setActiveLens(lens);
-    try {
-      localStorage.setItem(ACTIVE_LENS_STORAGE_KEY, lens);
-    } catch {
-      // Ignore storage write failure
-    }
-  }, []);
-
-  const handleSelectBenchmark = useCallback((bm: BenchmarkKey) => {
-    setBenchmarkKey(bm);
-    try {
-      localStorage.setItem(BENCHMARK_STORAGE_KEY, bm);
-    } catch {
-      // Ignore storage write failure
-    }
-  }, []);
-
-  const handleForceSync = useCallback(async () => {
-    if (forceSyncing) return;
-    setForceSyncing(true);
-    try {
-      sirixClient.clearLocalCache();
-      await Promise.allSettled([refreshPreferences(), fetchDesk(true)]);
-    } finally {
-      setForceSyncing(false);
-    }
-  }, [forceSyncing, refreshPreferences, fetchDesk]);
 
   useEffect(() => {
     if (isAuthenticated) {
-      void fetchDesk(false);
+      void hydrateOverview(false);
     }
-  }, [isAuthenticated, accountTier, preferences.guardrails.kill_switch_active, fetchDesk]);
+  }, [isAuthenticated, hydrateOverview]);
 
-  // E.1 Layer 4: Epoch-Change Guard Subscriber
-  useEffect(() => {
-    const unsubscribe = sirixClient.subscribeEpochChange((event) => {
-      setDesk(null);
-      setDeepDive(null);
-      setSelectedTicker(null);
-      setEpochToast(event);
-      void refreshPreferences().catch(() => undefined);
-      void fetchDesk(true);
-    });
-    return unsubscribe;
-  }, [refreshPreferences, fetchDesk]);
+  const handleRefresh = useCallback(() => {
+    if (syncing) return;
+    sirixClient.clearLocalCache();
+    void hydrateOverview(true);
+  }, [syncing, hydrateOverview]);
 
-  // Re-check live state on visibilitychange (PWA wake)
-  useEffect(() => {
-    if (!isAuthenticated) return;
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        void fetchDesk(true);
-      }
+  const heroMetrics = useMemo(() => {
+    const lenses = comparison?.lenses ?? [];
+    const totalEquityUsd =
+      lenses.length > 0
+        ? lenses.reduce((acc, item) => acc + item.total_equity_usd, 0)
+        : summary?.total_equity_usd ?? 100000;
+    const genesisCapitalUsd =
+      lenses.length > 0
+        ? lenses.reduce((acc, item) => acc + item.initial_equity_usd, 0)
+        : summary?.initial_equity_usd ?? 100000;
+    const cumulativeReturnPct =
+      genesisCapitalUsd > 0
+        ? Number((((totalEquityUsd - genesisCapitalUsd) / genesisCapitalUsd) * 100).toFixed(2))
+        : 0;
+
+    const navSeries = (comparison?.aligned_equity_series ?? []).map((p) => p.portfolio_nav);
+    const maxDrawdownPct =
+      navSeries.length >= 2
+        ? computeSeriesMaxDrawdownPct(navSeries)
+        : summary?.max_drawdown_pct ?? 0;
+
+    const regimeState: MarketRegimeState =
+      comparison?.regime_state ?? summary?.regime_state ?? 'BULL / NORMAL';
+
+    return {
+      totalEquityUsd,
+      cumulativeReturnPct,
+      maxDrawdownPct,
+      regimeState,
     };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [isAuthenticated, fetchDesk]);
-
-  // Fetch Deep Dive when selectedTicker or activeLens changes
-  useEffect(() => {
-    if (!isAuthenticated || !selectedTicker) {
-      setDeepDive(null);
-      return;
-    }
-    const holdings = desk?.lenses[activeLens]?.holdings || [];
-    if (desk && !holdings.some((h) => h.ticker === selectedTicker)) {
-      return;
-    }
-    let active = true;
-    setLoadingDeepDive(true);
-    sirixClient
-      .getPositionDeepDive(selectedTicker, activeLens)
-      .then((res) => {
-        if (active) setDeepDive(res);
-      })
-      .catch(() => {
-        if (active) setDeepDive(null);
-      })
-      .finally(() => {
-        if (active) setLoadingDeepDive(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [isAuthenticated, selectedTicker, activeLens, accountTier, desk]);
+  }, [comparison, summary]);
 
   if (authInitializing) {
     return (
-      <div className="min-h-screen sirix-canvas flex items-center justify-center">
-        <div className="flex items-center gap-2.5 text-xs font-mono-tabular text-[var(--text-secondary)]">
-          <RefreshCw className="w-4 h-4 text-[var(--accent-brand)] animate-spin" />
+      <div className="min-h-screen bg-[#0F1115] text-slate-200 flex items-center justify-center">
+        <div className="flex items-center gap-2.5 text-xs font-mono-tabular text-slate-400">
+          <RefreshCw className="w-4 h-4 text-[#22D3EE] animate-spin" />
           <span>Syncing SIRIX session...</span>
         </div>
       </div>
@@ -222,315 +127,90 @@ const SirixTerminalShell: React.FC = () => {
     return <LoginScreen />;
   }
 
-  const handleSelectHolding = (ticker: string) => {
-    setSelectedTicker(ticker);
-    setMobileInspectorOpen(true);
-  };
-
-  const handleJumpToConsensusLens = (lens: StyleLensId, ticker: string) => {
-    handleSelectLens(lens);
-    setSelectedTicker(ticker);
-    setActiveTab('home');
-  };
-
-  const handleInspectFromSearch = (ticker: string, lens?: StyleLensId) => {
-    if (lens) handleSelectLens(lens);
-    setSelectedTicker(ticker);
-    setActiveTab('home');
-    setMobileInspectorOpen(true);
-  };
-
-  const navItems: { id: ActiveWorkspaceTab; label: string; icon: React.ReactNode }[] = [
-    { id: 'home', label: 'Home', icon: <TrendingUp className="w-4 h-4" /> },
-    { id: 'stats', label: 'Stats & Audit', icon: <BarChart3 className="w-4 h-4" /> },
-    { id: 'scan', label: 'Scan', icon: <Search className="w-4 h-4" /> },
-  ];
-
-  const isStaging = desk?.environment === 'staging';
+  const environment = summary?.environment ?? 'PRODUCTION';
+  const asOfUtc = comparison?.as_of_utc ?? summary?.as_of_utc ?? null;
 
   return (
-    <div className="min-h-screen sirix-canvas flex flex-col">
-      {/* Top Global Header (V2-00 Section 3.1) */}
-      <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md flex items-center justify-between gap-3">
-        {/* Start: Brand + EOD Date + Environment / Kill-Switch Badges */}
-        <div className="flex items-center gap-2.5 min-w-0">
-          <button
-            type="button"
-            onClick={() => setActiveTab('home')}
-            className="inline-flex items-center gap-1.5 font-mono-tabular font-extrabold tracking-wider text-sm sm:text-base text-[var(--accent-brand)] cursor-pointer shrink-0"
-          >
-            <Sparkles className="w-4 h-4" />
-            <span dir="ltr">SIRIX</span>
-          </button>
+    <div className="min-h-screen bg-[#0F1115] text-slate-100 flex flex-col">
+      <CalmTopNavBar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        environment={environment}
+        asOfUtc={asOfUtc}
+        syncing={syncing}
+        onRefresh={handleRefresh}
+      />
 
-          {desk?.as_of_eod && (
-            <span
-              dir="ltr"
-              className="px-2 py-0.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs font-mono-tabular text-[var(--text-secondary)] shrink-0"
-            >
-              EOD {desk.as_of_eod}
-            </span>
-          )}
-
-          {isStaging && (
-            <span
-              dir="ltr"
-              className="px-2 py-0.5 rounded-md bg-[var(--semantic-amber-subtle)] border border-[var(--semantic-amber)]/50 text-xs font-mono-tabular font-bold text-[var(--semantic-amber)] shrink-0"
-            >
-              STAGING
-            </span>
-          )}
-
-          {isSandbox && (
-            <span
-              dir="ltr"
-              className="px-2 py-0.5 rounded-md bg-[var(--semantic-amber-subtle)] text-xs font-mono-tabular font-bold text-[var(--semantic-amber)] shrink-0"
-            >
-              SANDBOX
-            </span>
-          )}
-
-          {killSwitchActive && (
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className="px-2 py-0.5 rounded-md bg-[var(--semantic-crimson-subtle)] text-xs font-mono-tabular font-bold text-[var(--semantic-crimson)] cursor-pointer shrink-0"
-            >
-              HALTED
-            </button>
-          )}
-        </div>
-
-        {/* Center: Desktop 3-Tab Navigation */}
-        <nav
-          aria-label="Primary Navigation"
-          className="hidden lg:flex items-center gap-1 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] p-1"
-        >
-          {navItems.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setActiveTab(item.id)}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                activeTab === item.id
-                  ? 'bg-[var(--accent-brand)] text-slate-950'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              {item.icon}
-              <span>{item.label}</span>
-            </button>
-          ))}
-        </nav>
-
-        {/* End: Sandbox Tier Switcher (sandbox only) + Force Sync + Settings ⚙️ */}
-        <div className="flex items-center gap-2 shrink-0">
-          {isSandbox && (
-            <div
-              dir="ltr"
-              className="hidden sm:inline-flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
-            >
-              {(['FREE', 'PRO', 'EXPERT'] as AccountTier[]).map((tier) => (
-                <button
-                  key={tier}
-                  type="button"
-                  onClick={() => switchTier(tier)}
-                  className={`px-2 py-1 rounded-md text-xs font-mono-tabular font-semibold cursor-pointer ${
-                    accountTier === tier
-                      ? 'bg-[var(--accent-brand)] text-slate-950'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  {tier}
-                </button>
-              ))}
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={handleForceSync}
-            disabled={forceSyncing}
-            title="Force Sync (Clear local cache & fetch fresh live state)"
-            className="px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--accent-brand)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-          >
-            <RefreshCw
-              className={`w-3.5 h-3.5 text-[var(--accent-brand)] ${
-                forceSyncing ? 'animate-spin' : ''
-              }`}
-            />
-            <span className="hidden sm:inline">Sync</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            aria-label="Open Settings"
-            className="px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--accent-brand)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Settings className="w-3.5 h-3.5 text-[var(--accent-brand)]" />
-            <span className="hidden sm:inline">Settings</span>
-          </button>
-        </div>
-      </header>
-
-      {/* Fail-Loud API Error Banner */}
-      {apiError && (
-        <div
-          role="alert"
-          className="mx-4 sm:mx-6 mt-3 rounded-xl border border-[var(--semantic-crimson)] bg-[var(--semantic-crimson-subtle)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
-        >
-          <div className="flex items-start gap-2.5 text-[var(--semantic-crimson)] min-w-0">
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-            <div className="space-y-0.5 min-w-0">
-              <div className="font-semibold">
-                Live SIRIX Backend Telemetry Sync Failed ({sirixClient.getApiOriginDisplay()})
-              </div>
-              <div className="text-[var(--text-primary)] break-words">{apiError}</div>
-            </div>
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8 space-y-6">
+        {error && (
+          <div className="rounded-xl border border-rose-400/25 bg-rose-500/10 px-4 py-3 text-xs font-mono-tabular text-rose-300">
+            {error}
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleForceSync}
-              disabled={forceSyncing}
-              className="px-3 py-1.5 rounded-lg bg-[var(--semantic-crimson)] text-white font-semibold cursor-pointer disabled:opacity-60"
-            >
-              Retry Live Sync
-            </button>
-            <button
-              type="button"
-              onClick={() => setApiError(null)}
-              aria-label="Dismiss API error banner"
-              className="p-1 rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* New Epoch Toast Banner */}
-      {epochToast && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="mx-4 sm:mx-6 mt-3 rounded-xl border border-[var(--accent-brand)] bg-[var(--accent-brand-subtle)] px-4 py-2.5 flex items-center justify-between gap-3 text-xs"
-        >
-          <div className="flex items-center gap-2.5 text-[var(--text-primary)]">
-            <Flag className="w-4 h-4 text-[var(--accent-brand)] shrink-0" />
-            <span>
-              <strong className="text-[var(--accent-brand)]">New Epoch Activated:</strong> Epoch #
-              {epochToast.newEpochId} · {epochToast.newEpochAlias}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setEpochToast(null)}
-            aria-label="Dismiss epoch notification"
-            className="p-1 rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* Main Workspace */}
-      <main className="flex-1 p-4 sm:p-6 pb-20 lg:pb-8 max-w-7xl w-full mx-auto">
-        {activeTab === 'home' && (
-          <HomeDeskView
-            desk={desk}
-            loading={loadingDesk}
-            activeLens={activeLens}
-            benchmarkKey={benchmarkKey}
-            selectedTicker={selectedTicker}
-            deepDive={deepDive}
-            loadingDeepDive={loadingDeepDive}
-            onSelectLens={handleSelectLens}
-            onSelectBenchmark={handleSelectBenchmark}
-            onSelectTicker={handleSelectHolding}
-            onJumpToConsensusLens={handleJumpToConsensusLens}
-            onClearTicker={() => setSelectedTicker(null)}
-          />
         )}
 
-        {activeTab === 'stats' && <StatsAuditView desk={desk} loadingDesk={loadingDesk} />}
+        {activeTab === 'overview' && (
+          <>
+            {loading && !comparison ? (
+              <div className="space-y-6 animate-pulse">
+                <div className="h-32 rounded-2xl bg-[#14171F] border border-white/[0.06]" />
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                  <div className="h-44 rounded-2xl bg-[#14171F] border border-white/[0.06]" />
+                  <div className="h-44 rounded-2xl bg-[#14171F] border border-white/[0.06]" />
+                  <div className="h-44 rounded-2xl bg-[#14171F] border border-white/[0.06]" />
+                </div>
+                <div className="h-72 rounded-2xl bg-[#14171F] border border-white/[0.06]" />
+              </div>
+            ) : (
+              <>
+                {/* Layer 1: Hero Banner (3-Second Glance) */}
+                <CalmHeroBanner
+                  totalEquityUsd={heroMetrics.totalEquityUsd}
+                  cumulativeReturnPct={heroMetrics.cumulativeReturnPct}
+                  regimeState={heroMetrics.regimeState}
+                  maxDrawdownPct={heroMetrics.maxDrawdownPct}
+                />
 
-        {activeTab === 'scan' && (
-          <UniverseSearchView
-            activeLens={activeLens}
-            desk={desk}
-            onInspectHeldTicker={handleInspectFromSearch}
-          />
+                {/* Layer 2: Sleeve Summary Cards (3-Column Grid) */}
+                <CalmSleeveCards
+                  lenses={comparison?.lenses ?? []}
+                  selectedSleeve={selectedSleeve}
+                  onSelectSleeve={setSelectedSleeve}
+                />
+
+                {/* Primary Comparison Chart: Portfolio (Cyan) vs SPY (Muted Gray) */}
+                <CalmComparisonChart series={comparison?.aligned_equity_series ?? []} />
+              </>
+            )}
+          </>
+        )}
+
+        {activeTab !== 'overview' && (
+          <section className="rounded-2xl border border-white/[0.07] bg-[#14171F] p-10 text-center space-y-2">
+            <h1 className="text-sm font-semibold text-slate-200 tracking-wide">
+              {activeTab === 'positions'
+                ? 'Positions'
+                : activeTab === 'sleeves'
+                ? 'Sleeves'
+                : 'System & Health'}
+            </h1>
+            <p className="text-xs text-slate-500">
+              Read-only view scheduled for the next implementation stage.
+            </p>
+          </section>
         )}
       </main>
-
-      {/* Mobile Slide-Up Bottom Sheet Inspector (< 1024px) */}
-      {mobileInspectorOpen && selectedTicker && (
-        <div
-          className="fixed inset-0 z-40 lg:hidden bg-black/65 backdrop-blur-xs flex flex-col justify-end"
-          onClick={() => setMobileInspectorOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="max-h-[86vh] overflow-y-auto rounded-t-2xl sirix-canvas p-2.5"
-          >
-            <div className="w-10 h-1 rounded-full bg-[var(--border-strong)] mx-auto my-2" />
-            <PositionInspector
-              deepDive={deepDive}
-              desk={desk}
-              loading={loadingDeepDive}
-              onJumpToConsensusLens={handleJumpToConsensusLens}
-              onClose={() => setMobileInspectorOpen(false)}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Mobile Persistent 3-Tab Bottom Navigation Bar (< 1024px) */}
-      <nav
-        aria-label="Mobile Bottom Navigation"
-        className="fixed bottom-0 left-0 right-0 z-30 h-16 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md grid grid-cols-3 lg:hidden"
-      >
-        {navItems.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => setActiveTab(item.id)}
-            className={`flex flex-col items-center justify-center gap-1 text-xs font-semibold cursor-pointer ${
-              activeTab === item.id
-                ? 'text-[var(--accent-brand)]'
-                : 'text-[var(--text-secondary)]'
-            }`}
-          >
-            {item.icon}
-            <span>{item.label}</span>
-          </button>
-        ))}
-      </nav>
-
-      {/* Header Settings Drawer / Modal (V2-06 — includes discreet Kill-Switch) */}
-      <SettingsDrawer
-        open={settingsOpen}
-        benchmarkKey={benchmarkKey}
-        availableBenchmarks={availableBenchmarks}
-        forceSyncing={forceSyncing}
-        onSelectBenchmark={handleSelectBenchmark}
-        onForceSync={handleForceSync}
-        onClose={() => setSettingsOpen(false)}
-      />
     </div>
   );
 };
 
-export function App() {
+export const App: React.FC = () => {
   return (
     <PreferencesProvider>
       <AuthProvider>
-        <SirixTerminalShell />
+        <SirixCalmShell />
       </AuthProvider>
     </PreferencesProvider>
   );
-}
+};
 
 export default App;

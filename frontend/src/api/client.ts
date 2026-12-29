@@ -31,6 +31,9 @@ import {
   UserPreferencesUpdateRequest,
   RebalanceRequest,
   RebalanceResponse,
+  CalmLensId,
+  CalmParliamentComparisonResponse,
+  CalmPortfolioSummaryResponse,
 } from '../types/sirix';
 import { buildApiUrl, RUNTIME_CONFIG } from '../config/runtimeConfig';
 import { formatNyTradingDate } from '../utils/marketTime';
@@ -2285,6 +2288,163 @@ export class SirixApiClient {
       method: 'POST',
       body: JSON.stringify(req),
     });
+  }
+
+  /* ------------------------------------------------------------------------
+     9. F04 V2 Calm UI Endpoints (GET /api/portfolio/summary & /api/parliament/comparison)
+     Strictly Read-Only (Zero-Override Mandate)
+     ------------------------------------------------------------------------ */
+  public async getPortfolioSummaryV2(
+    lens: CalmLensId = 'balanced',
+    forceBust = false
+  ): Promise<CalmPortfolioSummaryResponse> {
+    if (this.isExplicitSandboxSession()) {
+      const initMap: Record<CalmLensId, number> = {
+        balanced: 30000,
+        trend_rider: 35000,
+        rocket: 35000,
+        sniper: 30000,
+      };
+      const eqMap: Record<CalmLensId, number> = {
+        balanced: 31840,
+        trend_rider: 37910,
+        rocket: 38700,
+        sniper: 30000,
+      };
+      const weightMap: Record<CalmLensId, number> = {
+        balanced: 30,
+        trend_rider: 35,
+        rocket: 35,
+        sniper: 0,
+      };
+      const nameMap: Record<CalmLensId, string> = {
+        balanced: 'Balanced',
+        trend_rider: 'TrendRider',
+        rocket: 'Rocket V3',
+        sniper: 'Sniper',
+      };
+      const stopMap: Record<CalmLensId, string> = {
+        balanced: '2.5x ATR Chandelier',
+        trend_rider: '3.5x ATR Chandelier',
+        rocket: '+3.5% Stop',
+        sniper: '2.0x ATR Chandelier',
+      };
+      const initialEq = initMap[lens];
+      const totalEq = eqMap[lens];
+      const retPct = Number((((totalEq - initialEq) / initialEq) * 100).toFixed(2));
+      return {
+        as_of_utc: '2026-12-29T21:45:00Z',
+        epoch_id: 'EPOCH_STAGING_UNIFIED_30_35_35_LIVE',
+        environment: 'STAGING',
+        regime_state: 'BULL / NORMAL',
+        cash_parking_mode: '50_SPY_50_SGOV',
+        total_equity_usd: totalEq,
+        initial_equity_usd: initialEq,
+        cumulative_return_pct: retPct,
+        max_drawdown_pct: -2.1,
+        active_lens: {
+          lens_id: lens,
+          display_name: nameMap[lens],
+          target_weight_pct: weightMap[lens],
+          initial_equity_usd: initialEq,
+          entry_gate_label: 'Regime-Gated Momentum',
+          stop_rule_label: stopMap[lens],
+          max_holding_days: lens === 'rocket' ? null : lens === 'trend_rider' ? 60 : 14,
+        },
+        lens_status: 'ACTIVE',
+        open_positions_count: lens === 'rocket' ? 2 : lens === 'trend_rider' ? 3 : 2,
+        positions: [],
+      };
+    }
+
+    return this.requestWithAuth<CalmPortfolioSummaryResponse>(
+      `/api/portfolio/summary?lens=${encodeURIComponent(lens)}`,
+      {},
+      forceBust
+    );
+  }
+
+  public async getParliamentComparisonV2(
+    forceBust = false
+  ): Promise<CalmParliamentComparisonResponse> {
+    if (this.isExplicitSandboxSession()) {
+      const nowIso = '2026-12-29T21:45:00Z';
+      return {
+        as_of_utc: nowIso,
+        epoch_id: 2,
+        epoch_alias: 'EPOCH_STAGING_UNIFIED_30_35_35_LIVE',
+        state_revision_id: 'epoch_2_unified_30_35_35',
+        regime_state: 'BULL / NORMAL',
+        is_legacy_fallback: false,
+        lenses: [
+          {
+            lens_id: 'balanced',
+            display_name: 'Balanced',
+            status: 'ACTIVE',
+            as_of_utc: nowIso,
+            is_stale_epoch: false,
+            target_weight_pct: 30,
+            initial_equity_usd: 30000,
+            total_equity_usd: 31840,
+            cash_balance_usd: 11200,
+            invested_capital_usd: 20640,
+            cumulative_return_pct: 6.13,
+            open_positions_count: 2,
+            max_drawdown_pct: -1.4,
+            volatility_label: 'Low-Moderate Vol',
+            sparkline_series: [30000, 30320, 30610, 30980, 31420, 31840],
+          },
+          {
+            lens_id: 'trend_rider',
+            display_name: 'TrendRider',
+            status: 'ACTIVE',
+            as_of_utc: nowIso,
+            is_stale_epoch: false,
+            target_weight_pct: 35,
+            initial_equity_usd: 35000,
+            total_equity_usd: 37910,
+            cash_balance_usd: 9400,
+            invested_capital_usd: 28510,
+            cumulative_return_pct: 8.31,
+            open_positions_count: 3,
+            max_drawdown_pct: -2.1,
+            volatility_label: 'Moderate Vol',
+            sparkline_series: [35000, 35450, 36100, 36680, 37250, 37910],
+          },
+          {
+            lens_id: 'rocket',
+            display_name: 'Rocket V3',
+            status: 'ACTIVE',
+            as_of_utc: nowIso,
+            is_stale_epoch: false,
+            target_weight_pct: 35,
+            initial_equity_usd: 35000,
+            total_equity_usd: 38700,
+            cash_balance_usd: 12100,
+            invested_capital_usd: 26600,
+            cumulative_return_pct: 10.57,
+            open_positions_count: 2,
+            max_drawdown_pct: -3.2,
+            volatility_label: 'High Growth Vol',
+            sparkline_series: [35000, 35800, 36400, 37150, 37900, 38700],
+          },
+        ],
+        aligned_equity_series: [
+          { date: '2026-10-01', portfolio_nav: 100000, balanced_nav: 30000, trend_rider_nav: 35000, rocket_nav: 35000, spy_norm: 100.0 },
+          { date: '2026-10-20', portfolio_nav: 101570, balanced_nav: 30320, trend_rider_nav: 35450, rocket_nav: 35800, spy_norm: 100.8 },
+          { date: '2026-11-05', portfolio_nav: 103110, balanced_nav: 30610, trend_rider_nav: 36100, rocket_nav: 36400, spy_norm: 101.6 },
+          { date: '2026-11-24', portfolio_nav: 104810, balanced_nav: 30980, trend_rider_nav: 36680, rocket_nav: 37150, spy_norm: 102.3 },
+          { date: '2026-12-12', portfolio_nav: 106570, balanced_nav: 31420, trend_rider_nav: 37250, rocket_nav: 37900, spy_norm: 103.5 },
+          { date: '2026-12-29', portfolio_nav: 108450, balanced_nav: 31840, trend_rider_nav: 37910, rocket_nav: 38700, spy_norm: 104.2 },
+        ],
+      };
+    }
+
+    return this.requestWithAuth<CalmParliamentComparisonResponse>(
+      '/api/parliament/comparison',
+      {},
+      forceBust
+    );
   }
 }
 
