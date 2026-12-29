@@ -3965,7 +3965,7 @@ app.include_router(v1_router)
 
 from pathlib import Path
 from fastapi import Request, Response
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 @app.get("/api/health", status_code=200)
 @app.get("/healthz", status_code=200)
@@ -4003,6 +4003,11 @@ _IMMUTABLE_ASSET_HEADERS = {
 @app.get("/{spa_path:path}", include_in_schema=False, response_model=None)
 async def serve_pwa_spa(request: Request, spa_path: str = "") -> Response:
     clean_rel = spa_path.lstrip("/")
+    if clean_rel == "api" or clean_rel.startswith("api/"):
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content={"detail": f"API endpoint '/{clean_rel}' not found."},
+        )
     if clean_rel and _STATIC_GUI_DIR.is_dir():
         candidate = (_STATIC_GUI_DIR / clean_rel).resolve()
         if str(candidate).startswith(str(_STATIC_GUI_DIR)) and candidate.is_file():
