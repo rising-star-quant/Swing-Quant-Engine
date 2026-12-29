@@ -1,0 +1,80 @@
+name: SIRIX — STAGING Daily Shadow Run (Unified 30/35/35)
+
+on:
+  workflow_dispatch:
+    inputs:
+      as_of_date:
+        description: 'Optional target trading date (YYYY-MM-DD); leave blank for today UTC'
+        required: false
+        type: string
+        default: ''
+  schedule:
+    # Mon-Fri 21:45 UTC (isolated STAGING shadow schedule; checks out feat/staging-unified-30-35-35)
+    - cron: '45 21 * * 1-5'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: staging-unified-30-35-35-shadow
+  cancel-in-progress: false
+
+jobs:
+  staging_daily_shadow:
+    name: STAGING Shadow EOD (Unified 30/35/35 — Isolated)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout STAGING Branch (feat/staging-unified-30-35-35)
+        uses: actions/checkout@v4
+        with:
+          ref: feat/staging-unified-30-35-35
+
+      - name: Set Up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Isolated STAGING Shadow Cycle (experiment_mode=True)
+        env:
+          PYTHONPATH: .
+          # Strict production isolation: zero GCS writes, zero Telegram alerts
+          SIRIX_GCS_BUCKET: ''
+          GCS_BUCKET_NAME: ''
+          TELEGRAM_BOT_TOKEN: ''
+          TELEGRAM_CHAT_ID: ''
+          ENABLE_META_LABELING: 'true'
+          ENABLE_CASH_YIELD: 'true'
+          THROTTLE_MODE: 'SOFT_TIERED'
+          STAGING_UNIFIED_30_35_35_ENABLED: 'true'
+          REGIME_GATED_THROTTLE_LENSES: 'trend_rider'
+          ROCKET_INITIAL_STOP_EXTRA_BUFFER_PCT: '3.5'
+          ROCKET_MAX_INITIAL_STOP_PCT: '10.5'
+          BULL_CASH_PARKING_MODE: '50_SPY_50_SGOV'
+          TARGET_DATE_INPUT: ${{ inputs.as_of_date }}
+        run: |
+          TARGET_DATE="${TARGET_DATE_INPUT:-$(date -u +%Y-%m-%d)}"
+          python -m src.replay_runner \
+            --start-date "${TARGET_DATE}" \
+            --end-date "${TARGET_DATE}" \
+            --epoch-id "EPOCH_STAGING_UNIFIED_30_35_35_DAILY" \
+            --experiment-mode \
+            --experiment-output-dir "data/experiments/EPOCH_STAGING_UNIFIED_30_35_35_DAILY" \
+            --staging-unified-30-35-35 \
+            --no-final-telegram-summary
+
+      - name: Upload Isolated STAGING Shadow Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-shadow-unified-30-35-35-${{ github.run_id }}
+          path: data/experiments/EPOCH_STAGING_UNIFIED_30_35_35_DAILY
+          retention-days: 30
+          if-no-files-found: warn
