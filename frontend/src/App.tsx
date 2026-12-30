@@ -109,11 +109,24 @@ const SirixCalmShell: React.FC = () => {
         ? Number((((totalEquityUsd - genesisCapitalUsd) / genesisCapitalUsd) * 100).toFixed(2))
         : 0;
 
-    const navSeries = (comparison?.aligned_equity_series ?? []).map((p) => p.portfolio_nav);
+    const combinedNavSeries = (comparison?.aligned_equity_series ?? [])
+      .map((p) => {
+        const sleeveSum =
+          (Number(p.balanced_nav) || 0) +
+          (Number(p.trend_rider_nav) || 0) +
+          (Number(p.rocket_nav) || 0);
+        return sleeveSum > 0 ? sleeveSum : Number(p.portfolio_nav) || 0;
+      })
+      .filter((val) => val > 0);
+    const portfolioCurve = [
+      ...(genesisCapitalUsd > 0 ? [genesisCapitalUsd] : []),
+      ...combinedNavSeries,
+      ...(totalEquityUsd > 0 ? [totalEquityUsd] : []),
+    ];
     const maxDrawdownPct =
-      navSeries.length >= 2
-        ? computeSeriesMaxDrawdownPct(navSeries)
-        : primarySummary?.max_drawdown_pct ?? 0;
+      portfolioCurve.length >= 2
+        ? computeSeriesMaxDrawdownPct(portfolioCurve)
+        : Number(Math.min(0, cumulativeReturnPct).toFixed(2));
 
     const regimeState: MarketRegimeState =
       comparison?.regime_state ?? primarySummary?.regime_state ?? 'BULL / NORMAL';

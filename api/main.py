@@ -3297,14 +3297,7 @@ def _build_parliament_comparison_response(
         balanced_nav = round(float(pt.get("balanced_nav") or initial_equities["balanced"]), 2)
         trend_nav = round(float(pt.get("trend_rider_nav") or initial_equities["trend_rider"]), 2)
         rocket_nav = round(float(pt.get("rocket_nav") or initial_equities["rocket"]), 2)
-        portfolio_nav = round(
-            float(
-                pt.get("portfolio_nav")
-                or pt.get("raw_portfolio_value")
-                or (balanced_nav + trend_nav + rocket_nav)
-            ),
-            2,
-        )
+        portfolio_nav = round(balanced_nav + trend_nav + rocket_nav, 2)
         spy_norm = round(
             float(
                 pt.get("spy_norm")
