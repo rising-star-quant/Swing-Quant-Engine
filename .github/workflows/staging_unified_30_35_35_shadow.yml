@@ -4,16 +4,17 @@ on:
   workflow_dispatch:
     inputs:
       as_of_date:
-        description: 'Optional target trading date (YYYY-MM-DD); leave blank for today UTC'
+        description: 'Optional target trading date (YYYY-MM-DD); leave blank for today America/New_York'
         required: false
         type: string
         default: ''
   schedule:
-    # Mon-Fri 21:45 UTC (isolated STAGING shadow schedule; never touches main/prod)
+    # Mon-Fri 21:45 UTC (isolated STAGING shadow schedule; checks out feat/staging-unified-30-35-35)
     - cron: '45 21 * * 1-5'
 
 permissions:
   contents: read
+  id-token: write
 
 concurrency:
   group: staging-unified-30-35-35-shadow
@@ -26,8 +27,10 @@ jobs:
     timeout-minutes: 45
 
     steps:
-      - name: Checkout Branch
+      - name: Checkout STAGING Branch (feat/staging-unified-30-35-35)
         uses: actions/checkout@v4
+        with:
+          ref: feat/staging-unified-30-35-35
 
       - name: Set Up Python 3.11
         uses: actions/setup-python@v5
@@ -38,12 +41,20 @@ jobs:
       - name: Install Dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements.txt -r requirements-api.txt
+
+      - name: Authenticate to Google Cloud via Workload Identity Federation (OIDC)
+        if: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
 
       - name: Run Isolated STAGING Shadow Cycle (experiment_mode=True)
         env:
           PYTHONPATH: .
-          # Strict production isolation: zero GCS writes, zero Telegram alerts
+          # Strict production isolation: zero prod GCS writes, zero Telegram alerts
+          DRY_RUN: 'true'
           SIRIX_GCS_BUCKET: ''
           GCS_BUCKET_NAME: ''
           TELEGRAM_BOT_TOKEN: ''
@@ -58,21 +69,32 @@ jobs:
           BULL_CASH_PARKING_MODE: '50_SPY_50_SGOV'
           TARGET_DATE_INPUT: ${{ inputs.as_of_date }}
         run: |
-          TARGET_DATE="${TARGET_DATE_INPUT:-$(date -u +%Y-%m-%d)}"
+          TARGET_DATE="${TARGET_DATE_INPUT:-$(TZ=America/New_York date +%Y-%m-%d)}"
           python -m src.replay_runner \
             --start-date "${TARGET_DATE}" \
             --end-date "${TARGET_DATE}" \
-            --epoch-id "EPOCH_STAGING_UNIFIED_30_35_35_DAILY" \
+            --epoch-id "EPOCH_STAGING_UNIFIED_30_35_35_LIVE" \
             --experiment-mode \
-            --experiment-output-dir "data/experiments/EPOCH_STAGING_UNIFIED_30_35_35_DAILY" \
+            --experiment-output-dir "data/experiments/EPOCH_STAGING_UNIFIED_30_35_35_LIVE" \
             --staging-unified-30-35-35 \
             --no-final-telegram-summary
+
+      - name: Publish Isolated STAGING State to GCS (prefix staging/)
+        if: ${{ success() && vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != '' }}
+        env:
+          PYTHONPATH: .
+          SIRIX_GCS_BUCKET: ${{ vars.SIRIX_GCS_BUCKET || vars.GCS_BUCKET_NAME || secrets.SIRIX_GCS_BUCKET || secrets.GCS_BUCKET_NAME || 'sirix-quant-state-prod' }}
+        run: |
+          python scripts/publish_to_staging_gcs.py \
+            --source-dir "data/experiments/EPOCH_STAGING_UNIFIED_30_35_35_LIVE" \
+            --bucket "${SIRIX_GCS_BUCKET}" \
+            --gcs-prefix "staging"
 
       - name: Upload Isolated STAGING Shadow Artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: staging-shadow-unified-30-35-35-${{ github.run_id }}
-          path: data/experiments/EPOCH_STAGING_UNIFIED_30_35_35_DAILY
+          path: data/experiments/EPOCH_STAGING_UNIFIED_30_35_35_LIVE
           retention-days: 30
           if-no-files-found: warn
