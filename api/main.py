@@ -492,6 +492,9 @@ class DeskLensSnapshotDTO(BaseModel):
     lens_status: Literal["ACTIVE", "AWAITING_NEXT_EOD"] = "ACTIVE"
     invested_pct: float
     cash_pct: float
+    cash_balance_usd: float = 0.0
+    cash_parking_mode: str = "SGOV_ONLY"
+    cash_parking_allocations: List[Dict[str, Any]] = Field(default_factory=list)
     portfolio_heat_pct: float
     max_heat_cap_pct: float
     open_positions_count: int
@@ -3206,6 +3209,32 @@ async def get_multi_lens_desk(
             daily_ret_pct = 0.0
         max_dd_pct = _compute_max_drawdown_pct(nav_series)
 
+        try:
+            from src.config import get_settings as _get_desk_settings
+            _park_mode = _get_desk_settings().effective_bull_cash_parking_mode
+        except Exception:
+            _park_mode = "SGOV_ONLY"
+
+        _cash_usd = round(float(cash_balance), 2)
+        if _park_mode == "50_SPY_50_SGOV":
+            _park_allocs = [
+                {"symbol": "SPY", "weight_pct": 50.0, "amount_usd": round(_cash_usd * 0.50, 2)},
+                {"symbol": "SGOV", "weight_pct": 50.0, "amount_usd": round(_cash_usd * 0.50, 2)},
+            ]
+        elif _park_mode == "100_SPY":
+            _park_allocs = [
+                {"symbol": "SPY", "weight_pct": 100.0, "amount_usd": _cash_usd},
+            ]
+        elif _park_mode == "50_QQQ_50_SGOV":
+            _park_allocs = [
+                {"symbol": "QQQ", "weight_pct": 50.0, "amount_usd": round(_cash_usd * 0.50, 2)},
+                {"symbol": "SGOV", "weight_pct": 50.0, "amount_usd": round(_cash_usd * 0.50, 2)},
+            ]
+        else:
+            _park_allocs = [
+                {"symbol": "SGOV", "weight_pct": 100.0, "amount_usd": _cash_usd},
+            ]
+
         lenses_payload[lid] = DeskLensSnapshotDTO(
             lens_id=lid,
             display_name=policy.display_name,
@@ -3213,6 +3242,9 @@ async def get_multi_lens_desk(
             lens_status="ACTIVE",
             invested_pct=invested_pct,
             cash_pct=cash_pct,
+            cash_balance_usd=_cash_usd,
+            cash_parking_mode=_park_mode,
+            cash_parking_allocations=_park_allocs,
             portfolio_heat_pct=heat_pct,
             max_heat_cap_pct=policy.max_heat_cap_pct,
             open_positions_count=len(holdings_dtos),

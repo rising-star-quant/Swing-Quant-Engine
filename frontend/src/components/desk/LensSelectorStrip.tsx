@@ -123,6 +123,22 @@ export const LensSelectorStrip: React.FC<LensSelectorStripProps> = ({
                 {snap.portfolio_heat_pct.toFixed(1)}%/{snap.max_heat_cap_pct.toFixed(0)}%
               </span>
             </div>
+
+            {(snap.cash_balance_usd ?? 0) > 0 && (
+              <div
+                dir="ltr"
+                className="flex items-center justify-between gap-1 text-[11px] font-mono-tabular text-[var(--text-muted)] w-full truncate"
+              >
+                <span>Cash ${Math.round(snap.cash_balance_usd ?? 0).toLocaleString()}</span>
+                <span className="truncate">
+                  {(snap.cash_parking_allocations && snap.cash_parking_allocations.length > 0
+                    ? snap.cash_parking_allocations
+                        .map((a) => `${Math.round(a.weight_pct)}% ${a.symbol}`)
+                        .join(' / ')
+                    : '100% SGOV')}
+                </span>
+              </div>
+            )}
           </button>
         );
       })}

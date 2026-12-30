@@ -395,6 +395,13 @@ export interface DeskLensSnapshot {
   lens_status: LensStatus;
   invested_pct: number;
   cash_pct: number;
+  cash_balance_usd?: number;
+  cash_parking_mode?: string;
+  cash_parking_allocations?: Array<{
+    symbol: string;
+    weight_pct: number;
+    amount_usd: number;
+  }>;
   portfolio_heat_pct: number;
   max_heat_cap_pct: number;
   open_positions_count: number;
