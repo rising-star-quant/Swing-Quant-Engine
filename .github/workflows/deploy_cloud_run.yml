@@ -246,6 +246,13 @@ jobs:
             "SIRIX_COOKIE_SECURE=true"
           )
 
+          if [ "${TARGET_ENVIRONMENT}" = "staging" ]; then
+            ENV_PAIRS+=(
+              "STAGING_UNIFIED_30_35_35_ENABLED=true"
+              "BULL_CASH_PARKING_MODE=50_SPY_50_SGOV"
+            )
+          fi
+
           if [ -n "${JWT_SECRET_KEY:-}" ]; then
             ENV_PAIRS+=("JWT_SECRET_KEY=${JWT_SECRET_KEY}")
             ENV_PAIRS+=("SIRIX_JWT_SECRET=${JWT_SECRET_KEY}")
