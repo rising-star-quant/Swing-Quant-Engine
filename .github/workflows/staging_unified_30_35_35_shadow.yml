@@ -88,7 +88,7 @@ jobs:
           python scripts/publish_to_staging_gcs.py \
             --source-dir "data/experiments/EPOCH_STAGING_UNIFIED_30_35_35_LIVE" \
             --bucket "${SIRIX_GCS_BUCKET}" \
-            --prefix "staging"
+            --gcs-prefix "staging"
 
       - name: Upload Isolated STAGING Shadow Artifact
         if: always()
