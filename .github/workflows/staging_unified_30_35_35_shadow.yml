@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       as_of_date:
-        description: 'Optional target trading date (YYYY-MM-DD); leave blank for today UTC'
+        description: 'Optional target trading date (YYYY-MM-DD); leave blank for today America/New_York'
         required: false
         type: string
         default: ''
@@ -14,6 +14,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 concurrency:
   group: staging-unified-30-35-35-shadow
@@ -42,10 +43,17 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Authenticate to Google Cloud via Workload Identity Federation (OIDC)
+        if: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
       - name: Run Isolated STAGING Shadow Cycle (experiment_mode=True)
         env:
           PYTHONPATH: .
-          # Strict production isolation: zero GCS writes, zero Telegram alerts
+          # Strict production isolation: zero prod GCS writes, zero Telegram alerts
           DRY_RUN: 'true'
           SIRIX_GCS_BUCKET: ''
           GCS_BUCKET_NAME: ''
@@ -70,6 +78,17 @@ jobs:
             --experiment-output-dir "data/experiments/EPOCH_STAGING_UNIFIED_30_35_35_LIVE" \
             --staging-unified-30-35-35 \
             --no-final-telegram-summary
+
+      - name: Publish Isolated STAGING State to GCS (prefix staging/)
+        if: ${{ success() && vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != '' }}
+        env:
+          PYTHONPATH: .
+          SIRIX_GCS_BUCKET: ${{ vars.SIRIX_GCS_BUCKET || vars.GCS_BUCKET_NAME || secrets.SIRIX_GCS_BUCKET || secrets.GCS_BUCKET_NAME || 'sirix-quant-state-prod' }}
+        run: |
+          python scripts/publish_to_staging_gcs.py \
+            --source-dir "data/experiments/EPOCH_STAGING_UNIFIED_30_35_35_LIVE" \
+            --bucket "${SIRIX_GCS_BUCKET}" \
+            --prefix "staging"
 
       - name: Upload Isolated STAGING Shadow Artifact
         if: always()
