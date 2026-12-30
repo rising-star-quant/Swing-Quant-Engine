@@ -61,7 +61,7 @@ jobs:
           BULL_CASH_PARKING_MODE: '50_SPY_50_SGOV'
           TARGET_DATE_INPUT: ${{ inputs.as_of_date }}
         run: |
-          TARGET_DATE="${TARGET_DATE_INPUT:-$(date -u +%Y-%m-%d)}"
+          TARGET_DATE="${TARGET_DATE_INPUT:-$(TZ=America/New_York date +%Y-%m-%d)}"
           python -m src.replay_runner \
             --start-date "${TARGET_DATE}" \
             --end-date "${TARGET_DATE}" \
