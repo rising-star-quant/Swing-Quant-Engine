@@ -523,3 +523,93 @@ export interface UserPreferencesUpdateRequest {
   notifications_enabled?: boolean;
   guardrails?: Partial<RiskGuardrailConfig>;
 }
+
+/* ==========================================================================
+   7. F04 V2 Calm UI & Progressive Disclosure Contracts (Stage 1 Alignment)
+   ========================================================================== */
+
+export type CalmLensId = 'sniper' | 'balanced' | 'trend_rider' | 'rocket';
+export type CalmSleeveId = 'balanced' | 'trend_rider' | 'rocket';
+export type MarketRegimeState = 'BULL / NORMAL' | 'CAUTION' | 'RISK-OFF';
+export type CalmTabId = 'overview' | 'positions' | 'sleeves' | 'system';
+export type CalmTimeframe = '1D' | '1W' | '1M' | '3M' | 'YTD' | 'ALL';
+
+export interface CalmLensPolicyBadgeDTO {
+  lens_id: CalmLensId;
+  display_name: string;
+  target_weight_pct: number;
+  initial_equity_usd: number;
+  entry_gate_label: string;
+  stop_rule_label: string;
+  max_holding_days: number | null;
+}
+
+export interface CalmActivePositionDTO {
+  ticker: string;
+  lens_id: CalmLensId;
+  weight_pct: number;
+  entry_date: string;
+  entry_price: number;
+  current_price: number;
+  shares: number;
+  ratchet_stop_price: number;
+  stop_distance_pct: number;
+  take_profit_price: number | null;
+  unrealized_pnl_usd: number;
+  unrealized_pnl_pct: number;
+  unrealized_r_multiple: number;
+}
+
+export interface CalmPortfolioSummaryResponse {
+  as_of_utc: string;
+  epoch_id: string;
+  environment: 'STAGING' | 'PRODUCTION';
+  regime_state: MarketRegimeState;
+  cash_parking_mode: string;
+  total_equity_usd: number;
+  initial_equity_usd: number;
+  cumulative_return_pct: number;
+  max_drawdown_pct: number;
+  active_lens: CalmLensPolicyBadgeDTO;
+  lens_status: LensStatus;
+  open_positions_count: number;
+  positions: CalmActivePositionDTO[];
+}
+
+export interface CalmAlignedEquityPoint {
+  date: string;
+  portfolio_nav: number;
+  balanced_nav: number;
+  trend_rider_nav: number;
+  rocket_nav: number;
+  spy_norm: number;
+}
+
+export interface CalmLensComparisonCardDTO {
+  lens_id: CalmLensId;
+  display_name: string;
+  status: LensStatus;
+  as_of_utc: string;
+  is_stale_epoch: boolean;
+  target_weight_pct: number;
+  initial_equity_usd: number;
+  total_equity_usd: number;
+  cash_balance_usd: number;
+  invested_capital_usd: number;
+  cumulative_return_pct: number;
+  open_positions_count: number;
+  max_drawdown_pct: number;
+  volatility_label: string;
+  sparkline_series: number[];
+}
+
+export interface CalmParliamentComparisonResponse {
+  as_of_utc: string;
+  epoch_id: number;
+  epoch_alias: string;
+  state_revision_id: string;
+  regime_state: MarketRegimeState;
+  is_legacy_fallback: boolean;
+  lenses: CalmLensComparisonCardDTO[];
+  aligned_equity_series: CalmAlignedEquityPoint[];
+}
