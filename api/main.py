@@ -198,6 +198,15 @@ class ActivePositionDTO(BaseModel):
     unrealized_r_multiple: float
 
 
+class CashParkingDTO(BaseModel):
+    """Read-only idle-cash parking telemetry per sleeve (balanced, trend_rider)."""
+
+    mode: Literal["50_SPY_50_SGOV", "SGOV_ONLY"] = "50_SPY_50_SGOV"
+    spy_amount: float = 0.0
+    sgov_amount: float = 0.0
+    parking_pnl_daily: Optional[float] = None
+
+
 class PortfolioSummaryResponse(BaseModel):
     """Calm UI sleeve portfolio summary contract per F04 V2 Section 2.2."""
 
@@ -206,6 +215,7 @@ class PortfolioSummaryResponse(BaseModel):
     environment: Literal["STAGING", "PRODUCTION"]
     regime_state: MarketRegimeState
     cash_parking_mode: str = Field(default="50_SPY_50_SGOV")
+    cash_parking: Optional[CashParkingDTO] = None
     total_equity_usd: float = Field(..., gt=0)
     initial_equity_usd: float = Field(..., gt=0)
     cumulative_return_pct: float
@@ -521,6 +531,7 @@ class LensComparisonCardContract(BaseModel):
     max_drawdown_pct: float
     volatility_label: str = "Moderate Vol"
     sparkline_series: List[float] = Field(default_factory=list)
+    cash_parking: Optional[CashParkingDTO] = None
 
 
 LensComparisonCardDTO = LensComparisonCardContract
@@ -1597,6 +1608,60 @@ def _resolve_market_regime_and_cash_parking(
     return regime_state, cash_parking_mode
 
 
+def _build_sleeve_cash_parking(
+    lens_id: StyleLensId,
+    cash_balance: float,
+    regime_state: MarketRegimeState,
+    cash_parking_mode: str,
+    ledger: Optional[Dict[str, Any]] = None,
+) -> Optional[CashParkingDTO]:
+    """Builds read-only CashParkingDTO for balanced and trend_rider sleeves."""
+    if lens_id not in ("balanced", "trend_rider"):
+        return None
+    idle_cash = max(0.0, round(float(cash_balance), 2))
+    raw_mode = str(
+        (ledger.get("cash_parking_mode") if isinstance(ledger, dict) else None)
+        or cash_parking_mode
+        or "50_SPY_50_SGOV"
+    ).strip().upper()
+    is_bull_split = (
+        regime_state != "RISK-OFF"
+        and "50_SPY" in raw_mode
+        and "SGOV_ONLY" not in raw_mode
+    )
+    mode: Literal["50_SPY_50_SGOV", "SGOV_ONLY"] = (
+        "50_SPY_50_SGOV" if is_bull_split else "SGOV_ONLY"
+    )
+    if mode == "50_SPY_50_SGOV":
+        spy_amt = round(idle_cash * 0.5, 2)
+        sgov_amt = round(idle_cash - spy_amt, 2)
+    else:
+        spy_amt = 0.0
+        sgov_amt = idle_cash
+
+    pnl_daily: Optional[float] = None
+    if isinstance(ledger, dict):
+        for key in (
+            "parking_pnl_daily",
+            "cash_parking_pnl_daily",
+            "daily_cash_yield_dollars",
+        ):
+            raw_pnl = ledger.get(key)
+            if raw_pnl is not None:
+                try:
+                    pnl_daily = round(float(raw_pnl), 2)
+                    break
+                except (TypeError, ValueError):
+                    pass
+
+    return CashParkingDTO(
+        mode=mode,
+        spy_amount=spy_amt,
+        sgov_amount=sgov_amt,
+        parking_pnl_daily=pnl_daily,
+    )
+
+
 def _normalize_rocket_dict_as_ledger(raw_rocket: Dict[str, Any]) -> Dict[str, Any]:
     """Normalizes a top-level `rocket` state object into a standard sleeve ledger dict."""
     equity = float(raw_rocket.get("total_equity") or raw_rocket.get("equity") or SLEEVE_INITIAL_EQUITY_USD["rocket"])
@@ -2208,6 +2273,9 @@ async def get_portfolio_summary_v2(
             environment=env_label,
             regime_state=regime_state,
             cash_parking_mode=cash_parking_mode,
+            cash_parking=_build_sleeve_cash_parking(
+                lens, initial_equity, regime_state, cash_parking_mode, None
+            ),
             total_equity_usd=initial_equity,
             initial_equity_usd=initial_equity,
             cumulative_return_pct=0.0,
@@ -2309,6 +2377,9 @@ async def get_portfolio_summary_v2(
         environment=env_label,
         regime_state=regime_state,
         cash_parking_mode=cash_parking_mode,
+        cash_parking=_build_sleeve_cash_parking(
+            lens, cash_balance, regime_state, cash_parking_mode, ledger
+        ),
         total_equity_usd=total_equity,
         initial_equity_usd=initial_equity,
         cumulative_return_pct=cum_return_pct,
@@ -3250,6 +3321,9 @@ def _build_parliament_comparison_response(
             "expectancy_r": expectancy_r,
             "max_drawdown_pct": max_dd_pct,
             "volatility_label": SLEEVE_VOLATILITY_LABEL.get(lid, "Moderate Vol"),
+            "cash_parking": _build_sleeve_cash_parking(
+                lid, cash_balance, regime_state, _cash_parking, ledger
+            ),
         }
 
     # Resolve per-sleeve genesis denominators for aligned return series

@@ -567,12 +567,20 @@ export interface CalmActivePositionDTO {
   unrealized_r_multiple: number;
 }
 
+export interface CalmCashParkingDTO {
+  mode: '50_SPY_50_SGOV' | 'SGOV_ONLY';
+  spy_amount: number;
+  sgov_amount: number;
+  parking_pnl_daily?: number | null;
+}
+
 export interface CalmPortfolioSummaryResponse {
   as_of_utc: string;
   epoch_id: string;
   environment: 'STAGING' | 'PRODUCTION';
   regime_state: MarketRegimeState;
   cash_parking_mode: string;
+  cash_parking?: CalmCashParkingDTO | null;
   total_equity_usd: number;
   initial_equity_usd: number;
   cumulative_return_pct: number;
@@ -608,6 +616,7 @@ export interface CalmLensComparisonCardDTO {
   max_drawdown_pct: number;
   volatility_label: string;
   sparkline_series: number[];
+  cash_parking?: CalmCashParkingDTO | null;
 }
 
 export interface CalmParliamentComparisonResponse {
