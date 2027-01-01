@@ -244,6 +244,8 @@ jobs:
             "GCS_BUCKET_NAME=${CLEAN_GCS_BUCKET}"
             "SIRIX_GCS_PREFIX=${SIRIX_GCS_PREFIX}"
             "SIRIX_COOKIE_SECURE=true"
+            "STAGING_UNIFIED_30_35_35_ENABLED=true"
+            "BULL_CASH_PARKING_MODE=50_SPY_50_SGOV"
           )
 
           if [ -n "${JWT_SECRET_KEY:-}" ]; then

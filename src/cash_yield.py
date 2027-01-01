@@ -242,20 +242,45 @@ def accrue_ledger_cash_yield(
     session_date: date,
     annual_yield_decimal: float,
     expense_ratio_annual: float = 0.0,
+    equity_parking_weight: float = 0.0,
+    equity_daily_return: float = 0.0,
 ) -> float:
     """
-    Accrues one session of interest on the ledger's beginning-of-day settled cash.
+    Accrues one session of idle-cash return on the ledger's beginning-of-day settled cash.
     Idempotent per `session_date` via `ledger.last_cash_yield_date`. Mutates the
     ledger in-place and returns the credited (cent-rounded) dollars.
+
+    When `equity_parking_weight > 0.0` (STAGING bull-market cash parking), splits settled
+    cash between `SGOV` (`1 - equity_parking_weight`) and equity proxy (`equity_parking_weight`
+    earning `equity_daily_return`). When `0.0`, preserves exact production SGOV behavior.
     """
     session_iso = session_date.isoformat()
     last = getattr(ledger, "last_cash_yield_date", None)
     if last is not None and str(last) >= session_iso:
         return 0.0
 
-    interest = compute_daily_interest(ledger.cash_balance, annual_yield_decimal, expense_ratio_annual)
-    new_cash = round(float(ledger.cash_balance) + interest, 2)
-    credited = round(new_cash - float(ledger.cash_balance), 2)
+    w_eq = max(0.0, min(1.0, float(equity_parking_weight)))
+    cash_bal = float(ledger.cash_balance)
+    if w_eq > 0.0 and cash_bal > 0.0:
+        sgov_part = compute_daily_interest(
+            cash_bal * (1.0 - w_eq), annual_yield_decimal, expense_ratio_annual
+        )
+        eq_part = (cash_bal * w_eq) * float(equity_daily_return)
+        delta = sgov_part + eq_part
+        new_cash = max(0.0, round(cash_bal + delta, 2))
+        credited = round(new_cash - cash_bal, 2)
+        if credited != 0.0:
+            ledger.cash_balance = new_cash
+            ledger.cumulative_cash_yield_dollars = round(
+                float(ledger.cumulative_cash_yield_dollars) + credited, 2
+            )
+            ledger.recalculate_equity()
+        ledger.last_cash_yield_date = session_iso
+        return credited
+
+    interest = compute_daily_interest(cash_bal, annual_yield_decimal, expense_ratio_annual)
+    new_cash = round(cash_bal + interest, 2)
+    credited = round(new_cash - cash_bal, 2)
     if credited > 0.0:
         ledger.cash_balance = new_cash
         ledger.cumulative_cash_yield_dollars = round(

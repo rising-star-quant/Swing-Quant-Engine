@@ -1965,14 +1965,36 @@ class TenantPortfolioReconciler:
             else ledger.max_position_notional_pct
         )
 
-        # Dynamic Drawdown Risk Throttle (LEGACY_HWM / ROLLING_PEAK / SOFT_TIERED / DISABLED + Recovery Release)
+        # Dynamic Drawdown Risk Throttle (LEGACY_HWM / ROLLING_PEAK / SOFT_TIERED / REGIME_GATED_3TIER / DISABLED)
+        lens_throttle_mode = getattr(self.settings, "throttle_mode", "LEGACY_HWM")
+        lens_id_norm = str(getattr(ledger, "lens_id", "") or "").strip().lower()
+        rg_lenses = getattr(self.settings, "effective_regime_gated_throttle_lenses", frozenset())
+        if lens_id_norm and lens_id_norm in rg_lenses:
+            lens_throttle_mode = "REGIME_GATED_3TIER"
+        elif bool(getattr(self.settings, "staging_unified_30_35_35_enabled", False)) and lens_id_norm == "balanced":
+            lens_throttle_mode = "SOFT_TIERED"
+
+        spy_above_sma200_val: Optional[bool] = None
+        if macro_metrics_by_index and isinstance(macro_metrics_by_index, Mapping):
+            spy_meta = macro_metrics_by_index.get("SPY") or macro_metrics_by_index.get("__SPY__")
+            if isinstance(spy_meta, Mapping):
+                if "spy_above_sma200" in spy_meta and spy_meta["spy_above_sma200"] is not None:
+                    spy_above_sma200_val = bool(spy_meta["spy_above_sma200"])
+                elif (
+                    spy_meta.get("benchmark_close") is not None
+                    and spy_meta.get("benchmark_sma_200") is not None
+                ):
+                    spy_above_sma200_val = float(spy_meta["benchmark_close"]) > float(
+                        spy_meta["benchmark_sma_200"]
+                    )
+
         throttle_eval = evaluate_drawdown_throttle(
             ledger,
             as_of_date=as_of_date,
             enable_drawdown_risk_throttle=bool(
                 getattr(self.settings, "enable_drawdown_risk_throttle", False)
             ),
-            throttle_mode=getattr(self.settings, "throttle_mode", "LEGACY_HWM"),
+            throttle_mode=lens_throttle_mode,
             drawdown_threshold_pct=float(
                 getattr(self.settings, "drawdown_throttle_threshold_pct", 0.06)
             ),
@@ -1996,6 +2018,7 @@ class TenantPortfolioReconciler:
             ),
             pre_session_equity=pre_session_equity,
             pre_session_peak_equity=pre_session_peak_equity,
+            spy_above_sma200=spy_above_sma200_val,
         )
         drawdown_risk_scalar = throttle_eval.effective_scalar
         ledger.active_throttle_scalar = drawdown_risk_scalar
@@ -2539,11 +2562,20 @@ class RocketLensEngine:
         adr_stop = fill - max(0.0, float(adr_20_dollars))
         raw_stop = min(float(breakout_day_low), adr_stop)
 
-        # Ensure stop never exceeds fill price even on degenerate inputs
-        if raw_stop >= fill:
-            stop_price = hard_cap_floor
+        extra_buf_pct = max(0.0, float(getattr(policy, "initial_stop_extra_buffer_pct", 0.0) or 0.0))
+        if extra_buf_pct > 0.0:
+            # Start from the baseline -7.0% capped stop, then widen by extra_buf_pct
+            # and enforce max_initial_stop_pct (e.g. -10.5% cap for STAGING +3.5% buffer).
+            base_cap_floor = fill * (1.0 - 7.0 / 100.0)
+            base_stop = base_cap_floor if raw_stop >= fill else max(raw_stop, base_cap_floor)
+            widened_stop = base_stop - (fill * (extra_buf_pct / 100.0))
+            stop_price = max(widened_stop, hard_cap_floor)
         else:
-            stop_price = max(raw_stop, hard_cap_floor)
+            # Ensure stop never exceeds fill price even on degenerate inputs
+            if raw_stop >= fill:
+                stop_price = hard_cap_floor
+            else:
+                stop_price = max(raw_stop, hard_cap_floor)
         return round(stop_price, 4)
 
     def screen_nasdaq_universe(

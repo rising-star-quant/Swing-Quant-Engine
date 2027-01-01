@@ -237,6 +237,7 @@ ThrottleMode = Literal[
     "ROLLING_PEAK",
     "SOFT_TIERED",
     "THREE_TIER_HYSTERESIS",
+    "REGIME_GATED_3TIER",
     "PROGRESSIVE_EXPOSURE",
     "DISABLED",
 ]
@@ -272,6 +273,7 @@ class RocketPolicyConfig(BaseModel):
     rs_percentile_min: float = 85.0
     max_pct_from_52w_high: float = 15.0
     max_initial_stop_pct: float = 7.0
+    initial_stop_extra_buffer_pct: float = 0.0
     partial_take_profit_r: float = 2.0
     partial_take_profit_fraction: float = 1 / 3
     partial_time_stop_days: int = 5
@@ -1235,8 +1237,7 @@ class VirtualPortfolioLedgerSchema(BaseModel):
     )
     cumulative_cash_yield_dollars: float = Field(
         default=0.0,
-        ge=0.0,
-        description="Cumulative idle-cash interest (SGOV / 13-week T-Bill parking) credited to cash_balance in USD",
+        description="Cumulative idle-cash return (SGOV / bull-market cash parking) credited to cash_balance in USD",
     )
     last_cash_yield_date: Optional[str] = Field(
         default=None,

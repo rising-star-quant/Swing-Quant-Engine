@@ -56,6 +56,21 @@ on:
           - 'ROLLING_PEAK'
           - 'SOFT_TIERED'
           - 'DISABLED'
+      staging_unified_30_35_35:
+        description: 'STAGING-only opt-in shadow candidate: Unified 30/35/35 (balanced 3-Tier, trend_rider Regime-Gated 3-Tier, rocket V3 +3.5% stop/-10.5% cap)'
+        required: false
+        type: boolean
+        default: false
+      bull_cash_parking_mode:
+        description: 'STAGING-only bull-market idle cash parking when causal t-1 SPY > SMA(200)'
+        required: false
+        type: choice
+        default: 'SGOV_ONLY'
+        options:
+          - 'SGOV_ONLY'
+          - '50_SPY_50_SGOV'
+          - '100_SPY'
+          - '50_QQQ_50_SGOV'
       rolling_peak_lookback_bars:
         description: 'Trailing NYSE sessions window for ROLLING_PEAK throttle mode (default: 60)'
         required: false
@@ -233,6 +248,8 @@ jobs:
       enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
       enable_cash_yield: ${{ inputs.enable_cash_yield }}
       throttle_mode: ${{ inputs.throttle_mode }}
+      staging_unified_30_35_35: ${{ inputs.staging_unified_30_35_35 }}
+      bull_cash_parking_mode: ${{ inputs.bull_cash_parking_mode }}
       rolling_peak_lookback_bars: ${{ inputs.rolling_peak_lookback_bars }}
       enable_recovery_release: ${{ inputs.enable_recovery_release }}
       recovery_trade_window: ${{ inputs.recovery_trade_window }}
@@ -265,6 +282,8 @@ jobs:
       enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
       enable_cash_yield: ${{ inputs.enable_cash_yield }}
       throttle_mode: ${{ inputs.throttle_mode }}
+      staging_unified_30_35_35: ${{ inputs.staging_unified_30_35_35 }}
+      bull_cash_parking_mode: ${{ inputs.bull_cash_parking_mode }}
       rolling_peak_lookback_bars: ${{ inputs.rolling_peak_lookback_bars }}
       enable_recovery_release: ${{ inputs.enable_recovery_release }}
       recovery_trade_window: ${{ inputs.recovery_trade_window }}
@@ -297,6 +316,8 @@ jobs:
       enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
       enable_cash_yield: ${{ inputs.enable_cash_yield }}
       throttle_mode: ${{ inputs.throttle_mode }}
+      staging_unified_30_35_35: ${{ inputs.staging_unified_30_35_35 }}
+      bull_cash_parking_mode: ${{ inputs.bull_cash_parking_mode }}
       rolling_peak_lookback_bars: ${{ inputs.rolling_peak_lookback_bars }}
       enable_recovery_release: ${{ inputs.enable_recovery_release }}
       recovery_trade_window: ${{ inputs.recovery_trade_window }}
@@ -329,6 +350,8 @@ jobs:
       enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
       enable_cash_yield: ${{ inputs.enable_cash_yield }}
       throttle_mode: ${{ inputs.throttle_mode }}
+      staging_unified_30_35_35: ${{ inputs.staging_unified_30_35_35 }}
+      bull_cash_parking_mode: ${{ inputs.bull_cash_parking_mode }}
       rolling_peak_lookback_bars: ${{ inputs.rolling_peak_lookback_bars }}
       enable_recovery_release: ${{ inputs.enable_recovery_release }}
       recovery_trade_window: ${{ inputs.recovery_trade_window }}
@@ -361,6 +384,8 @@ jobs:
       enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
       enable_cash_yield: ${{ inputs.enable_cash_yield }}
       throttle_mode: ${{ inputs.throttle_mode }}
+      staging_unified_30_35_35: ${{ inputs.staging_unified_30_35_35 }}
+      bull_cash_parking_mode: ${{ inputs.bull_cash_parking_mode }}
       rolling_peak_lookback_bars: ${{ inputs.rolling_peak_lookback_bars }}
       enable_recovery_release: ${{ inputs.enable_recovery_release }}
       recovery_trade_window: ${{ inputs.recovery_trade_window }}
@@ -393,6 +418,8 @@ jobs:
       enable_meta_labeling: ${{ inputs.enable_meta_labeling }}
       enable_cash_yield: ${{ inputs.enable_cash_yield }}
       throttle_mode: ${{ inputs.throttle_mode }}
+      staging_unified_30_35_35: ${{ inputs.staging_unified_30_35_35 }}
+      bull_cash_parking_mode: ${{ inputs.bull_cash_parking_mode }}
       rolling_peak_lookback_bars: ${{ inputs.rolling_peak_lookback_bars }}
       enable_recovery_release: ${{ inputs.enable_recovery_release }}
       recovery_trade_window: ${{ inputs.recovery_trade_window }}

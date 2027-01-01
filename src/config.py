@@ -583,8 +583,45 @@ class SystemSettings(BaseSettings):
             "'ROLLING_PEAK' (trailing rolling_peak_lookback_bars sessions peak), "
             "'SOFT_TIERED' (gradual 1.0x / 0.75x / 0.5x / 0.35x tiers), "
             "'THREE_TIER_HYSTERESIS' (three-tier hysteresis drawdown governor), "
+            "'REGIME_GATED_3TIER' (1.0x when causal t-1 SPY > SMA200, 3-tier when SPY <= SMA200), "
             "'PROGRESSIVE_EXPOSURE' (bottom-up progressive exposure state machine for Rocket Lens), or "
             "'DISABLED' (fixed 1.0x risk scalar)."
+        ),
+    )
+    # --- STAGING-Only Shadow Candidate: Frozen Unified 30/35/35 (Opt-In, Default False) ---
+    staging_unified_30_35_35_enabled: bool = Field(
+        default=False,
+        description=(
+            "STAGING-only opt-in shadow flag activating the frozen Unified 30/35/35 candidate: "
+            "balanced=30% (3-Tier), trend_rider=35% (Regime-Gated 3-Tier), "
+            "rocket=35% (V3 +3.5% stop buffer / -10.5% cap). Never enabled in production."
+        ),
+    )
+    regime_gated_throttle_lenses: str = Field(
+        default="",
+        description=(
+            "Optional comma-separated lens IDs (e.g. 'trend_rider') that use REGIME_GATED_3TIER "
+            "throttle (bypass when causal t-1 SPY > SMA200, 3-tier when SPY <= SMA200)."
+        ),
+    )
+    rocket_initial_stop_extra_buffer_pct: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=10.0,
+        description="Optional STAGING extra initial stop buffer % for Rocket V3 (0.0 in production; 3.5 in STAGING Unified 30/35/35).",
+    )
+    rocket_max_initial_stop_pct: float = Field(
+        default=7.0,
+        ge=3.0,
+        le=20.0,
+        description="Maximum initial hard stop % cap for Rocket V3 (7.0 in production; 10.5 in STAGING Unified 30/35/35).",
+    )
+    bull_cash_parking_mode: str = Field(
+        default="SGOV_ONLY",
+        description=(
+            "STAGING-only opt-in bull-market idle cash parking mode when causal t-1 SPY > SMA(200): "
+            "'SGOV_ONLY' (default/production), '50_SPY_50_SGOV', '100_SPY', or '50_QQQ_50_SGOV'. "
+            "Always reverts to 100% SGOV when SPY <= SMA(200)."
         ),
     )
     rolling_peak_lookback_bars: int = Field(
@@ -860,6 +897,77 @@ class SystemSettings(BaseSettings):
             for sym in raw_items
             if str(sym).strip()
         )
+
+    @property
+    def effective_unified_sleeve_weights(self) -> Dict[str, float]:
+        """Returns STAGING Unified 30/35/35 weights when enabled, else production 45/40/15 weights."""
+        if self.staging_unified_30_35_35_enabled:
+            return {
+                "balanced": 0.30,
+                "trend_rider": 0.35,
+                "rocket": 0.35,
+                "sniper": 0.0,
+            }
+        return {
+            "balanced": 0.45,
+            "trend_rider": 0.40,
+            "rocket": 0.15,
+            "sniper": 0.0,
+        }
+
+    @property
+    def effective_regime_gated_throttle_lenses(self) -> FrozenSet[str]:
+        """Returns lens IDs using REGIME_GATED_3TIER throttle (default: trend_rider when STAGING 30/35/35 enabled)."""
+        lenses = {
+            tok.strip().lower()
+            for tok in str(self.regime_gated_throttle_lenses or "").split(",")
+            if tok.strip()
+        }
+        if self.staging_unified_30_35_35_enabled:
+            lenses.add("trend_rider")
+        return frozenset(lenses)
+
+    @property
+    def effective_rocket_policy_config(self) -> Any:
+        """Returns RocketPolicyConfig with STAGING +3.5% stop buffer (-10.5% cap) when enabled, else production defaults."""
+        try:
+            from src.schemas import ProgressiveExposureConfig, RocketPolicyConfig
+        except ImportError:
+            from schemas import ProgressiveExposureConfig, RocketPolicyConfig  # type: ignore[no-redef]
+
+        if self.staging_unified_30_35_35_enabled:
+            extra_buf = (
+                float(self.rocket_initial_stop_extra_buffer_pct)
+                if float(self.rocket_initial_stop_extra_buffer_pct) > 0.0
+                else 3.5
+            )
+            max_stop = (
+                float(self.rocket_max_initial_stop_pct)
+                if float(self.rocket_max_initial_stop_pct) > 7.0
+                else 10.5
+            )
+        else:
+            extra_buf = float(self.rocket_initial_stop_extra_buffer_pct)
+            max_stop = float(self.rocket_max_initial_stop_pct)
+
+        return RocketPolicyConfig(
+            runner_trailing_sma=20,
+            min_adr_pct_20d=3.0,
+            max_initial_stop_pct=max_stop,
+            initial_stop_extra_buffer_pct=extra_buf,
+            progressive_exposure=ProgressiveExposureConfig(
+                pilot_risk_scalar=0.75,
+                full_risk_scalar=1.75,
+            ),
+        )
+
+    @property
+    def effective_bull_cash_parking_mode(self) -> str:
+        """Normalized bull-market idle cash parking mode (default SGOV_ONLY)."""
+        raw = str(getattr(self, "bull_cash_parking_mode", "SGOV_ONLY") or "SGOV_ONLY").strip().upper()
+        if raw in ("50_SPY_50_SGOV", "100_SPY", "50_QQQ_50_SGOV"):
+            return raw
+        return "SGOV_ONLY"
 
     def get_explicit_secrets(self) -> List[str]:
         """Returns raw secret values for log redaction initialization."""

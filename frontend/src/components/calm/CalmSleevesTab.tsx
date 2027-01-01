@@ -23,19 +23,19 @@ const SLEEVE_META: Record<
 > = {
   balanced: {
     name: 'Balanced',
-    defaultWeight: 0.45,
+    defaultWeight: 0.3,
     stopPolicy: '2.5x ATR Chandelier',
     throttlePolicy: 'Core Defensive / Standard',
   },
   trend_rider: {
     name: 'TrendRider',
-    defaultWeight: 0.4,
+    defaultWeight: 0.35,
     stopPolicy: '3.5x ATR Chandelier • Uncapped TP',
     throttlePolicy: 'REGIME_GATED_3TIER',
   },
   rocket: {
     name: 'Rocket V3',
-    defaultWeight: 0.15,
+    defaultWeight: 0.35,
     stopPolicy: '+3.5% Stop / -10.5% Cap',
     throttlePolicy: 'High-Growth Momentum',
   },
@@ -72,19 +72,6 @@ export const CalmSleevesTab: React.FC<CalmSleevesTabProps> = ({
     [lenses]
   );
 
-  // Resolve dynamic target weights from backend cards (45/40/15 on PROD, 30/35/35 on STAGING)
-  const targetWeights = useMemo<Record<CalmSleeveId, number>>(() => {
-    const resolveW = (id: CalmSleeveId): number => {
-      const pct = byId.get(id)?.target_weight_pct;
-      return pct && pct > 0 ? pct / 100 : SLEEVE_META[id].defaultWeight;
-    };
-    return {
-      balanced: resolveW('balanced'),
-      trend_rider: resolveW('trend_rider'),
-      rocket: resolveW('rocket'),
-    };
-  }, [byId]);
-
   // Client-side >24h epoch drift detection (F04 V2 Section 4.3)
   const latestTimestampMs = useMemo(() => {
     const times = lenses
@@ -93,12 +80,12 @@ export const CalmSleevesTab: React.FC<CalmSleevesTabProps> = ({
     return times.length > 0 ? Math.max(...times) : null;
   }, [lenses]);
 
-  // F04.X Read-Only Dual-Mode Rebalance Calculation (dynamic PROD 45/40/15 or STAGING 30/35/35)
+  // F04.X Read-Only Dual-Mode Rebalance Calculation (default 30/35/35)
   const rebalanceRows = useMemo(() => {
     const currentValues: Record<CalmSleeveId, number> = {
-      balanced: byId.get('balanced')?.total_equity_usd ?? targetWeights.balanced * 100000,
-      trend_rider: byId.get('trend_rider')?.total_equity_usd ?? targetWeights.trend_rider * 100000,
-      rocket: byId.get('rocket')?.total_equity_usd ?? targetWeights.rocket * 100000,
+      balanced: byId.get('balanced')?.total_equity_usd ?? 30000,
+      trend_rider: byId.get('trend_rider')?.total_equity_usd ?? 35000,
+      rocket: byId.get('rocket')?.total_equity_usd ?? 35000,
     };
     const totalEquityUsd =
       currentValues.balanced + currentValues.trend_rider + currentValues.rocket;
@@ -111,15 +98,15 @@ export const CalmSleevesTab: React.FC<CalmSleevesTabProps> = ({
     const deficits: Record<CalmSleeveId, number> = {
       balanced: Math.max(
         0,
-        newTotalUsd * targetWeights.balanced - currentValues.balanced
+        newTotalUsd * SLEEVE_META.balanced.defaultWeight - currentValues.balanced
       ),
       trend_rider: Math.max(
         0,
-        newTotalUsd * targetWeights.trend_rider - currentValues.trend_rider
+        newTotalUsd * SLEEVE_META.trend_rider.defaultWeight - currentValues.trend_rider
       ),
       rocket: Math.max(
         0,
-        newTotalUsd * targetWeights.rocket - currentValues.rocket
+        newTotalUsd * SLEEVE_META.rocket.defaultWeight - currentValues.rocket
       ),
     };
     const totalDeficit = deficits.balanced + deficits.trend_rider + deficits.rocket;
@@ -129,7 +116,7 @@ export const CalmSleevesTab: React.FC<CalmSleevesTabProps> = ({
       depositUsd,
       newTotalUsd,
       rows: ORDERED_SLEEVES.map((sleeveId) => {
-        const targetWeight = targetWeights[sleeveId];
+        const targetWeight = SLEEVE_META[sleeveId].defaultWeight;
         const currentUsd = currentValues[sleeveId];
         const currentWeight = totalEquityUsd > 0 ? currentUsd / totalEquityUsd : 0;
         const drift = currentWeight - targetWeight;

@@ -64,12 +64,20 @@ export const CalmPositionsTab: React.FC<CalmPositionsTabProps> = ({
     const totalEquity = lenses.reduce((acc, c) => acc + c.total_equity_usd, 0);
     const totalCash = lenses.reduce((acc, c) => acc + c.cash_balance_usd, 0);
     const cashPct = totalEquity > 0 ? (totalCash / totalEquity) * 100 : 100;
+    const spyAlloc = lenses.reduce(
+      (acc, c) => acc + (c.cash_parking ? c.cash_parking.spy_amount : c.cash_balance_usd * 0.5),
+      0
+    );
+    const sgovAlloc = lenses.reduce(
+      (acc, c) => acc + (c.cash_parking ? c.cash_parking.sgov_amount : c.cash_balance_usd * 0.5),
+      0
+    );
     return {
       totalEquity,
       totalCash,
       cashPct,
-      spyAlloc: totalCash * 0.5,
-      sgovAlloc: totalCash * 0.5,
+      spyAlloc,
+      sgovAlloc,
     };
   }, [lenses]);
 
@@ -97,14 +105,16 @@ export const CalmPositionsTab: React.FC<CalmPositionsTabProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-4 text-xs font-mono-tabular text-slate-400">
-          <span className="px-3 py-1.5 rounded-lg bg-[#0F1115] border border-white/[0.06]">
-            SPY: {formatUsd(cashMetrics.spyAlloc)}
-          </span>
-          <span className="px-3 py-1.5 rounded-lg bg-[#0F1115] border border-white/[0.06]">
-            SGOV: {formatUsd(cashMetrics.sgovAlloc)}
-          </span>
-        </div>
+        {cashMetrics.totalCash > 0 && (
+          <div className="flex flex-wrap items-center gap-3 text-xs font-mono-tabular text-slate-400">
+            <span className="px-3 py-1.5 rounded-lg bg-[#0F1115] border border-white/[0.06]">
+              Parked SPY: <strong className="text-slate-100">{formatUsd(cashMetrics.spyAlloc)}</strong>
+            </span>
+            <span className="px-3 py-1.5 rounded-lg bg-[#0F1115] border border-white/[0.06]">
+              Parked SGOV: <strong className="text-slate-100">{formatUsd(cashMetrics.sgovAlloc)}</strong>
+            </span>
+          </div>
+        )}
       </section>
 
       {/* Consolidated Open Positions Table (5 Columns) */}

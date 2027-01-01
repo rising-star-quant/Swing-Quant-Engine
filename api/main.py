@@ -118,70 +118,19 @@ class RefreshTokenResponseContract(BaseModel):
 
 UNIFIED_V2_SLEEVE_ORDER: Tuple[StyleLensId, ...] = ("balanced", "trend_rider", "rocket")
 
-PROD_SLEEVE_TARGET_WEIGHT_PCT: Dict[StyleLensId, float] = {
-    "balanced": 45.0,
-    "trend_rider": 40.0,
-    "rocket": 15.0,
-    "sniper": 0.0,
-}
-
-PROD_SLEEVE_INITIAL_EQUITY_USD: Dict[StyleLensId, float] = {
-    "balanced": 45000.0,
-    "trend_rider": 40000.0,
-    "rocket": 15000.0,
-    "sniper": 45000.0,
-}
-
-STAGING_SLEEVE_TARGET_WEIGHT_PCT: Dict[StyleLensId, float] = {
+SLEEVE_TARGET_WEIGHT_PCT: Dict[StyleLensId, float] = {
     "balanced": 30.0,
     "trend_rider": 35.0,
     "rocket": 35.0,
     "sniper": 0.0,
 }
 
-STAGING_SLEEVE_INITIAL_EQUITY_USD: Dict[StyleLensId, float] = {
+SLEEVE_INITIAL_EQUITY_USD: Dict[StyleLensId, float] = {
     "balanced": 30000.0,
     "trend_rider": 35000.0,
     "rocket": 35000.0,
     "sniper": 30000.0,
 }
-
-# Backward-compatible aliases (defaulting to PRODUCTION 45/40/15)
-SLEEVE_TARGET_WEIGHT_PCT: Dict[StyleLensId, float] = PROD_SLEEVE_TARGET_WEIGHT_PCT
-SLEEVE_INITIAL_EQUITY_USD: Dict[StyleLensId, float] = PROD_SLEEVE_INITIAL_EQUITY_USD
-
-
-def _is_staging_unified_30_35_35() -> bool:
-    if os.environ.get("STAGING_UNIFIED_30_35_35_ENABLED", "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-    ):
-        return True
-    raw_env = (
-        os.environ.get("TARGET_ENVIRONMENT")
-        or os.environ.get("ENVIRONMENT")
-        or ""
-    ).strip().lower()
-    return raw_env in ("staging", "stage")
-
-
-def _default_sleeve_target_weight_pct(lens_id: StyleLensId) -> float:
-    table = (
-        STAGING_SLEEVE_TARGET_WEIGHT_PCT
-        if _is_staging_unified_30_35_35()
-        else PROD_SLEEVE_TARGET_WEIGHT_PCT
-    )
-    return table.get(lens_id, 0.0)
-
-
-def _default_sleeve_initial_equity_usd(lens_id: StyleLensId) -> float:
-    table = (
-        STAGING_SLEEVE_INITIAL_EQUITY_USD
-        if _is_staging_unified_30_35_35()
-        else PROD_SLEEVE_INITIAL_EQUITY_USD
-    )
-    return table.get(lens_id, 45000.0)
 
 SLEEVE_STOP_RULE_LABEL: Dict[StyleLensId, str] = {
     "balanced": "2.5x ATR Chandelier",
@@ -249,6 +198,15 @@ class ActivePositionDTO(BaseModel):
     unrealized_r_multiple: float
 
 
+class CashParkingDTO(BaseModel):
+    """Read-only idle-cash parking telemetry per sleeve (balanced, trend_rider)."""
+
+    mode: Literal["50_SPY_50_SGOV", "SGOV_ONLY"] = "50_SPY_50_SGOV"
+    spy_amount: float = 0.0
+    sgov_amount: float = 0.0
+    parking_pnl_daily: Optional[float] = None
+
+
 class PortfolioSummaryResponse(BaseModel):
     """Calm UI sleeve portfolio summary contract per F04 V2 Section 2.2."""
 
@@ -257,6 +215,7 @@ class PortfolioSummaryResponse(BaseModel):
     environment: Literal["STAGING", "PRODUCTION"]
     regime_state: MarketRegimeState
     cash_parking_mode: str = Field(default="50_SPY_50_SGOV")
+    cash_parking: Optional[CashParkingDTO] = None
     total_equity_usd: float = Field(..., gt=0)
     initial_equity_usd: float = Field(..., gt=0)
     cumulative_return_pct: float
@@ -572,6 +531,7 @@ class LensComparisonCardContract(BaseModel):
     max_drawdown_pct: float
     volatility_label: str = "Moderate Vol"
     sparkline_series: List[float] = Field(default_factory=list)
+    cash_parking: Optional[CashParkingDTO] = None
 
 
 LensComparisonCardDTO = LensComparisonCardContract
@@ -1514,8 +1474,8 @@ async def auth_logout(request: Request, response: Response) -> Dict[str, str]:
 
 def _build_lens_policy_badge(lens_id: StyleLensId) -> LensPolicyBadgeContract:
     """Constructs live policy badge from DEFAULT_STYLE_POLICIES + F04 V2 sleeve metadata."""
-    target_weight = _default_sleeve_target_weight_pct(lens_id)
-    initial_eq = _default_sleeve_initial_equity_usd(lens_id)
+    target_weight = SLEEVE_TARGET_WEIGHT_PCT.get(lens_id, 0.0)
+    initial_eq = SLEEVE_INITIAL_EQUITY_USD.get(lens_id, 30000.0)
     stop_rule = SLEEVE_STOP_RULE_LABEL.get(lens_id, "2.5x ATR Chandelier")
 
     if lens_id == "rocket":
@@ -1576,7 +1536,7 @@ def _resolve_sleeve_initial_equity(
     lens_id: StyleLensId,
     ledger: Optional[Dict[str, Any]] = None,
 ) -> float:
-    """Resolves sleeve genesis equity ($45k/$40k/$15k on PROD; $30k/$35k/$35k on STAGING)."""
+    """Resolves sleeve genesis equity ($30k / $35k / $35k) without hardcoded $100k distortion."""
     if isinstance(ledger, dict):
         for key in ("initial_equity_usd", "initial_equity", "starting_equity"):
             raw = ledger.get(key)
@@ -1587,7 +1547,7 @@ def _resolve_sleeve_initial_equity(
                         return round(val, 2)
                 except (TypeError, ValueError):
                     pass
-    return _default_sleeve_initial_equity_usd(lens_id)
+    return SLEEVE_INITIAL_EQUITY_USD.get(lens_id, 30000.0)
 
 
 def _normalize_regime_state(raw: Optional[Any]) -> MarketRegimeState:
@@ -1646,6 +1606,60 @@ def _resolve_market_regime_and_cash_parking(
         str(raw_parking).strip() if isinstance(raw_parking, str) and raw_parking.strip() else "50_SPY_50_SGOV"
     )
     return regime_state, cash_parking_mode
+
+
+def _build_sleeve_cash_parking(
+    lens_id: StyleLensId,
+    cash_balance: float,
+    regime_state: MarketRegimeState,
+    cash_parking_mode: str,
+    ledger: Optional[Dict[str, Any]] = None,
+) -> Optional[CashParkingDTO]:
+    """Builds read-only CashParkingDTO for balanced and trend_rider sleeves."""
+    if lens_id not in ("balanced", "trend_rider"):
+        return None
+    idle_cash = max(0.0, round(float(cash_balance), 2))
+    raw_mode = str(
+        (ledger.get("cash_parking_mode") if isinstance(ledger, dict) else None)
+        or cash_parking_mode
+        or "50_SPY_50_SGOV"
+    ).strip().upper()
+    is_bull_split = (
+        regime_state != "RISK-OFF"
+        and "50_SPY" in raw_mode
+        and "SGOV_ONLY" not in raw_mode
+    )
+    mode: Literal["50_SPY_50_SGOV", "SGOV_ONLY"] = (
+        "50_SPY_50_SGOV" if is_bull_split else "SGOV_ONLY"
+    )
+    if mode == "50_SPY_50_SGOV":
+        spy_amt = round(idle_cash * 0.5, 2)
+        sgov_amt = round(idle_cash - spy_amt, 2)
+    else:
+        spy_amt = 0.0
+        sgov_amt = idle_cash
+
+    pnl_daily: Optional[float] = None
+    if isinstance(ledger, dict):
+        for key in (
+            "parking_pnl_daily",
+            "cash_parking_pnl_daily",
+            "daily_cash_yield_dollars",
+        ):
+            raw_pnl = ledger.get(key)
+            if raw_pnl is not None:
+                try:
+                    pnl_daily = round(float(raw_pnl), 2)
+                    break
+                except (TypeError, ValueError):
+                    pass
+
+    return CashParkingDTO(
+        mode=mode,
+        spy_amount=spy_amt,
+        sgov_amount=sgov_amt,
+        parking_pnl_daily=pnl_daily,
+    )
 
 
 def _normalize_rocket_dict_as_ledger(raw_rocket: Dict[str, Any]) -> Dict[str, Any]:
@@ -2259,6 +2273,9 @@ async def get_portfolio_summary_v2(
             environment=env_label,
             regime_state=regime_state,
             cash_parking_mode=cash_parking_mode,
+            cash_parking=_build_sleeve_cash_parking(
+                lens, initial_equity, regime_state, cash_parking_mode, None
+            ),
             total_equity_usd=initial_equity,
             initial_equity_usd=initial_equity,
             cumulative_return_pct=0.0,
@@ -2360,6 +2377,9 @@ async def get_portfolio_summary_v2(
         environment=env_label,
         regime_state=regime_state,
         cash_parking_mode=cash_parking_mode,
+        cash_parking=_build_sleeve_cash_parking(
+            lens, cash_balance, regime_state, cash_parking_mode, ledger
+        ),
         total_equity_usd=total_equity,
         initial_equity_usd=initial_equity,
         cumulative_return_pct=cum_return_pct,
@@ -3301,6 +3321,9 @@ def _build_parliament_comparison_response(
             "expectancy_r": expectancy_r,
             "max_drawdown_pct": max_dd_pct,
             "volatility_label": SLEEVE_VOLATILITY_LABEL.get(lid, "Moderate Vol"),
+            "cash_parking": _build_sleeve_cash_parking(
+                lid, cash_balance, regime_state, _cash_parking, ledger
+            ),
         }
 
     # Resolve per-sleeve genesis denominators for aligned return series

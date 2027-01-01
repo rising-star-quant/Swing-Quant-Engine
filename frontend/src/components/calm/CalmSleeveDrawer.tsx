@@ -177,6 +177,34 @@ export const CalmSleeveDrawer: React.FC<CalmSleeveDrawerProps> = ({
               <span>{formatUsd(investedUsd)} deployed</span>
               <span>{formatUsd(parkedCashUsd)} parked</span>
             </div>
+
+            {parkedCashUsd > 0 && (() => {
+              const cp = summary?.cash_parking ?? card?.cash_parking;
+              const spyUsd = cp ? cp.spy_amount : parkedCashUsd * 0.5;
+              const sgovUsd = cp ? cp.sgov_amount : parkedCashUsd * 0.5;
+              const dailyPnl = cp?.parking_pnl_daily;
+              return (
+                <div className="pt-2.5 border-t border-white/[0.06] grid grid-cols-2 gap-2 text-[11px] font-mono-tabular">
+                  <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-[#14171F] border border-white/[0.06]">
+                    <span className="text-slate-400">Parked SPY</span>
+                    <span className="text-slate-100 font-semibold">{formatUsd(spyUsd)}</span>
+                  </div>
+                  <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-[#14171F] border border-white/[0.06]">
+                    <span className="text-slate-400">Parked SGOV</span>
+                    <span className="text-slate-100 font-semibold">{formatUsd(sgovUsd)}</span>
+                  </div>
+                  {dailyPnl !== null && dailyPnl !== undefined && (
+                    <div className="col-span-2 flex items-center justify-between px-2.5 py-1 text-[10px] text-slate-400">
+                      <span>Parking Daily P&amp;L</span>
+                      <span className={dailyPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                        {dailyPnl >= 0 ? '+' : ''}
+                        {formatUsd(dailyPnl)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {/* Compact 4-Column Active Positions Table (or Zero-Positions Empty State) */}

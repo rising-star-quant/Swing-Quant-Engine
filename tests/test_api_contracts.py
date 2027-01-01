@@ -1278,7 +1278,7 @@ def test_f04_v2_portfolio_summary_sleeves_denominators_and_default_lens(
     bal = bal_resp.json()
     assert bal["active_lens"]["lens_id"] == "balanced"
     assert bal["active_lens"]["initial_equity_usd"] == 30_000.0
-    assert bal["active_lens"]["target_weight_pct"] == 45.0
+    assert bal["active_lens"]["target_weight_pct"] == 30.0
     assert bal["initial_equity_usd"] == 30_000.0
     assert bal["total_equity_usd"] == 33_000.0
     assert bal["cumulative_return_pct"] == 10.0  # (33k - 30k) / 30k, NOT / 100k

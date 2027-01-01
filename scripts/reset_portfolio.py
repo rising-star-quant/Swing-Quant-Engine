@@ -18,9 +18,9 @@ from src.schemas import (
 )
 
 UNIFIED_SLEEVE_WEIGHTS: dict[str, float] = {
-    "balanced": 0.45,
-    "trend_rider": 0.40,
-    "rocket": 0.15,
+    "balanced": 0.30,
+    "trend_rider": 0.35,
+    "rocket": 0.35,
     "sniper": 0.0,
 }
 

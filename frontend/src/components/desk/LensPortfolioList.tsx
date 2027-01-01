@@ -72,6 +72,37 @@ export const LensPortfolioList: React.FC<LensPortfolioListProps> = ({
           </div>
         </div>
 
+        {/* Free Cash & Parking Breakdown */}
+        {(lens.cash_balance_usd ?? 0) > 0 && (
+          <div
+            dir="ltr"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] px-3 py-2 text-xs font-mono-tabular"
+          >
+            <span className="text-[var(--text-secondary)]">
+              Free Cash:{' '}
+              <strong className="text-[var(--text-primary)]">
+                ${Math.round(lens.cash_balance_usd ?? 0).toLocaleString()}
+              </strong>
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {(lens.cash_parking_allocations && lens.cash_parking_allocations.length > 0
+                ? lens.cash_parking_allocations
+                : [{ symbol: 'SGOV', weight_pct: 100, amount_usd: lens.cash_balance_usd ?? 0 }]
+              ).map((alloc) => (
+                <span
+                  key={alloc.symbol}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)]"
+                >
+                  <span className="font-semibold">{alloc.symbol}</span>
+                  <span className="text-[var(--text-secondary)]">
+                    ${Math.round(alloc.amount_usd).toLocaleString()} ({Math.round(alloc.weight_pct)}%)
+                  </span>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div
           dir="ltr"
           className="text-xs font-mono-tabular text-[var(--text-muted)] flex items-center justify-between gap-2"
@@ -90,7 +121,10 @@ export const LensPortfolioList: React.FC<LensPortfolioListProps> = ({
       {lens.holdings.length === 0 ? (
         <section className="rounded-2xl border sirix-surface p-5 text-center space-y-1.5">
           <div className="text-sm font-semibold text-[var(--text-primary)]">
-            0 / {lens.max_positions_cap} Active Positions — 100.0% Cash
+            0 / {lens.max_positions_cap} Active Positions — {lens.cash_pct.toFixed(1)}% Cash
+            {(lens.cash_balance_usd ?? 0) > 0
+              ? ` ($${Math.round(lens.cash_balance_usd ?? 0).toLocaleString()})`
+              : ''}
           </div>
           <p className="text-xs text-[var(--text-secondary)]">
             Awaiting signals meeting {lens.policy_summary}

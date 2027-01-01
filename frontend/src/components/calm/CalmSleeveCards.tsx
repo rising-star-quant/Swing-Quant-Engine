@@ -153,12 +153,21 @@ export const CalmSleeveCards: React.FC<CalmSleeveCardsProps> = ({
               <MinimalSparkline points={sparkline} positive={isPositive} />
             </div>
 
-            {/* Footer Metadata: Open Positions + Volatility Label */}
-            <div className="mt-5 pt-4 border-t border-white/[0.06] flex items-center justify-between text-xs text-slate-400">
+            {/* Footer Metadata: Open Positions + Parking Badge / Volatility Label */}
+            <div className="mt-5 pt-4 border-t border-white/[0.06] flex items-center justify-between gap-2 text-xs text-slate-400">
               <span className="font-mono-tabular">
                 {openPositions} {openPositions === 1 ? 'position' : 'positions'}
               </span>
-              <span className="text-slate-500">{volatilityLabel}</span>
+              {card?.cash_parking &&
+              card.cash_parking.spy_amount + card.cash_parking.sgov_amount > 0 ? (
+                <span className="px-2 py-0.5 rounded bg-cyan-500/10 border border-cyan-400/25 font-mono-tabular text-[10px] font-semibold tracking-wide text-[#22D3EE]">
+                  {card.cash_parking.mode === '50_SPY_50_SGOV'
+                    ? 'PARKED 50/50'
+                    : 'PARKED SGOV'}
+                </span>
+              ) : (
+                <span className="text-slate-500">{volatilityLabel}</span>
+              )}
             </div>
           </button>
         );

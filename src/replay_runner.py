@@ -806,6 +806,14 @@ class HistoricalReplayRunner:
         ] or ["RUT_2000", "SP_400"]
 
         clean_equity = round(float(initial_equity), 2)
+        use_partitioned_live = bool(
+            getattr(self.settings, "staging_unified_30_35_35_enabled", False)
+        ) and ("LIVE" in str(epoch_id).upper())
+        eff_weights = (
+            getattr(self.settings, "effective_unified_sleeve_weights", {})
+            if use_partitioned_live
+            else {}
+        )
         genesis_portfolios: Dict[UUID, VirtualPortfolioLedgerSchema] = {}
         for lid in STYLE_LENS_ORDER:
             policy = get_style_policy(
@@ -815,14 +823,19 @@ class HistoricalReplayRunner:
                 ),
             )
             pid = LENS_PORTFOLIO_IDS[lid]
+            lens_eq = (
+                round(clean_equity * float(eff_weights.get(lid, 0.0)), 2)
+                if use_partitioned_live
+                else clean_equity
+            )
             ledger_kwargs: Dict[str, Any] = {
                 "portfolio_id": pid,
                 "user_id": DEFAULT_ADMIN_USER_ID,
                 "portfolio_name": f"SIRIX {policy.display_name} ({epoch_id})",
                 "lens_id": lid,
                 "as_of_date": genesis_date,
-                "cash_balance": clean_equity,
-                "total_equity": clean_equity,
+                "cash_balance": lens_eq,
+                "total_equity": lens_eq,
                 "max_portfolio_heat_pct": policy.max_portfolio_heat_fraction,
                 "max_concurrent_positions": policy.max_open_positions,
                 "subscribed_indices": list(active_index_ids),
@@ -833,12 +846,35 @@ class HistoricalReplayRunner:
                 ledger_kwargs["max_risk_per_trade_pct"] = float(lens_risk_overrides[lid])
             genesis_portfolios[pid] = VirtualPortfolioLedgerSchema(**ledger_kwargs)
 
+        rocket_genesis_payload: Optional[Dict[str, Any]] = None
+        if use_partitioned_live:
+            rocket_w = float(eff_weights.get("rocket", 0.35))
+            rocket_eq = round(clean_equity * rocket_w, 2)
+            rocket_genesis_payload = {
+                "lens_id": "rocket",
+                "as_of_date": genesis_date.isoformat(),
+                "epoch_id": epoch_id,
+                "params_version": "rocket_v3_staging_35pct",
+                "satellite_weight": rocket_w,
+                "initial_equity": rocket_eq,
+                "cash_balance": rocket_eq,
+                "total_equity": rocket_eq,
+                "peak_equity": rocket_eq,
+                "progressive_state": "PILOT",
+                "max_slots": 2,
+                "risk_scalar": 0.75,
+                "open_positions": {},
+                "closed_trades_audit": [],
+                "cumulative_cash_yield_dollars": 0.0,
+            }
+
         genesis_state = MultiTenantStateStoreSchema(
             schema_version="1.0.0",
             epoch_id=epoch_id,
             last_updated_utc=datetime.now(timezone.utc),
             index_registry=registry,
             tenant_portfolios=genesis_portfolios,
+            rocket=rocket_genesis_payload,
         )
 
         self.orchestrator.state_repo.save_state(genesis_state)
@@ -850,12 +886,14 @@ class HistoricalReplayRunner:
             "date": genesis_date.isoformat(),
             "raw_portfolio_value": clean_equity,
             "portfolio_nav": clean_equity,
-            "sniper_nav": clean_equity,
-            "balanced_nav": clean_equity,
-            "trend_rider_nav": clean_equity,
+            "sniper_nav": round(clean_equity * float(eff_weights.get("sniper", 0.0)), 2) if use_partitioned_live else clean_equity,
+            "balanced_nav": round(clean_equity * float(eff_weights.get("balanced", 0.30)), 2) if use_partitioned_live else clean_equity,
+            "trend_rider_nav": round(clean_equity * float(eff_weights.get("trend_rider", 0.35)), 2) if use_partitioned_live else clean_equity,
+            "rocket_nav": round(clean_equity * float(eff_weights.get("rocket", 0.35)), 2) if use_partitioned_live else 0.0,
             "sniper_return_pct": 0.0,
             "balanced_return_pct": 0.0,
             "trend_rider_return_pct": 0.0,
+            "rocket_return_pct": 0.0,
             "benchmark_iwm_norm": 100.0,
             "benchmark_mdy_norm": 100.0,
             "epoch_id": epoch_id,
@@ -2845,12 +2883,23 @@ def parse_replay_cli_args(argv: Optional[List[str]] = None) -> argparse.Namespac
             "or a comma-separated subset. Forces isolated experiment mode, next_day_open fills, and slippage."
         ),
     )
+    parser.add_argument(
+        "--staging-unified-30-35-35",
+        action="store_true",
+        help=(
+            "STAGING-only opt-in shadow candidate: activates Unified 30/35/35 weights "
+            "(balanced=30%% 3-Tier, trend_rider=35%% Regime-Gated 3-Tier, rocket=35%% V3 +3.5%% stop/-10.5%% cap) "
+            "and forces isolated experiment_mode."
+        ),
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = parse_replay_cli_args(argv)
     settings = get_settings()
+    if bool(getattr(args, "staging_unified_30_35_35", False)):
+        object.__setattr__(settings, "staging_unified_30_35_35_enabled", True)
     configure_logging(
         settings.log_level,
         explicit_secrets=settings.get_explicit_secrets(),
@@ -2865,7 +2914,11 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     epoch_id = args.epoch_id.strip() or DEFAULT_EPOCH_ID
     rocket_arms_raw = getattr(args, "rocket_staging_arms", None)
-    experiment_mode = bool(args.experiment_mode) or bool(rocket_arms_raw)
+    experiment_mode = (
+        bool(args.experiment_mode)
+        or bool(rocket_arms_raw)
+        or bool(getattr(args, "staging_unified_30_35_35", False))
+    )
     exp_dir: Optional[Path] = None
     if experiment_mode:
         exp_dir = (

@@ -773,10 +773,21 @@ class SirixCloudExporter:
         }
 
         total_equity = round(ledger.total_equity, 2)
-        inception_change_amount = round(total_equity - initial_equity, 2)
+        eff_initial_equity = float(getattr(ledger, "initial_equity", 0.0) or 0.0)
+        if eff_initial_equity <= 0.0:
+            if initial_equity != 100_000.0 and initial_equity > 0.0:
+                eff_initial_equity = float(initial_equity)
+            else:
+                try:
+                    from src.config import get_settings as _get_exp_settings
+                    _w = float(_get_exp_settings().effective_unified_sleeve_weights.get(effective_lens, 0.0))
+                    eff_initial_equity = round(100_000.0 * _w, 2) if _w > 0.0 else float(initial_equity)
+                except Exception:
+                    eff_initial_equity = float(initial_equity)
+        inception_change_amount = round(total_equity - eff_initial_equity, 2)
         inception_change_pct = (
-            round((inception_change_amount / initial_equity) * 100.0, 2)
-            if initial_equity > 0
+            round((inception_change_amount / eff_initial_equity) * 100.0, 2)
+            if eff_initial_equity > 0
             else 0.0
         )
         daily_change_amount = round(
