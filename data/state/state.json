@@ -1,10 +1,10 @@
 {
-  "epoch_id": "EPOCH_UNIFIED_100K_ROCKET_V3",
-  "epoch_alias": "EPOCH_UNIFIED_100K_ROCKET_V3",
-  "state_revision_id": "d335044e-6751-43d2-9810-bd300c44d544",
+  "epoch_id": "EPOCH_PROD_UNIFIED_30_35_35_LIVE",
+  "epoch_alias": "EPOCH_PROD_UNIFIED_30_35_35_LIVE",
+  "state_revision_id": "9efb1cba-410c-4f60-85e9-455cf317ef0e",
   "cash_balance": 100000.0,
   "open_positions_count": 0,
   "portfolio_heat_pct": 0.0,
   "kill_switch_status": "ARMED_READY",
-  "last_updated_utc": "2026-12-27T12:53:35Z"
+  "last_updated_utc": "2027-01-01T01:43:59Z"
 }
