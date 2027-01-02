@@ -50,7 +50,40 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
 
+      - name: Check NYSE Trading Day Guard
+        id: nyse_guard
+        env:
+          PYTHONPATH: .
+          TARGET_DATE_INPUT: ${{ inputs.as_of_date }}
+        run: |
+          AS_OF_DATE="${TARGET_DATE_INPUT:-$(TZ=America/New_York date +%Y-%m-%d)}"
+          AS_OF_DATE="${AS_OF_DATE}" python - <<'PY'
+          import os
+          from datetime import date
+          from src.replay_runner import resolve_nyse_trading_days
+
+          as_of_str = os.environ["AS_OF_DATE"].strip()
+          target_date = date.fromisoformat(as_of_str)
+          trading_days = resolve_nyse_trading_days(target_date, target_date)
+          is_trading_day = bool(trading_days)
+
+          github_output = os.environ.get("GITHUB_OUTPUT")
+          if github_output:
+              with open(github_output, "a", encoding="utf-8") as fh:
+                  fh.write(f"as_of_date={as_of_str}\n")
+                  fh.write(f"is_trading_day={'true' if is_trading_day else 'false'}\n")
+
+          if not is_trading_day:
+              print(
+                  f"[NYSE HOLIDAY GUARD] Skipping STAGING shadow cycle and GCS publish: "
+                  f"{as_of_str} is not a valid NYSE trading day (weekend or NYSE market holiday)."
+              )
+          else:
+              print(f"[NYSE HOLIDAY GUARD] Confirmed {as_of_str} is a valid NYSE trading day.")
+          PY
+
       - name: Run Isolated STAGING Shadow Cycle (experiment_mode=True)
+        if: ${{ steps.nyse_guard.outputs.is_trading_day == 'true' }}
         env:
           PYTHONPATH: .
           # Strict production isolation: zero prod GCS writes, zero Telegram alerts
@@ -67,12 +100,11 @@ jobs:
           ROCKET_INITIAL_STOP_EXTRA_BUFFER_PCT: '3.5'
           ROCKET_MAX_INITIAL_STOP_PCT: '10.5'
           BULL_CASH_PARKING_MODE: '50_SPY_50_SGOV'
-          TARGET_DATE_INPUT: ${{ inputs.as_of_date }}
+          AS_OF_DATE: ${{ steps.nyse_guard.outputs.as_of_date }}
         run: |
-          TARGET_DATE="${TARGET_DATE_INPUT:-$(TZ=America/New_York date +%Y-%m-%d)}"
           python -m src.replay_runner \
-            --start-date "${TARGET_DATE}" \
-            --end-date "${TARGET_DATE}" \
+            --start-date "${AS_OF_DATE}" \
+            --end-date "${AS_OF_DATE}" \
             --epoch-id "EPOCH_STAGING_UNIFIED_30_35_35_LIVE" \
             --experiment-mode \
             --experiment-output-dir "data/experiments/EPOCH_STAGING_UNIFIED_30_35_35_LIVE" \
@@ -80,7 +112,7 @@ jobs:
             --no-final-telegram-summary
 
       - name: Publish Isolated STAGING State to GCS (prefix staging/)
-        if: ${{ success() && vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != '' }}
+        if: ${{ success() && steps.nyse_guard.outputs.is_trading_day == 'true' && vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != '' }}
         env:
           PYTHONPATH: .
           SIRIX_GCS_BUCKET: ${{ vars.SIRIX_GCS_BUCKET || vars.GCS_BUCKET_NAME || secrets.SIRIX_GCS_BUCKET || secrets.GCS_BUCKET_NAME || 'sirix-quant-state-prod' }}
@@ -91,7 +123,7 @@ jobs:
             --gcs-prefix "staging"
 
       - name: Upload Isolated STAGING Shadow Artifact
-        if: always()
+        if: ${{ always() && steps.nyse_guard.outputs.is_trading_day == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: staging-shadow-unified-30-35-35-${{ github.run_id }}
